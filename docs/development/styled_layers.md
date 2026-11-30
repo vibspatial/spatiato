@@ -217,9 +217,16 @@ image card's pattern:
   element's layers with `get_loaded_labels_layers`, splits them into the
   primary binding and the styled bindings, and passes both to
   `set_loaded_labels_bindings`. A row is kept while its binding object is
-  unchanged, and built again when it changes. A kept row is relabelled with
-  `set_display_label` when its table-name prefix is switched on or off. The styled rows are in napari
+  unchanged, and built again when it changes. The styled rows are in napari
   layer order, in a `_StyledLayerList` that the shapes card is meant to reuse.
+- **Row labels start with the picked value.** A styled row reads
+  `leiden · obs` or `CD3 · vars (counts)`, because a label is elided from
+  the right. When the element has more than one linked table, the table name
+  comes last, as in `leiden · obs · table_multi`, and a kept row is relabelled
+  with `set_display_label` when that is switched on or off. As in the image
+  card's rows, a label that is elided shows its full text, table included, on
+  hover. `source_label` (`vars (counts): CD3`) is unchanged: status cards,
+  errors and napari layer names use it.
 - **Rows only emit intent.** A row's eye and × buttons emit intent with the
   binding the row was built for. The Viewer widget resolves the live binding
   and then sets `layer.visible`, or calls `remove_labels_layer` or

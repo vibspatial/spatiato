@@ -8,7 +8,7 @@ from functools import partial
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
+from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec, format_var_matrix_label
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.layer_row import _LayerRow
 from spatiato.widgets.shared_styles import format_tooltip
@@ -28,21 +28,32 @@ def _row_accessibility_label(display_label: str) -> str:
     return f"colored layer {display_label}"
 
 
+def _source_kind_label(style_spec: StyleSpec) -> str:
+    """Return where the values of `style_spec` come from: `obs`, `vars (<matrix>)` or `column`."""
+    if isinstance(style_spec, ShapeColumnColorSourceSpec):
+        return "column"
+    if style_spec.source_kind == "obs_column":
+        return "obs"
+    return f"vars ({format_var_matrix_label(style_spec.var_layer)})"
+
+
 class _StyledLayerList(QWidget):
     """List the styled layers of one element that are loaded in the viewer.
 
     The list shows a count, a "Remove all" button, and one `_LayerRow` per
-    styled layer, in napari layer order. Rows are labelled with the source
-    label of their spec, such as `obs: leiden`. When the element has more than
-    one linked table, rows of table sources are prefixed with the table name,
-    as in `table_multi · obs: leiden`; the owning card sets this with
-    `set_show_table_names(...)`.
+    styled layer, in napari layer order. A row's label starts with the picked
+    value and then says where it comes from, such as `leiden · obs` or
+    `CD3 · vars (counts)`, so the value stays visible when the label is elided.
+    When the element has more than one linked table, the labels of table
+    sources end with the table name, as in `leiden · obs · table_multi`; the
+    owning card sets this with `set_show_table_names(...)`. Like every row
+    label, a label that is elided shows its full text on hover.
 
     The owning card passes the complete set of live styled bindings to
     `set_styled_bindings(...)` after every membership change. A row is kept
-    while its binding object is unchanged, and gets a new label when the table
-    name prefix is switched on or off; a row whose binding changed is disposed
-    and built again. The list never loads, removes or changes napari layers.
+    while its binding object is unchanged, and gets a new label when table
+    names are switched on or off; a row whose binding changed is disposed and
+    built again. The list never loads, removes or changes napari layers.
     Its rows emit intent, which the list forwards with the row's spec as
     `remove_requested` and `visibility_requested` once it has checked that the
     row still holds the binding it was built for.
@@ -160,7 +171,7 @@ class _StyledLayerList(QWidget):
         self._reconcile_rows()
 
     def set_show_table_names(self, show: bool) -> None:
-        """Prefix the rows of table sources with their table name, or stop doing so."""
+        """End the labels of table-source rows with their table name, or stop doing so."""
         if show == self._show_table_names:
             return
         self._show_table_names = show
@@ -192,9 +203,11 @@ class _StyledLayerList(QWidget):
             row.dispose()
 
     def _display_label(self, style_spec: StyleSpec) -> str:
+        # The picked value comes first, because a label is elided from the right.
+        parts = [style_spec.value_key, _source_kind_label(style_spec)]
         if self._show_table_names and isinstance(style_spec, TableColorSourceSpec):
-            return f"{style_spec.table_name} · {style_spec.source_label}"
-        return style_spec.source_label
+            parts.append(style_spec.table_name)
+        return " · ".join(parts)
 
     def _reconcile_rows(self) -> None:
         bindings_by_spec: dict[StyleSpec, StyledLayerBinding] = {}
