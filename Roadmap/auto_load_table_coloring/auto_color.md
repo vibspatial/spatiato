@@ -409,11 +409,19 @@ Mirror the image handlers:
 
 Today a user restyles a loaded layer after a table change by clicking **Add / Update** again. Once a loaded source is no longer offered in the completer, that route is gone, so the Viewer restyles loaded layers itself. This is decided (see "Decisions"): the restyle is automatic and scoped, and rows get no refresh button.
 
-The rule, in `ViewerWidget._on_table_state_changed(...)`:
+The rule, in `ViewerWidget._on_table_state_changed(...)`, is the same for every source and every kind of change: a loaded styled layer is restyled when the event is about data the layer reads. All of these must hold:
 
-- `change_kind` `"updated"` or `"created"`: restyle each loaded styled layer whose spec is an `obs_column` source of `event.table_name` whose column has a matching `TableComponentPath("obs", (column,))` in `event.paths`. Var sources are not restyled for these events: `TableComponentPath` only covers `obs`, `obsm` and `uns`, so the app never reports `X` or `layers` changes this way.
-- `change_kind` `"rebuilt"` or `"reloaded"`: restyle every loaded styled layer that reads `event.table_name`.
-- `change_kind` `"removed"`, or a restyle that raises `ValueError` because the table or column is gone, or because the column can no longer color a layer: keep the layer as it is and show a warning on its row ("source no longer available") through `set_styled_source_warning(...)`. The Viewer never removes the layer automatically; the user removes it with the row's remove button or "Remove all".
+- **Same table**: the spec's `table_name` is `event.table_name`.
+- **A path the layer reads changed**: `event.paths` contains one of the paths that `_paths_read_by(spec)` returns.
+  - An `obs` source reads `TableComponentPath("obs", (column,))`, and its stored palette, `TableComponentPath("uns", (f"{column}_colors",))`, which `resolve_table_categorical_palette(...)` reads.
+  - A var source reads `X[:, var]` or `layers[<layer>][:, var]`. `TableComponentPath` cannot name those: it accepts only `obs`, `obsm` and `uns`, and raises `ValueError` for other components. `_paths_read_by(...)` therefore returns no path for a var source, with a comment saying why, so var sources are never restyled today. They go through the same check, without a branch of their own in the restyle code. A future producer that changes `X` or `layers` needs `TableComponentPath` to accept those components and `_paths_read_by(...)` to return them; the restyle code does not change.
+- **For a changed column, the layer's element is affected**: when the match is an `obs` path, the layer's labels element must be in `event.regions`, which a producer sets to the elements whose rows changed. A palette path ignores `event.regions`: the stored colors are shared by every element the table annotates.
+
+Any other change restyles nothing: another table, another column, an `obsm` or other `uns` entry, or an `obs` change for another labels element. Checking an event against the loaded styled layers compares their specs with the event's table and paths, and reads no data. A layer's data is read only when it matches. Without a loaded styled layer that reads the changed data, a table change costs nothing.
+
+The rule does not depend on `change_kind`. A rule by change kind was planned first: restyle every layer of the table for `"rebuilt"` and `"reloaded"`, and warn for `"removed"`. But `"rebuilt"` comes only from Spatial Query's canonical centers and `"removed"` only from Feature Extraction's feature matrices, both with `obsm` and `uns` paths that no styled layer reads, so that rule would restyle or warn for nothing. A column that disappears, for example on a reload, is still covered: its `obs` path is in the event, and the restyle fails.
+
+A restyle that raises `ValueError`, because the table or column is gone or because the column can no longer color a layer, keeps the layer as it is and shows a warning on its row ("source no longer available") through `set_styled_source_warning(...)`. The Viewer never removes the layer automatically; the user removes it with the row's remove button or "Remove all".
 
 Restyling calls `ensure_styled_*_loaded(...)` with the spec stored on the binding. For shapes it passes the binding's `fill`. No freshly built source has to be looked up:
 
@@ -659,10 +667,13 @@ Viewer widget (`tests/test_viewer_widget.py`):
 - the primary row switches between **Load in viewer** and a live row when the primary layer is added or removed, including from napari, and the live row is labelled with the element name;
 - with more than one linked table, table-backed rows end with the table name (`leiden · obs · table_multi`); with one linked table they do not;
 - rebuilding the cards, for example on a coordinate-system change, and clearing them dispose their rows: changing the visibility of a layer afterwards reaches no deleted row;
-- an `obs` table update restyles a loaded layer colored by that column and leaves other layers alone;
-- a table rebuild that changes how a column is classified restyles the loaded layer in place: no second layer is created, and the colors follow the new kind;
+- a table event that lists `obs/<column>` restyles a loaded layer colored by that column, and leaves alone the layers of other columns, of other tables, and of labels elements not in `event.regions`;
+- a table event that lists `uns/<column>_colors` restyles every loaded layer colored by that column, whatever `event.regions` says;
+- a table event with only `obsm` or other `uns` paths, for example canonical centers or a feature matrix, restyles nothing, whatever its `change_kind`;
+- a loaded var source is not restyled by any table event: `_paths_read_by(...)` returns no path for it;
+- a change that alters how a column is classified restyles the loaded layer in place: no second layer is created, and the colors follow the new kind;
 - a column that still exists but can no longer color a layer, for example one holding only missing values, gets the row warning: the restyle raises;
-- a removed source keeps the layer and shows a row warning;
+- a column that is gone when its `obs` path is reported, for example after a reload, keeps the layer and shows a row warning;
 - a warning survives a row rebuild (for example a Fill toggle) and is cleared by a successful restyle;
 - the status-card builders produce the same cards from the element name and spec as they did from the request;
 - shapes: toggling Fill on a row changes only that layer, and the checkbox follows `binding.fill`;
