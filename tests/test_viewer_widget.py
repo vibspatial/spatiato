@@ -2602,7 +2602,7 @@ def test_viewer_widget_labels_accepted_source_loads_its_layer_and_row(
     assert 'Created colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert "stored categorical palette" in widget.global_action_feedback_label.text()
     assert first_card.color_source_value_input.text() == ""
-    assert _row_labels(first_card.styled_rows) == ["obs: cell_type"]
+    assert _row_labels(first_card.styled_rows) == ["cell_type · obs"]
     assert first_card.styled_rows[0].binding is binding
     assert first_card.styled_layer_list.count_label.text() == "1 colored layer"
     assert first_card.styled_layer_list.empty_label.isHidden()
@@ -2794,7 +2794,7 @@ def test_viewer_widget_labels_loaded_source_returns_to_the_completer_after_remov
     _add_labels_source(card, "obs_column", "cell_type")
     _add_labels_source(card, "var", "channel_0_sum")
 
-    assert _row_labels(card.styled_rows) == ["obs: cell_type", "vars (X): channel_0_sum"]
+    assert _row_labels(card.styled_rows) == ["cell_type · obs", "channel_0_sum · vars (X)"]
     assert card.available_source_names == ("channel_1_sum", "channel_2_sum")
     _select_color_source_kind(card, "obs_column")
     assert card.available_source_names == ("instance_id",)
@@ -2802,7 +2802,7 @@ def test_viewer_widget_labels_loaded_source_returns_to_the_completer_after_remov
     card.styled_rows[0].remove_button.click()
 
     assert [layer.name for layer in viewer.layers] == ["blobs_labels[vars (X): channel_0_sum]"]
-    assert _row_labels(card.styled_rows) == ["vars (X): channel_0_sum"]
+    assert _row_labels(card.styled_rows) == ["channel_0_sum · vars (X)"]
     assert card.available_source_names == ("instance_id", "cell_type")
     _assert_action_feedback_card(widget, title="Colored Overlay Removed", kind="success")
     assert 'Removed colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
@@ -2830,7 +2830,7 @@ def test_viewer_widget_labels_rows_follow_napari_removal_and_reorder(
     viewer.layers[:] = [instance_layer, cell_type_layer]
     viewer.layers.events.reordered.emit()
 
-    assert _row_labels(card.styled_rows) == ["obs: instance_id", "obs: cell_type"]
+    assert _row_labels(card.styled_rows) == ["instance_id · obs", "cell_type · obs"]
     # Rows whose binding is unchanged are kept.
     assert card.styled_rows == [instance_row, cell_type_row]
 
@@ -2939,7 +2939,7 @@ def test_viewer_widget_labels_styled_row_visibility_follows_intent_and_napari(
 
     assert layer.visible is False
     assert not row.visibility_button.isChecked()
-    assert "Show colored layer obs: instance_id" in _tooltip_text(row.visibility_button)
+    assert "Show colored layer instance_id · obs" in _tooltip_text(row.visibility_button)
 
     layer.visible = True
 

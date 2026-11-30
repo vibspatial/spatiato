@@ -50,7 +50,7 @@ def test_styled_layer_list_reconciles_rows_in_snapshot_order(qtbot) -> None:
     styled_list.set_styled_bindings([cell_type, gene_a])
     cell_type_row, gene_a_row = styled_list.rows
 
-    assert _row_labels(styled_list) == ["obs: cell_type", "vars (X): GeneA"]
+    assert _row_labels(styled_list) == ["cell_type · obs", "GeneA · vars (X)"]
     assert styled_list.loaded_specs == (CELL_TYPE, GENE_A)
     assert styled_list.count_label.text() == "2 colored layers"
 
@@ -147,24 +147,40 @@ def test_styled_layer_list_drops_the_warning_of_a_source_that_is_no_longer_loade
     assert [row.warning_message for row in styled_list.rows] == [None, None]
 
 
-def test_styled_layer_list_prefixes_table_sources_with_their_table_name_on_request(qtbot) -> None:
+def test_styled_layer_list_labels_rows_with_the_value_first(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+
+    styled_list.set_styled_bindings(
+        [
+            _styled_binding(CELL_TYPE),
+            _styled_binding(GENE_A),
+            _styled_binding(replace(GENE_A, var_layer="counts")),
+        ]
+    )
+
+    assert _row_labels(styled_list) == ["cell_type · obs", "GeneA · vars (X)", "GeneA · vars (counts)"]
+    assert styled_list.rows[0].remove_button.accessibleName() == "Remove colored layer cell_type · obs from viewer"
+
+
+def test_styled_layer_list_ends_table_source_labels_with_their_table_name_on_request(qtbot) -> None:
     styled_list = _StyledLayerList(element_name="cells")
     qtbot.addWidget(styled_list)
     styled_list.set_styled_bindings([_styled_binding(CELL_TYPE), _styled_binding(OTHER_CELL_TYPE)])
 
-    assert _row_labels(styled_list) == ["obs: cell_type", "obs: cell_type"]
+    assert _row_labels(styled_list) == ["cell_type · obs", "cell_type · obs"]
     rows = styled_list.rows
 
     styled_list.set_show_table_names(True)
 
     assert styled_list.rows == rows
-    assert _row_labels(styled_list) == ["table · obs: cell_type", "other_table · obs: cell_type"]
+    assert _row_labels(styled_list) == ["cell_type · obs · table", "cell_type · obs · other_table"]
     assert styled_list.rows[0].remove_button.accessibleName() == (
-        "Remove colored layer table · obs: cell_type from viewer"
+        "Remove colored layer cell_type · obs · table from viewer"
     )
 
 
-def test_labels_card_prefixes_rows_with_the_table_name_only_with_several_linked_tables(qtbot) -> None:
+def test_labels_card_shows_table_names_in_rows_only_with_several_linked_tables(qtbot) -> None:
     card = _LabelsCardWidget(
         labels_name="cells",
         linked_tables={"table": _linked_table("table"), "other_table": _linked_table("other_table")},
@@ -173,13 +189,13 @@ def test_labels_card_prefixes_rows_with_the_table_name_only_with_several_linked_
 
     card.set_loaded_labels_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
 
-    assert [row.display_label for row in card.styled_rows] == ["table · obs: cell_type"]
+    assert [row.display_label for row in card.styled_rows] == ["cell_type · obs · table"]
     row = card.styled_rows[0]
 
     card.set_linked_tables({"table": _linked_table("table")})
 
     assert card.styled_rows == [row]
-    assert [row.display_label for row in card.styled_rows] == ["obs: cell_type"]
+    assert [row.display_label for row in card.styled_rows] == ["cell_type · obs"]
 
 
 def test_labels_card_rejects_bindings_of_another_element_before_changing_rows(qtbot) -> None:
