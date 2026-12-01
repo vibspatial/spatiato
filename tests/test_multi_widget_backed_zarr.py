@@ -15,7 +15,7 @@ from spatialdata import SpatialData, read_zarr
 
 import spatiato.widgets.object_classification.controller as classifier_module
 import spatiato.widgets.persistence.controls as persistence_controls_module
-from spatiato._app_state import TableStateChangedEvent, get_or_create_app_state
+from spatiato._app_state import SPATIAL_QUERY_ANNOTATION_SOURCE, TableStateChangedEvent, get_or_create_app_state
 from spatiato.core.feature_matrix_metadata import register_feature_matrix_metadata
 from spatiato.core.object_classification.annotation import (
     USER_CLASS_COLORS_KEY,
@@ -242,7 +242,7 @@ def test_mixed_table_mutations_share_dirty_controls_and_round_trip_declared_comp
                     TableComponentPath("uns", (USER_CLASS_COLORS_KEY,)),
                 }
             ),
-            source="spatial_query_annotation",
+            source=SPATIAL_QUERY_ANNOTATION_SOURCE,
             change_kind="created",
         )
     )
@@ -302,7 +302,7 @@ def test_feature_acknowledgement_preserves_other_and_newer_dirty_components(
     annotation_event = _table_event(
         backed_sdata_blobs,
         paths=frozenset({TableComponentPath("obs", ("review_state",))}),
-        source="spatial_query_annotation",
+        source=SPATIAL_QUERY_ANNOTATION_SOURCE,
         change_kind="created",
     )
     table.obs["review_state"] = pd.Categorical(["kept"] * table.n_obs)

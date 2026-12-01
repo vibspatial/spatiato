@@ -2363,6 +2363,22 @@ def test_viewer_adapter_ensure_styled_labels_loaded_keeps_the_layer_when_a_resty
     assert events == []
 
 
+def test_viewer_adapter_ensure_styled_labels_loaded_keeps_a_renamed_layer_name_on_restyle(sdata_blobs) -> None:
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="instance_id")
+    first = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", style_spec)
+
+    assert first.layer.name == "blobs_labels[obs: instance_id]"
+
+    first.layer.name = "my instances"
+    second = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", style_spec)
+
+    assert second.layer is first.layer
+    assert second.created is False
+    assert second.layer.name == "my instances"
+
+
 def test_viewer_adapter_styled_labels_layer_keeps_its_colors_when_added_to_a_napari_viewer(sdata_blobs) -> None:
     """The layer is colored before it is added, so napari must keep its colormap and features."""
     table = sdata_blobs["table"]
@@ -3889,6 +3905,22 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_reuses_matching_variant() ->
     assert second.created is False
     assert second.value_kind == "continuous"
     assert len(viewer.layers) == 1
+
+
+def test_viewer_adapter_ensure_styled_shapes_loaded_keeps_a_renamed_layer_name_on_restyle() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    first = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec)
+
+    assert first.layer.name == "cell_boundaries[column: score]"
+
+    first.layer.name = "my scores"
+    second = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec, fill=True)
+
+    assert second.layer is first.layer
+    assert second.layer.name == "my scores"
 
 
 def test_viewer_adapter_ensure_styled_shapes_loaded_reuses_the_layer_after_its_column_changed_kind() -> None:
