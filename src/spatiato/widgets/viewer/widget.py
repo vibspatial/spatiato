@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import pandas as pd
 from harpy.io import read_zarr
 from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_object_dtype, is_string_dtype
-from qtpy.QtCore import QSignalBlocker, Qt
+from qtpy.QtCore import QSignalBlocker, Qt, QTimer
 from qtpy.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -21,6 +21,7 @@ from qtpy.QtWidgets import (
 )
 
 from spatiato._app_state import (
+    OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
     SET_SDATA_COORDINATE_SYSTEM_SOURCE,
     CoordinateSystemChangedEvent,
     ShapesElementReloadedEvent,
@@ -31,6 +32,7 @@ from spatiato._app_state import (
 )
 from spatiato.core._color_source import TableColorSourceSpec
 from spatiato.core.color_source_options import get_shape_column_color_source_options
+from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import (
     get_annotating_table_names,
     get_coordinate_system_names_from_sdata,
@@ -108,6 +110,11 @@ class ViewerWidget(QWidget):
     into the cache-backed tiled renderer for this widget's lifetime.
     """
 
+    # Styled labels layers that annotation clicks in Object Classification
+    # change are restyled once, this long after the last click, instead of
+    # once per click.
+    _ANNOTATION_RESTYLE_DELAY_MS = 300
+
     def __init__(
         self,
         napari_viewer: napari.Viewer | None = None,
@@ -136,6 +143,15 @@ class ViewerWidget(QWidget):
         self._last_points_load_request: PointsLoadRequest | None = None
         self._last_points_load_result: PointsLoadResult | None = None
         self._labels_cards: list[_LabelsCardWidget] = []
+        # The styled labels layers that annotation clicks in Object Classification
+        # changed, in practice layers colored by `user_class`. They are restyled
+        # when the timer fires. Each is keyed by the labels element name and the
+        # color source spec, which together identify one styled layer; the dict is
+        # used as an ordered set, so repeated clicks add a layer once.
+        self._pending_annotation_restyles: dict[tuple[str, TableColorSourceSpec], None] = {}
+        self._annotation_restyle_timer = QTimer(self)
+        self._annotation_restyle_timer.setSingleShot(True)
+        self._annotation_restyle_timer.timeout.connect(self._restyle_pending_annotation_layers)
         self._image_cards: list[_ImageCardWidget] = []
         self._shape_cards: list[_ShapesCardWidget] = []
         self._labels_rows: list[_DisclosureElementWidget] = []
@@ -313,8 +329,9 @@ class ViewerWidget(QWidget):
         self.refresh_from_sdata(self._app_state.sdata)
 
     def closeEvent(self, event: Any) -> None:
-        """Stop points work before the panel is destroyed."""
+        """Stop points work and pending restyles before the panel is destroyed."""
         self._points_controller.shutdown()
+        self._cancel_pending_annotation_restyles()
         super().closeEvent(event)
 
     @property
@@ -392,11 +409,12 @@ class ViewerWidget(QWidget):
         self._refresh_coordinate_system_content()
 
     def _on_table_state_changed(self, event: object) -> None:
-        """Refresh linked-table controls after an accepted table change."""
+        """Restyle the styled labels layers the change affects, and refresh the linked-table controls of its table."""
         if not isinstance(event, TableStateChangedEvent):
             return
         if event.sdata is not self._app_state.sdata:
             return
+        self._restyle_styled_labels_layers_for_table_event(event)
         # Existing `user_class` edits change row values and palette entries,
         # but they do not change which table color sources the Viewer can
         # discover. The object-classification widget refreshes the active
@@ -404,13 +422,103 @@ class ViewerWidget(QWidget):
         # only delays that row-scoped visual update. Keep refreshing for the
         # initial `created` event, when `user_class` first becomes available as
         # a Viewer color source.
-        if event.source == "object_classification_annotation" and event.change_kind == "updated":
+        if event.source == OBJECT_CLASSIFICATION_ANNOTATION_SOURCE and event.change_kind == "updated":
             return
 
-        # The labels and shapes cards share one discovery of each linked table.
+        # The labels and shapes cards share one discovery of the changed table.
         discovered_tables: dict[str, LinkedTableColorSources] = {}
-        self._refresh_labels_card_linked_tables(discovered_tables)
-        self._refresh_shapes_card_linked_tables(discovered_tables)
+        self._refresh_labels_card_linked_tables(event.table_name, discovered_tables)
+        self._refresh_shapes_card_linked_tables(event.table_name, discovered_tables)
+
+    def _restyle_styled_labels_layers_for_table_event(self, event: TableStateChangedEvent) -> None:
+        """Restyle the live styled labels layers that read data the event changed.
+
+        A layer is restyled when `_table_event_changes_styled_layer(...)` says
+        the event changed data it reads; other layers are left alone, and no
+        data is read to decide.
+
+        Annotation clicks are restyled together, once,
+        `_ANNOTATION_RESTYLE_DELAY_MS` after the last one, not once per click.
+        The user annotates in Object Classification, whose own labels layer
+        recolors the clicked label at once, so that annotating stays
+        responsive. A styled layer here only has to follow the annotations,
+        not keep up with each click. A restyle recolors every label of the
+        layer, so grouping the clicks also keeps it from slowing down
+        annotation.
+        """
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if sdata is None or not coordinate_system:
+            return
+
+        changed_layers: list[tuple[str, TableColorSourceSpec]] = []
+        for card in self._labels_cards:
+            try:
+                _, styled_bindings = self._get_live_labels_bindings(sdata, card.labels_name, coordinate_system)
+            except ValueError:
+                # The card shows this membership error already.
+                continue
+            for binding in styled_bindings:
+                style_spec = binding.style_spec
+                # A styled binding always has a spec: `_get_live_labels_bindings(...)` checks it.
+                if style_spec is not None and _table_event_changes_styled_layer(
+                    event,
+                    labels_name=card.labels_name,
+                    style_spec=style_spec,
+                ):
+                    changed_layers.append((card.labels_name, style_spec))
+
+        if not changed_layers:
+            return
+        if event.source == OBJECT_CLASSIFICATION_ANNOTATION_SOURCE:
+            for changed_layer in changed_layers:
+                self._pending_annotation_restyles[changed_layer] = None
+            self._annotation_restyle_timer.start(self._ANNOTATION_RESTYLE_DELAY_MS)
+            return
+        for labels_name, style_spec in changed_layers:
+            self._restyle_styled_labels_layer(labels_name, style_spec)
+
+    def _restyle_pending_annotation_layers(self) -> None:
+        """Restyle, once each, the styled labels layers that annotation clicks changed."""
+        pending_layers = tuple(self._pending_annotation_restyles)
+        self._pending_annotation_restyles.clear()
+        for labels_name, style_spec in pending_layers:
+            self._restyle_styled_labels_layer(labels_name, style_spec)
+
+    def _cancel_pending_annotation_restyles(self) -> None:
+        """Drop the pending annotation restyles, for example when the cards are rebuilt or cleared."""
+        self._annotation_restyle_timer.stop()
+        self._pending_annotation_restyles.clear()
+
+    def _restyle_styled_labels_layer(self, labels_name: str, style_spec: TableColorSourceSpec) -> None:
+        """Restyle the live styled labels layer of one source from the current table, and set its row warning.
+
+        A layer that is no longer live is skipped: restyling it would load a
+        new one. A successful restyle shows no feedback and clears the row's
+        warning. A failed one keeps the layer and its last colors, and shows
+        the error as the row's warning.
+        """
+        card = self._find_labels_card(labels_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if card is None or sdata is None or not coordinate_system:
+            return
+        try:
+            binding = self._resolve_live_styled_labels_binding(labels_name, style_spec)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+        if binding is None:
+            return
+
+        try:
+            self._app_state.viewer_adapter.ensure_styled_labels_loaded(
+                sdata, labels_name, coordinate_system, style_spec
+            )
+        except ValueError as error:
+            card.set_styled_source_warning(style_spec, str(error))
+            return
+        card.set_styled_source_warning(style_spec, None)
 
     def _on_shapes_element_written(self, event: object) -> None:
         """Refresh the shapes section after same-session annotation writes."""
@@ -647,6 +755,7 @@ class ViewerWidget(QWidget):
         labels_names: list[str],
         discovered_tables: dict[str, LinkedTableColorSources],
     ) -> None:
+        self._cancel_pending_annotation_restyles()
         self._dispose_labels_cards()
         _clear_layout(self.labels_section_layout)
         self._labels_cards = []
@@ -684,23 +793,47 @@ class ViewerWidget(QWidget):
             self._labels_rows.append(row)
             self._refresh_labels_card_membership(card)
 
-    def _refresh_labels_card_linked_tables(self, discovered_tables: dict[str, LinkedTableColorSources]) -> None:
+    def _refresh_labels_card_linked_tables(
+        self,
+        changed_table_name: str,
+        discovered_tables: dict[str, LinkedTableColorSources],
+    ) -> None:
+        """Refresh the linked-table sources of the labels cards that `changed_table_name` annotates now or did before."""
         sdata = self._app_state.sdata
         if sdata is None:
             return
 
         for card in self._labels_cards:
             table_names = get_annotating_table_names(sdata, card.labels_name)
-            card.set_linked_tables(_get_linked_tables(sdata, table_names, discovered_tables))
+            current_linked_tables = card.linked_tables
+            if changed_table_name not in table_names and changed_table_name not in current_linked_tables:
+                continue
+            card.set_linked_tables(
+                _get_linked_tables_after_table_change(
+                    sdata, table_names, current_linked_tables, changed_table_name, discovered_tables
+                )
+            )
 
-    def _refresh_shapes_card_linked_tables(self, discovered_tables: dict[str, LinkedTableColorSources]) -> None:
+    def _refresh_shapes_card_linked_tables(
+        self,
+        changed_table_name: str,
+        discovered_tables: dict[str, LinkedTableColorSources],
+    ) -> None:
+        """Refresh the linked-table sources of the shapes cards that `changed_table_name` annotates now or did before."""
         sdata = self._app_state.sdata
         if sdata is None:
             return
 
         for card in self._shape_cards:
             table_names = get_annotating_table_names(sdata, card.shapes_name)
-            card.set_linked_tables(_get_linked_tables(sdata, table_names, discovered_tables))
+            current_linked_tables = card.linked_tables
+            if changed_table_name not in table_names and changed_table_name not in current_linked_tables:
+                continue
+            card.set_linked_tables(
+                _get_linked_tables_after_table_change(
+                    sdata, table_names, current_linked_tables, changed_table_name, discovered_tables
+                )
+            )
 
     def _rebuild_shapes_cards(
         self,
@@ -1942,6 +2075,7 @@ class ViewerWidget(QWidget):
         self.points_widget.setVisible(bool(points_names))
 
     def _clear_cards(self) -> None:
+        self._cancel_pending_annotation_restyles()
         self._dispose_image_cards()
         self._dispose_labels_cards()
         _clear_layout(self.images_section_layout)
@@ -2057,6 +2191,88 @@ def _get_linked_tables(
             discovered_tables[table_name] = LinkedTableColorSources.from_table(sdata, table_name)
         linked_tables[table_name] = discovered_tables[table_name]
     return linked_tables
+
+
+def _get_linked_tables_after_table_change(
+    sdata: SpatialData,
+    table_names: list[str],
+    current_linked_tables: dict[str, LinkedTableColorSources],
+    changed_table_name: str,
+    discovered_tables: dict[str, LinkedTableColorSources],
+) -> dict[str, LinkedTableColorSources]:
+    """Return the color sources of each table linked to one card after a change to `changed_table_name`.
+
+    Only the changed table is discovered again, once per pass through
+    `discovered_tables`, as `_get_linked_tables(...)` does. The card keeps the
+    sources it holds for its other linked tables: the event names the one table
+    that changed.
+
+    A linked table the card holds no sources for is discovered as well. This is
+    not the usual path: a card gets all its tables when it is built, and a
+    table linked later normally comes with its own table event. It happens
+    when a table is linked without an event, for example from the console. Say
+    the `blobs_labels` card holds sources for `table`, and the console adds
+    `table_b`, which also annotates `blobs_labels`. When an event for `table`
+    then refreshes the card, `table_b` is in `table_names` but not in
+    `current_linked_tables`, so there is nothing to keep, and it is discovered.
+    """
+    linked_tables: dict[str, LinkedTableColorSources] = {}
+    for table_name in table_names:
+        current_sources = current_linked_tables.get(table_name)
+        if table_name != changed_table_name and current_sources is not None:
+            linked_tables[table_name] = current_sources
+            continue
+        if table_name not in discovered_tables:
+            discovered_tables[table_name] = LinkedTableColorSources.from_table(sdata, table_name)
+        linked_tables[table_name] = discovered_tables[table_name]
+    return linked_tables
+
+
+def _paths_read_by(style_spec: TableColorSourceSpec) -> frozenset[TableComponentPath]:
+    """Return the table paths whose change can change the colors of a layer styled by `style_spec`.
+
+    An `obs` source reads its column, and the palette stored for it in
+    `uns["<column>_colors"]`, which `resolve_table_categorical_palette(...)`
+    reads. A var source reads `X[:, var]` or `layers[<layer>][:, var]`, but
+    `TableComponentPath` cannot name `X` or `layers` yet, so no table event can
+    report a change to them, and a var source reads no path here. Return those
+    paths once `TableComponentPath` accepts them.
+    """
+    if style_spec.source_kind == "obs_column":
+        return frozenset(
+            {
+                TableComponentPath("obs", (style_spec.value_key,)),
+                TableComponentPath("uns", (f"{style_spec.value_key}_colors",)),
+            }
+        )
+    return frozenset()
+
+
+def _table_event_changes_styled_layer(
+    event: TableStateChangedEvent,
+    *,
+    labels_name: str,
+    style_spec: TableColorSourceSpec,
+) -> bool:
+    """Return whether `event` changed data that the styled layer of `style_spec` on `labels_name` reads.
+
+    The event must be about the spec's table and list a path the layer reads
+    (`_paths_read_by(...)`). A changed palette, in `uns`, counts for every
+    element, since the table's elements share it. Changed values, such as an
+    `obs` column, count only when `labels_name` is in `event.regions`: the
+    elements whose rows changed. Only the spec and the event are compared; no
+    data is read.
+    """
+    if style_spec.table_name != event.table_name:
+        return False
+    for path in event.paths & _paths_read_by(style_spec):
+        if path.component == "uns":
+            # The stored palette: shared by every element the table annotates.
+            return True
+        if labels_name in event.regions:
+            # The values changed, but only in the rows of the elements in `event.regions`.
+            return True
+    return False
 
 
 def _clear_layout(layout: QLayout) -> None:
