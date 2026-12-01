@@ -1571,10 +1571,10 @@ class ViewerAdapter(QObject):
         """Load or restyle the styled labels layer of one source.
 
         An existing layer for `style_spec` is restyled from the current table
-        rather than returned unchanged. A new layer is colored before it is
-        added to the viewer and registered, so a source that cannot color
-        leaves no layer behind. An existing layer whose restyle fails keeps its
-        binding and its last colors.
+        rather than returned unchanged, and keeps its name. A new layer is
+        colored before it is added to the viewer and registered, so a source
+        that cannot color leaves no layer behind. An existing layer whose
+        restyle fails keeps its binding and its last colors.
         """
         layer_name = build_styled_labels_layer_name(labels_name, style_spec)
         existing_layer = self.get_loaded_styled_labels_layer(
@@ -1612,7 +1612,6 @@ class ViewerAdapter(QObject):
                 _remove_layer_after_failed_registration(self._viewer, layer)
                 raise
 
-        layer.name = layer_name
         return LabelsLoadResult(
             layer=layer,
             created=created,
@@ -1987,10 +1986,10 @@ class ViewerAdapter(QObject):
         """Load or restyle the styled shapes layer of one source.
 
         An existing layer for `style_spec` is restyled from the current data
-        rather than returned unchanged. A new layer is colored before it is
-        added to the viewer and registered, so a source that cannot color
-        leaves no layer behind. An existing layer whose restyle fails keeps its
-        binding and its last colors.
+        rather than returned unchanged, and keeps its name. A new layer is
+        colored before it is added to the viewer and registered, so a source
+        that cannot color leaves no layer behind. An existing layer whose
+        restyle fails keeps its binding and its last colors.
 
         `fill` is recorded on the binding of a layer rendered as `Shapes`. A
         point-radius layer rendered as `Points` records `False`, since fill has
@@ -2069,7 +2068,6 @@ class ViewerAdapter(QObject):
                 self._layer_bindings.replace_binding(binding)
                 self._handle_registered_binding(binding)
 
-        layer.name = layer_name
         return ShapesLoadResult(
             layer=layer,
             created=created,

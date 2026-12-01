@@ -159,6 +159,11 @@ class _ShapesCardWidget(QFrame):
         self._refresh_color_source_controls()
 
     @property
+    def linked_tables(self) -> dict[str, LinkedTableColorSources]:
+        """Return the color sources of each linked table, by table name, as last set; a copy."""
+        return dict(self._linked_tables)
+
+    @property
     def selected_table_name(self) -> str | None:
         if not self.linked_table_combo.isEnabled():
             return None
