@@ -16,7 +16,12 @@ from spatialdata.transformations import Identity, set_transformation
 
 import spatiato.widgets.persistence.controls as persistence_controls_module
 import spatiato.widgets.spatial_query.widget as widget_module
-from spatiato._app_state import ShapesElementReloadedEvent, TableReloadRequest, TableStateChangedEvent
+from spatiato._app_state import (
+    SPATIAL_QUERY_ANNOTATION_SOURCE,
+    ShapesElementReloadedEvent,
+    TableReloadRequest,
+    TableStateChangedEvent,
+)
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatial_query import CanonicalCenterQueryResult
 from spatiato.core.spatial_query.canonical_centers import (
@@ -30,7 +35,6 @@ from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotati
 from spatiato.widgets.spatial_query.controller import CanonicalCentersChangeResult
 from spatiato.widgets.spatial_query.widget import (
     CANONICAL_CENTERS_SOURCE,
-    SPATIAL_QUERY_ANNOTATION_SOURCE,
     SpatialQuery,
 )
 
