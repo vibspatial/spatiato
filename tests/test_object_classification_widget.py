@@ -26,7 +26,12 @@ import spatiato.widgets.object_classification.controller as classifier_module
 import spatiato.widgets.object_classification.widget as widget_module
 import spatiato.widgets.persistence.controls as persistence_controls_module
 import spatiato.widgets.viewer.widget as viewer_widget_module
-from spatiato._app_state import TableStateChangedEvent, get_or_create_app_state
+from spatiato._app_state import (
+    OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+    SPATIAL_QUERY_ANNOTATION_SOURCE,
+    TableStateChangedEvent,
+    get_or_create_app_state,
+)
 from spatiato.core.class_palette import (
     DEFAULT_NEUTRAL_COLOR,
     default_categorical_colors,
@@ -91,7 +96,7 @@ def _spatial_query_annotation_event(
     *,
     table_name: str = "table",
     paths: frozenset[TableComponentPath] | None = None,
-    source: str = "spatial_query_annotation",
+    source: str = SPATIAL_QUERY_ANNOTATION_SOURCE,
 ) -> TableStateChangedEvent:
     return TableStateChangedEvent(
         sdata=sdata,
@@ -1787,10 +1792,10 @@ def test_widget_consumes_spatial_query_user_class_event_without_republishing(
 @pytest.mark.parametrize(
     ("event_kind", "expected_source"),
     [
-        ("other_sdata", "spatial_query_annotation"),
-        ("other_table", "spatial_query_annotation"),
-        ("other_source", "object_classification_annotation"),
-        ("other_path", "spatial_query_annotation"),
+        ("other_sdata", SPATIAL_QUERY_ANNOTATION_SOURCE),
+        ("other_table", SPATIAL_QUERY_ANNOTATION_SOURCE),
+        ("other_source", OBJECT_CLASSIFICATION_ANNOTATION_SOURCE),
+        ("other_path", SPATIAL_QUERY_ANNOTATION_SOURCE),
     ],
 )
 def test_widget_ignores_unrelated_spatial_query_annotation_events(
@@ -1882,7 +1887,7 @@ def test_widget_rejects_invalid_spatial_query_user_class_state_without_retrainin
             ),
         ),
         (
-            "spatial_query_annotation",
+            SPATIAL_QUERY_ANNOTATION_SOURCE,
             frozenset({TableComponentPath("obs", ("another_annotation",))}),
         ),
     ],
@@ -1961,7 +1966,7 @@ def test_widget_does_not_refresh_persistence_for_unrelated_table_event(
             paths=frozenset({TableComponentPath("obs", ("another_annotation",))}),
             regions=("blobs_labels",),
             change_kind="updated",
-            source="spatial_query_annotation",
+            source=SPATIAL_QUERY_ANNOTATION_SOURCE,
         )
     )
 
@@ -1988,7 +1993,7 @@ def test_widget_disables_write_when_shared_table_event_cleans_selected_table(
         paths=frozenset({TableComponentPath("obs", ("another_annotation",))}),
         regions=("blobs_labels",),
         change_kind="updated",
-        source="spatial_query_annotation",
+        source=SPATIAL_QUERY_ANNOTATION_SOURCE,
     )
     app_state.record_table_mutation(dirty_event)
     snapshot = app_state.snapshot_table_dirty_state(backed_sdata_blobs, "table")

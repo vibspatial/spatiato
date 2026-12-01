@@ -42,6 +42,12 @@ if TYPE_CHECKING:
 _VIEWER_APP_STATES: WeakKeyDictionary[object, SpatiatoAppState] = WeakKeyDictionary()
 TableChangeKind = Literal["created", "updated", "removed", "rebuilt", "reloaded"]
 
+# Sources of table-state events that widgets other than the sender check.
+# Object Classification sends one event with this source per annotation click.
+OBJECT_CLASSIFICATION_ANNOTATION_SOURCE = "object_classification_annotation"
+# Spatial Query sends one event with this source per annotation it applies.
+SPATIAL_QUERY_ANNOTATION_SOURCE = "spatial_query_annotation"
+
 
 @dataclass(frozen=True)
 class TableStateChangedEvent:
