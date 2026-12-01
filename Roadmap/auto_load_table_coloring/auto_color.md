@@ -113,6 +113,15 @@ The row is the first form row of the card, labelled "Primary layer", above "Link
 
 Loading keeps today's semantics: `ensure_labels_loaded(...)` / `ensure_shapes_loaded(...)` return an existing primary layer unchanged.
 
+**Removing the primary shapes layer asks Shapes Annotation first** (decided, phase 7). The primary shapes layer is the layer Shapes Annotation edits. When that layer is removed from outside, Shapes Annotation drops its edit session without asking (`_on_viewer_layer_removed(...)` in `src/spatiato/widgets/shapes_annotation/widget.py`). The primary row's remove button would then discard unsaved edits with one click. Removing the layer from napari's layer list does this today too, but the remove button is Spatiato's own control. A coordinate-system change has the same risk and already asks first: `SpatiatoAppState.set_coordinate_system(...)` calls `prepare_coordinate_system_change(...)` on the Annotation widget, which calls `ShapesAnnotation.try_close_edit_session(...)`, and that asks the user to confirm discarding the unsaved edits. The primary shapes row follows the same route:
+
+- before it removes the primary shapes layer, the Viewer asks the Annotation widget through `SpatiatoAppState`, with a participant method that follows `CoordinateSystemChangeParticipant`, for example `prepare_primary_shapes_layer_removal(...)`. When no Annotation widget is registered, the layer is removed at once;
+- the Annotation widget asks the user only when the layer is the one it edits, and returns `True` for any other element. It calls `try_close_edit_session(...)` with a new reason, which gets its own confirmation text;
+- when the user cancels, nothing is removed and the edit session stays. When the user accepts, or the session has no unsaved edits, the session is closed and the Viewer removes the layer;
+- discarding the edits of an existing element reloads its saved layer (`_discard_annotation_layer(...)`), so the Viewer looks up the live primary binding again after the Annotation widget returns, and removes that layer.
+
+The primary labels row is unchanged.
+
 ### Shared value classification (`src/spatiato/core/color_value_classification.py`)
 
 Phase 1 implemented this section. Before it, four places decided how a column's values were colored, each with its own rules:
@@ -284,6 +293,10 @@ As implemented in phase 3:
 
    It returns every registered labels layer of the element that is in the viewer, primary and styled, in viewer order, as `get_loaded_image_layers(...)` does for images. It is added in phase 5. Phase 7 adds `get_loaded_shapes_layers(...)` for the shapes card in the same way.
 
+7. **One membership signal per primary shapes swap** (decided, phase 7). `replace_primary_shapes_layer(...)` adds and registers the replacement before it removes the old layer, so that a failure leaves the old layer in place. Registering emits `shapes_layers_changed` while both layers are live. The shapes card would then see two primary layers for one element: `_get_live_shapes_bindings(...)` raises for duplicates, and the Viewer shows a membership error on the card and an error card. Removing the old layer emits again and clears the card's error, but the error card stays. Shapes Annotation calls `replace_primary_shapes_layer(...)` on every reload of a shapes element, so every reload would show it.
+
+   The adapter therefore holds back `shapes_layers_changed` during the swap, and emits it once at the end. A private context manager, for example `_deferred_membership_signals()`, records which membership signals were asked for inside it and emits each of them once on exit, whether the swap succeeded or failed. Other signals, such as `primary_shapes_layer_registered`, are not held back. `rebuild_styled_shapes_layer(...)` in phase 8 swaps in the same order and uses it too (see "Shapes geometry writes").
+
 ### Shared layer row
 
 Split today's `_ImageLayerRow` into a neutral base class and an image subclass (see "Decisions").
@@ -403,7 +416,7 @@ Mirror the image handlers:
 - Connect `labels_layers_changed` / `shapes_layers_changed` to refresh every labels / shapes card. Refresh each card once when it is built in `_rebuild_labels_cards(...)` / `_rebuild_shapes_cards(...)`.
 - Add handlers: when the source is already live, reconcile and activate its layer. Otherwise call `ensure_styled_labels_loaded(...)` / `ensure_styled_shapes_loaded(...)`, activate the new layer and show the existing status card (`build_styled_labels_card_spec(...)` / `build_styled_shapes_card_spec(...)`). When the load raises `ValueError`, show the error card as today. The adapter leaves no layer behind (see "Adapter changes", item 5), so no row appears and the source stays in the completer.
 - Add remove, remove-all and visibility handlers. They resolve the live binding before mutating, as `_remove_image_overlay_channel(...)` and `_change_image_overlay_channel_visibility(...)` do.
-- Add primary load, remove and visibility handlers, reusing `_add_or_update_primary_labels_layer(...)` / `_add_or_update_primary_shapes_layer(...)` for loading.
+- Add primary load, remove and visibility handlers, reusing `_add_or_update_primary_labels_layer(...)` / `_add_or_update_primary_shapes_layer(...)` for loading. The primary shapes remove handler asks Shapes Annotation first (see "Primary layer row").
 
 ### Refresh after table changes
 
@@ -453,6 +466,14 @@ The early return for `object_classification_annotation` / `"updated"` events in 
 **A restyle keeps the layer's name** (decided, phase 6). `ensure_styled_labels_loaded(...)` and `ensure_styled_shapes_loaded(...)` end with `layer.name = layer_name`, which also runs when they restyle an existing layer. With restyles that happen on their own, a name the user gave the layer in napari would be reset at the next table change, for example at every annotation click while the layer is colored by `user_class`. Both set the name only when they create the layer; `_build_labels_layer(...)` and `_build_shapes_layer(...)` already receive it. The shapes function changes in phase 6 too, because the two follow the same pattern in the adapter; its only restyle until phase 7 is **Add / Update**, which then keeps the name as well. The row label does not depend on the layer name (see "Primary layer row" and "Value-first row labels"), so a renamed layer keeps its row label.
 
 **Labels only in phase 6** (decided). The rule above applies to styled shapes layers too, but phase 6 restyles only labels layers. The shapes card gets the loaded list, and with it the row warnings, only in phase 7. Until then it still has **Add / Update in viewer**, so a user can restyle a shapes layer after a table change by hand. Phase 7 adds the shapes restyle, with the binding's `fill`, and its row warnings.
+
+**Shapes in phase 7** (decided). Styled shapes layers are restyled by the same rule, through the same code as labels:
+
+- `_paths_read_by(...)` also accepts a `ShapeColumnColorSourceSpec`, and returns no path for it: a shapes column is not table data. This is how table events leave shapes-column sources alone;
+- a table that annotates shapes names shapes elements in `event.regions`, so the region check is the same;
+- `_get_live_shapes_bindings(...)` gives the live styled layers of each shapes card, as `_get_live_labels_bindings(...)` does for labels. A card with a membership error is skipped;
+- a restyle passes the binding's `fill` to `ensure_styled_shapes_loaded(...)`, so a table change never changes Fill;
+- annotation events are collected in the same way for shapes layers. The pending layers stay keyed by element name and spec: element names are unique across element types in SpatialData, so the key still identifies one layer, and the element's type says which restyle to run.
 
 As implemented in phase 6:
 
@@ -509,11 +530,20 @@ What else follows from the removal:
 
 **The Fill state lives on the binding** (`ShapesLayerBinding.fill`, see "Adapter changes"). The row renders its checkbox from `binding.fill`. Reading it back from the layer is not reliable: fill only changes the face alpha (`_styled_shapes_face_alpha(...)`), and hidden rows (shapes with no table row, and not-detected values) also get face alpha 0, so a layer whose rows are all hidden looks unfilled either way. Keeping the state on the binding also follows the goal of reconciling the card from live state rather than card-local bookkeeping. Toggling Fill replaces the binding, which emits `shapes_layers_changed` and rebuilds that row from the new binding.
 
-**The checkbox's accessible name and the row label.** A kept row can change its label: when table names are switched on or off, the loaded list calls `_LayerRow.set_display_label(...)` (see "As implemented in phase 5" under "Labels card"). That setter updates only the row's own widgets: the label and the eye and remove buttons. A Fill checkbox added with `add_control(...)` keeps whatever accessible name and tooltip it was given. If they include the row's label, for example "Fill colored layer leiden · obs · table", they go stale when table names are switched. Phase 7 picks one of:
+**The checkbox's accessible name and the row label.** A kept row can change its label: when table names are switched on or off, the loaded list calls `_LayerRow.set_display_label(...)` (see "As implemented in phase 5" under "Labels card"). That setter updates only the row's own widgets: the label and the eye and remove buttons. A Fill checkbox added with `add_control(...)` keeps whatever accessible name and tooltip it was given. If they include the row's label, for example "Fill colored layer leiden · obs · table", they go stale when table names are switched. Three ways were considered:
 
 - name the checkbox without the row's label, for example "Fill". Nothing goes stale, but every row's checkbox then has the same name for assistive technology;
 - have the code that adds the checkbox also update it after `set_display_label(...)`. For the loaded list this is the reconcile, which relabels the row;
 - in a shapes row subclass, override a hook that `set_display_label(...)` calls, and that `_LayerRow.__init__(...)` does not call. Overriding `_apply_accessibility_label()` does not work: `__init__` calls it before the subclass has built its checkbox (see "Construction" under "Shared layer row").
+
+The second is decided (phase 7). The loaded list adds the checkbox and already relabels kept rows, so it renames the checkbox in the same step as `set_display_label(...)`. Each checkbox keeps a name of its own, and no row subclass is needed.
+
+**The checkbox in the loaded list** (decided, phase 7). `_StyledLayerList` builds its rows itself, so it also adds the checkbox:
+
+- when it builds a row for a `ShapesLayerBinding` with `shapes_rendering_mode == "shapes"`, it adds a **Fill** checkbox with `add_control(...)`, checked from `binding.fill`;
+- toggling it emits a new list signal, `fill_requested(spec, fill)`, with the same stale-row check as the remove and visibility intents: the row's binding is bound with `functools.partial(...)`, and the intent is dropped when the list holds another binding for that spec. The shapes card forwards it as `styled_source_fill_requested = Signal(str, object, bool)` (shapes name, spec, fill). The Viewer resolves the live binding and calls `ensure_styled_shapes_loaded(..., fill=...)`;
+- a Fill change that succeeds replaces the binding, so the row is rebuilt with the new state. One that fails leaves the binding object as it is, and the row is kept with its checkbox already flipped by the click. The reconcile therefore also sets the checkbox of a kept row from `binding.fill`, with its signals blocked, and the Viewer refreshes the card after a Fill change fails;
+- a failed Fill change, for example because the colored column is gone, is a failed restyle of a loaded layer: the layer stays as it is and its row shows the warning (see "Missing source" under "Decisions").
 
 ### Shapes geometry writes
 
@@ -539,7 +569,7 @@ following `replace_primary_shapes_layer(...)`:
 - add it to the viewer and register it as a styled binding with `style_spec` and `fill` before the old layer is removed. `fill` is normalized to `False` when the replacement is rendered as `Points`. If building, coloring or registering fails, only the replacement is removed, and the old layer and binding stay as they are;
 - keep the old layer's place in the layer list, its `visible` and `opacity`, and its name. `_add_layer_to_viewer(...)` appends, so the replacement is moved to the old layer's index (`LayerList.move(...)`) before the old layer is removed. Napari adds a suffix to the name while both layers are present, so the name is set again after the removal, as `replace_primary_shapes_layer(...)` does.
 
-Registering the replacement and removing the old layer emit `shapes_layers_changed`, so the card swaps the row. The row's Fill state comes from the new binding, and its warning, if any, is keyed by the spec, so neither is lost.
+The swap emits `shapes_layers_changed` once, after the old layer is removed (see "Adapter changes", item 7), so the card swaps the row and never sees both layers. The row's Fill state comes from the new binding, and its warning, if any, is keyed by the spec, so neither is lost.
 
 **Viewer.** `_on_shapes_element_written(...)` and `_on_shapes_element_reloaded(...)` already rebuild the shapes cards for an event in the active SpatialData object and coordinate system. After that, they rebuild every live styled shapes layer of `event.shapes_name`:
 
@@ -581,6 +611,9 @@ If shapes loading feels too slow with immediate loading, a busy indicator on the
 - **Restyle spec**: a restyle after a table change, or a rebuild after a shapes write, uses the spec stored on the binding. Coloring reads the current data, and a source that is gone or can no longer color a layer raises and gets the row warning, so no freshly built source is looked up. See "Refresh after table changes".
 - **Fill for point-radius shapes**: only rows of layers rendered as `Shapes` show a Fill checkbox. Layers rendered as `Points` are always filled. See "Shapes Fill".
 - **Fill state**: stored as `fill` on `ShapesLayerBinding`, not in the card and not read back from the layer. It is added in phase 2b with the other adapter features. See "Adapter changes" and "Shapes Fill".
+- **Fill checkbox**: the loaded list adds it to rows of layers rendered as `Shapes`, names it after the row and renames it when it relabels the row, and sets it back from `binding.fill` when a Fill change fails. This is phase 7. See "Shapes Fill".
+- **Removing the primary shapes layer**: the primary row's remove button asks Shapes Annotation first, as a coordinate-system change does, so unsaved edits are not discarded without confirmation. This is phase 7. See "Primary layer row".
+- **Primary shapes swap**: `replace_primary_shapes_layer(...)` emits `shapes_layers_changed` once, after the old layer is removed, so the shapes card never sees two primary layers and shows no membership error on a reload. Phase 8's rebuild of styled shapes layers does the same. This is phase 7. See "Adapter changes", item 7.
 - **Source warnings**: the card's loaded list keeps the "source no longer available" warnings per spec and reapplies them when it reconciles its rows; `ViewerWidget` sets them through `set_styled_source_warning(...)`. See "Labels card".
 - **Status-card builders**: they take the element name and the spec directly, and `LabelsLoadRequest` / `ShapesLoadRequest` are deleted. See "Labels card" and "Shapes card".
 - **Shared value classification**: one classifier, `classify_color_values(...)` in `src/spatiato/core/color_value_classification.py`, decides how a column's values are colored, for discovery and for every coloring path: labels and shapes colored from a table, and shapes colored from their own columns. It returns an encoding, not only a kind, so the coloring paths know where categories and palettes come from. Coloring no longer reads `value_kind` from the spec, and a column that is no longer colorable raises and gets the row warning. Labels coloring of `object`-dtype boolean and 0/1 columns changed from continuous to categorical. This was phase 1, which is done. See "Shared value classification".
@@ -609,14 +642,14 @@ Phases 1 to 4 change no card. Phases 2 and 4 still cover the parts shapes need, 
 4. **Shared row** (done): add `_LayerRow` in `src/spatiato/widgets/layer_row.py` and make `_ImageLayerRow` a subclass of it. Build and test the extra-control slot here, with a placeholder widget, although only shapes rows use it, so the row API does not change in phase 7.
 5. **Labels card** (done): primary row, completer-driven add, loaded list, reconcile method, and the `ViewerWidget` handlers and membership refresh. Build the loaded list as a reusable widget, `_StyledLayerList`, so the shapes card can use it in phase 7, including its warning mapping and `set_styled_source_warning(...)`. Add `get_loaded_labels_layers(...)` to the adapter ("Adapter changes", item 6), and dispose the labels cards before the Viewer widget clears them. Change the labels status-card builders to take the labels name and spec, and delete `LabelsLoadRequest`.
 6. **Table refresh** (done): scoped restyle of styled labels layers on `table_state_changed` with the spec stored on the binding, and stale-source warnings on their rows. Annotation clicks are restyled together after the last one; a successful restyle shows nothing. `ensure_styled_labels_loaded(...)` and `ensure_styled_shapes_loaded(...)` set the layer name only when they create the layer, so a restyle keeps a name the user gave it. The refresh of the cards' linked-table sources after a table change is limited to the cards linked to the event's table, and to discovering that table again (see "Refresh after table changes").
-7. **Shapes card**: reuse the loaded list from phase 5, and add shapes-column sources and per-row Fill, shown only for layers rendered as `Shapes`. Add `get_loaded_shapes_layers(...)` to the adapter, and dispose the shapes cards before the Viewer widget clears them, as for labels. Change the shapes status-card builders to take the shapes name and spec, and delete `ShapesLoadRequest`. Extend the phase 6 restyle on table changes to styled shapes layers, passing the binding's `fill`, with warnings on their rows.
+7. **Shapes card**: reuse the loaded list from phase 5, and add shapes-column sources and per-row Fill, shown only for layers rendered as `Shapes`. The list adds the Fill checkbox and keeps its name in step with the row label (see "Shapes Fill"). Add `get_loaded_shapes_layers(...)` to the adapter, and hold back `shapes_layers_changed` during `replace_primary_shapes_layer(...)` ("Adapter changes", item 7). Dispose the shapes cards before the Viewer widget clears them, as for labels. The primary row's remove button asks Shapes Annotation before it removes the layer (see "Primary layer row"). Change the shapes status-card builders to take the shapes name and spec, and delete `ShapesLoadRequest`. Extend the phase 6 restyle on table changes to styled shapes layers, passing the binding's `fill`, with warnings on their rows (see "Shapes in phase 7").
 8. **Shapes geometry writes**: `rebuild_styled_shapes_layer(...)` in the adapter, and the rebuild of live styled shapes layers in `_on_shapes_element_written(...)` / `_on_shapes_element_reloaded(...)`. It is a separate slice because it fixes a gap that exists today, independent of the new card, but it ships in the same PR. It comes after phase 7, which provides the per-row Fill it relies on; the coloring-time classification comes from phase 1.
 
 `docs/development/styled_layers.md` describes the adapter contract as of phase 2b. Each of phases 5 to 8 updates it with what it adds:
 
 - phase 5: the labels card as a listener of `labels_layers_changed`, loading on pick instead of **Add / Update in viewer**, and the new `ViewerWidget` handlers under "Where to find it". Also update the definition of a styled layer in `docs/development/labels_coloring.md`, which says it is created by **Add / Update in viewer**;
 - phase 6: the restyle on `table_state_changed` with the spec stored on the binding, the rule for which layers it restyles, the annotation restyle after the last click, and the stale-source warnings;
-- phase 7: the shapes card, the restyle of styled shapes layers on table changes, and the per-row Fill checkbox as the source of the `fill` passed to a restyle;
+- phase 7: the shapes card, the restyle of styled shapes layers on table changes, the per-row Fill checkbox as the source of the `fill` passed to a restyle, and the single `shapes_layers_changed` of a primary shapes swap;
 - phase 8: `rebuild_styled_shapes_layer(...)`, the rebuild after a geometry write, added to "Loading and restyling".
 
 Release phases 5 to 8 together. Between them, the labels card loads immediately while the shapes card still uses **Add / Update in viewer**. Between phases 5 and 6, a loaded styled labels layer is also not restyled after a table change, for example one colored by `user_class` while Object Classification annotates: **Add / Update** is gone, and its source is no longer in the completer. That is fine on the feature branch, but confusing in a release.
@@ -668,11 +701,12 @@ Adapter (`tests/test_viewer_adapter.py`):
 - `ensure_styled_shapes_loaded(..., fill=True)` records `fill=True` for a layer rendered as `Shapes`, and `False` for a point-radius layer rendered as `Points`;
 - restyling with a different `fill` replaces the binding and emits `shapes_layers_changed`; restyling with the same spec and `fill` keeps the binding object and emits nothing;
 - `LayerBindingRegistry.replace_binding(...)` replaces the binding of a registered layer, and raises `ValueError` for a layer without a binding;
+- `replace_primary_shapes_layer(...)` emits `shapes_layers_changed` once, after the old layer is removed, and a listener that queries the layers then finds one primary layer; it also emits once when the swap fails;
 - when coloring a newly created styled labels or shapes layer raises, the call raises, no layer or binding is left, and no membership signal fires;
 - when registering a newly created styled labels or shapes layer fails, the layer is removed from the viewer;
 - when restyling an existing styled layer raises, the layer and its binding stay;
 - a layer colored before it is added to the viewer keeps its colors after insertion: the colormap and features of a labels layer, and the colors of a shapes layer rendered as `Shapes` or as `Points`;
-- `rebuild_styled_shapes_layer(...)` puts a new layer in the old layer's place in the layer list, keeps `visible`, `opacity`, name, spec and `fill`, and emits `shapes_layers_changed`;
+- `rebuild_styled_shapes_layer(...)` puts a new layer in the old layer's place in the layer list, keeps `visible`, `opacity`, name, spec and `fill`, and emits `shapes_layers_changed` once;
 - it handles a change of rendering mode from `Shapes` to `Points`, with `fill` normalized to `False`;
 - when building, coloring or registering the replacement fails, the old layer and binding stay, and no replacement is left in the viewer.
 
@@ -708,11 +742,15 @@ Viewer widget (`tests/test_viewer_widget.py`):
 - a warning survives a row rebuild (for example a Fill toggle) and is cleared by a successful restyle;
 - the row warning of a failed restyle shows the error message, and no status card appears; a successful restyle shows no status card either;
 - several Object Classification annotation events within the delay restyle a matching layer once, after the last one; events from other sources restyle at once; a layer removed before the delay ends is not restyled;
-- in phase 6, a table event restyles no styled shapes layer; phase 7 adds that;
+- in phase 6, a table event restyles no styled shapes layer. In phase 7, a table event restyles a styled shapes layer by the same rule, keeps its Fill, and never restyles a shapes-column source;
 - a restyle keeps a name the user gave the layer in napari, for labels after a table event and for shapes after **Add / Update**; a newly created layer gets the generated name;
 - the status-card builders produce the same cards from the element name and spec as they did from the request;
 - shapes: toggling Fill on a row changes only that layer, and the checkbox follows `binding.fill`;
 - shapes: rows of point-radius layers rendered as `Points` have no Fill checkbox;
+- shapes: a Fill change that fails keeps the layer, shows the row warning and sets the checkbox back to `binding.fill`; a Fill intent from a replaced row is dropped;
+- shapes: the Fill checkbox is named after its row, and renamed when table names are switched on or off;
+- shapes: reloading a shapes element in Shapes Annotation shows no membership error on its card and no error card;
+- shapes: while Shapes Annotation has unsaved edits in a primary shapes layer, its row's remove button asks to discard them. Cancelling keeps the layer and the edits; accepting removes the layer. Without unsaved edits, or for another element, the layer is removed without asking;
 - shapes: after a save that deletes and adds shapes, a styled shapes layer shows the new geometry, its row stays with the same Fill, and the Viewer does not touch the primary layer;
 - shapes: after a save that removes the colored shapes column, the old layer stays and its row shows a warning;
 - shapes: a reload rebuilds styled shapes layers in the same way as a save.
