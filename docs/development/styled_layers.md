@@ -66,16 +66,16 @@ layer, or restyle the loaded one from the current data:
 ```mermaid
 flowchart TD
     start(["ensure_styled_*_loaded(sdata, element,<br/>coordinate system, spec)"]) --> lookup{"Layer loaded<br/>for this spec?"}
-    lookup -- no --> build["Build the layer"]
+    lookup -- no --> build["Build the layer,<br/>named after the spec"]
     build --> color_new["Set its colors from the data"]
     color_new --> add["Add it to the viewer"]
     add --> register["Register its binding"]
     lookup -- yes --> color_existing["Set its colors again<br/>from the current data"]
     color_existing --> fill{"Shapes: fill changed?"}
     fill -- yes --> replace["Replace the binding"]
-    fill -- no --> name
-    replace --> name
-    register --> name["Set the layer name"]
+    fill -- no --> done(["Done"])
+    replace --> done
+    register --> done
 ```
 
 Coloring only sets the layer's colors and features: the colormap of a labels
@@ -98,10 +98,11 @@ removes the layer again before the error is raised. A layer without a binding
 would look like one the user added; the Annotation widget, for example, adopts
 unbound shapes layers.
 
-**The name is set last.** napari makes a name unique when a layer is inserted,
-by appending a number, and the user can rename a loaded layer. Setting
-`<element>[<source label>]` at the end gives a new or restyled layer its
-source name in both cases.
+**The name is set when the layer is built.** A new layer is named
+`<element>[<source label>]`; napari appends a number when it is inserted if a
+layer with that name exists already. A restyle does not set the name again,
+so a name the user gave the layer in napari survives restyles, including the
+automatic ones after table changes (see "Refresh after table changes").
 
 **Coloring uses only the layer and the data.** This is what makes the order
 possible. `apply_table_color_source_to_labels_layer`,
@@ -236,6 +237,31 @@ image card's pattern:
   Viewer widget disposes them, so no deleted row stays connected to a layer
   event.
 
+## Refresh after table changes
+
+Widgets that change a table send a `TableStateChangedEvent`: the table, the
+changed paths, the elements whose rows changed (`regions`), and the sender.
+On each event, the Viewer widget restyles the styled labels layers that read
+the changed data (`_on_table_state_changed`), so their colors follow the
+table:
+
+- **Only the layers that read the changed data.** A layer is restyled when the
+  event names its table and lists its `obs` column, for the layer's element,
+  or the column's stored palette in `uns`. Other changes restyle nothing, and
+  deciding reads no data. A var source never matches: table events cannot
+  report changes to `X` or `layers`.
+- **With the spec on the binding.** The restyle calls
+  `ensure_styled_labels_loaded`, which reads the current data. A failure, for
+  example a column that is gone, keeps the layer and shows the error as a
+  warning on its row; a success shows nothing and clears the warning.
+- **Annotation clicks together.** Object Classification recolors the clicked
+  label in its own layer at once. Styled layers only follow the annotations,
+  so its events are restyled once, shortly after the last click.
+- **Shapes are not restyled yet.** The shapes card's **Add / Update** does it.
+
+After a table change, the cards also refresh the sources they offer in their
+search, for the changed table only.
+
 ## Where to find it
 
 - Adapter: `ensure_styled_labels_loaded`, `ensure_styled_shapes_loaded`,
@@ -269,6 +295,12 @@ image card's pattern:
   `_remove_primary_labels_layer`, `_change_primary_labels_visibility`,
   `_on_labels_layers_changed`, `_refresh_labels_card_membership` and
   `_get_live_labels_bindings`; for shapes, `_add_or_update_styled_shapes_layer`;
+  after table changes, `_on_table_state_changed`,
+  `_restyle_styled_labels_layers_for_table_event`,
+  `_restyle_styled_labels_layer`, `_restyle_pending_annotation_layers`,
+  `_table_event_changes_styled_layer`, `_paths_read_by`,
+  `_refresh_labels_card_linked_tables`, `_refresh_shapes_card_linked_tables`
+  and `_get_linked_tables_after_table_change`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
 - Cards: `_LabelsCardWidget` in
   [`src/spatiato/widgets/viewer/labels_widget.py`](../../src/spatiato/widgets/viewer/labels_widget.py),
