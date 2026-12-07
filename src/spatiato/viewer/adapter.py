@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
@@ -762,6 +763,9 @@ class LayerBindingRegistry:
         return matches
 
 
+_MembershipSignalName = Literal["labels_layers_changed", "shapes_layers_changed"]
+
+
 class ViewerAdapter(QObject):
     """Spatiato-owned service for viewer-facing layer lookup and activation.
 
@@ -825,6 +829,10 @@ class ViewerAdapter(QObject):
     loaded shapes layer is replaced: by ``sync_primary_shapes_layer_binding(...)``,
     and when a styled shapes layer is restyled with another ``fill``. Consumers
     that keep binding objects must re-read them then.
+
+    ``replace_primary_shapes_layer(...)`` adds the replacement before it removes
+    the old layer, and emits ``shapes_layers_changed`` once, at the end, so a
+    consumer never sees both layers.
     """
 
     # Emitted when the set/order of live primary Labels layers changes.
@@ -849,6 +857,10 @@ class ViewerAdapter(QObject):
         super().__init__()
         self._viewer = viewer
         self._layer_bindings = layer_bindings or LayerBindingRegistry()
+        # The membership signals asked for while `_deferred_membership_signals()`
+        # holds them back, each once, in the order they were first asked for.
+        # `None` when nothing holds them back.
+        self._held_membership_signals: list[_MembershipSignalName] | None = None
         self._connect_layer_events()
 
     @property
@@ -1042,8 +1054,45 @@ class ViewerAdapter(QObject):
             source_shapes_index_feature_name=source_shapes_index_feature_name,
         )
         if self._is_layer_loaded_in_viewer(layer):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
         return binding
+
+    def _emit_membership_signal(self, signal_name: _MembershipSignalName) -> None:
+        """Emit `labels_layers_changed` or `shapes_layers_changed`, unless `_deferred_membership_signals()` holds it back.
+
+        Every emission of the two signals goes through here, so that a swap
+        can hold back all of them.
+        """
+        if self._held_membership_signals is not None:
+            if signal_name not in self._held_membership_signals:
+                self._held_membership_signals.append(signal_name)
+            return
+        getattr(self, signal_name).emit()
+
+    @contextmanager
+    def _deferred_membership_signals(self) -> Generator[None]:
+        """Hold back `labels_layers_changed` and `shapes_layers_changed` until the block ends.
+
+        When the block ends, also by an exception, each signal asked for inside
+        it is emitted once. A signal nothing asked for is not emitted.
+
+        A swap that adds a replacement layer before it removes the old one
+        runs inside this block. Otherwise, a consumer that re-queries the
+        layers on the first signal would see both layers of one element. A
+        nested block leaves the emission to the outermost one.
+        """
+        if self._held_membership_signals is not None:
+            yield
+            return
+
+        self._held_membership_signals = []
+        try:
+            yield
+        finally:
+            held_signal_names = self._held_membership_signals
+            self._held_membership_signals = None
+            for signal_name in held_signal_names:
+                getattr(self, signal_name).emit()
 
     def _handle_registered_binding(self, binding: LayerBinding) -> None:
         if not self._is_layer_loaded_in_viewer(binding.layer):
@@ -1055,9 +1104,9 @@ class ViewerAdapter(QObject):
         if _is_usable_image_binding(binding):
             self.image_layers_changed.emit()
         if _is_labels_binding(binding):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def unregister_layer(self, layer: Layer) -> LayerBinding | None:
         """Remove a layer from the shared binding registry."""
@@ -1103,9 +1152,9 @@ class ViewerAdapter(QObject):
         if _is_usable_image_binding(binding):
             self.image_layers_changed.emit()
         if _is_labels_binding(binding):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def _on_viewer_layer_removed(self, event: Any) -> None:
         """Unregister Spatiato-managed layers when they disappear from the viewer."""
@@ -1128,9 +1177,9 @@ class ViewerAdapter(QObject):
         if had_usable_image_semantics:
             self.image_layers_changed.emit()
         if had_labels_binding:
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if had_shapes_binding:
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def _on_viewer_layers_reordered(self, event: Any) -> None:
         del event
@@ -1144,9 +1193,9 @@ class ViewerAdapter(QObject):
         ):
             self.image_layers_changed.emit()
         if any(_is_labels_binding(self._layer_bindings.get_binding(layer)) for layer in self._iter_candidate_layers()):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if any(_is_shapes_binding(self._layer_bindings.get_binding(layer)) for layer in self._iter_candidate_layers()):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def activate_layer(self, layer: Layer | None) -> bool:
         """Make a layer active in the viewer when supported."""
@@ -1355,6 +1404,34 @@ class ViewerAdapter(QObject):
                 coordinate_system=coordinate_system,
                 shapes_role="styled",
                 style_spec=style_spec,
+            ):
+                matches.append(layer)
+
+        return matches
+
+    def get_loaded_shapes_layers(
+        self,
+        sdata: SpatialData,
+        shapes_name: str,
+        coordinate_system: str | None = None,
+    ) -> list[Shapes | Points]:
+        """Return every loaded shapes layer of one shapes element, primary and styled, in viewer order.
+
+        Point-radius shapes are rendered as a `Points` layer, so `Points`
+        layers are included. Only layers in the viewer are returned: a binding
+        registered for a layer that is not in the viewer yet is left out.
+        """
+        matches: list[Shapes | Points] = []
+        for layer in self._iter_candidate_layers():
+            if not _is_semantic_shapes_layer(layer):
+                continue
+
+            binding = self._layer_bindings.get_binding(layer)
+            if _matches_shapes_binding(
+                binding,
+                sdata=sdata,
+                element_name=shapes_name,
+                coordinate_system=coordinate_system,
             ):
                 matches.append(layer)
 
@@ -1885,47 +1962,63 @@ class ViewerAdapter(QObject):
 
         Construction or registration failure removes only the incomplete
         replacement and leaves the previously loaded layer and binding intact.
+
+        `shapes_layers_changed` is emitted at most once, after the old layer
+        is removed. Between registering the replacement and removing the old
+        layer, both are loaded, and a consumer that re-queried the layers then
+        would see two primary layers of one element. A failed build or
+        registration changes no membership and emits nothing.
         """
         previous_layer = self._get_loaded_shapes_layer_for_coordinate_system(
             sdata,
             shapes_name,
             coordinate_system,
         )
-        built_layer = _build_shapes_layer(
-            sdata,
-            shapes_name,
-            coordinate_system,
-            name=shapes_name,
-            sync_current_colors=True,
-        )
-        replacement_layer = built_layer.layer
-        _add_layer_to_viewer(self._viewer, replacement_layer)
-        try:
-            self.register_shapes_layer(
-                replacement_layer,
-                sdata=sdata,
-                shapes_name=shapes_name,
-                coordinate_system=coordinate_system,
-                shapes_rendering_mode=built_layer.shapes_rendering_mode,
-                source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
-                source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
-                skipped_geometry_count=built_layer.skipped_geometry_count,
+        # The block delays the membership signals, not the steps: the new layer is still
+        # added before the old one is removed. This method calls no emit(); the adapter's
+        # handlers ask for the signals, and a Qt signal runs its listeners inside emit().
+        #
+        #   add new layer       → no signal: the layer has no binding yet
+        #   register new layer  → _handle_registered_binding asks for "shapes_layers_changed": recorded, no emit
+        #   remove old layer    → _on_viewer_layer_removed asks again: same entry, no emit
+        #   restore the name    → napari called the new layer "shapes [1]" while the old one was loaded
+        #   leave the block     → emitted once; a listener re-queries and sees only the new layer
+        with self._deferred_membership_signals():
+            built_layer = _build_shapes_layer(
+                sdata,
+                shapes_name,
+                coordinate_system,
+                name=shapes_name,
+                sync_current_colors=True,
             )
-        except Exception:
-            _remove_layer_after_failed_registration(self._viewer, replacement_layer)
-            raise
-
-        if previous_layer is not None:
+            replacement_layer = built_layer.layer
+            _add_layer_to_viewer(self._viewer, replacement_layer)
             try:
-                self._remove_layer_from_viewer_and_registry(previous_layer)
+                self.register_shapes_layer(
+                    replacement_layer,
+                    sdata=sdata,
+                    shapes_name=shapes_name,
+                    coordinate_system=coordinate_system,
+                    shapes_rendering_mode=built_layer.shapes_rendering_mode,
+                    source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+                    source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+                    skipped_geometry_count=built_layer.skipped_geometry_count,
+                )
             except Exception:
-                self._remove_layer_from_viewer_and_registry(replacement_layer)
+                _remove_layer_after_failed_registration(self._viewer, replacement_layer)
                 raise
-            # Napari adds a uniqueness suffix while the previous same-named
-            # layer is still present (for example, ``shapes [1]``). Restore
-            # the SpatialData element name after the safe replacement removes
-            # that temporary name collision.
-            replacement_layer.name = shapes_name
+
+            if previous_layer is not None:
+                try:
+                    self._remove_layer_from_viewer_and_registry(previous_layer)
+                except Exception:
+                    self._remove_layer_from_viewer_and_registry(replacement_layer)
+                    raise
+                # Napari adds a uniqueness suffix while the previous same-named
+                # layer is still present (for example, ``shapes [1]``). Restore
+                # the SpatialData element name after the safe replacement removes
+                # that temporary name collision.
+                replacement_layer.name = shapes_name
 
         return ShapesLoadResult(
             layer=replacement_layer,
@@ -2295,9 +2388,9 @@ class ViewerAdapter(QObject):
             if _is_usable_image_binding(binding):
                 self.image_layers_changed.emit()
             if _is_labels_binding(binding):
-                self.labels_layers_changed.emit()
+                self._emit_membership_signal("labels_layers_changed")
             if _is_shapes_binding(binding):
-                self.shapes_layers_changed.emit()
+                self._emit_membership_signal("shapes_layers_changed")
 
     def _get_loaded_labels_layer_for_coordinate_system(
         self,
