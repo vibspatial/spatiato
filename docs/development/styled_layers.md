@@ -154,10 +154,11 @@ binding's `fill`, so the layer keeps it.
 `ViewerAdapter.labels_layers_changed` and `ViewerAdapter.shapes_layers_changed`
 report that the set or order of loaded labels or shapes layers changed,
 primary or styled. They carry no data. A listener re-queries the registry and
-the viewer, for example with `get_loaded_labels_layers`, which returns every
-labels layer of an element, primary and styled, in viewer order: after a
-removal the binding is already gone when the signal fires, so a payload would
-be out of date. The Viewer widget's labels cards are such listeners (see "The
+the viewer, for example with `get_loaded_labels_layers` or
+`get_loaded_shapes_layers`, which return every layer of an element, primary
+and styled, in viewer order: after a removal the binding is already gone when
+the signal fires, so a payload would be out of date. `get_loaded_shapes_layers`
+includes the `Points` layers of point-radius shapes. The Viewer widget's labels cards are such listeners (see "The
 labels card").
 
 They are emitted:
@@ -173,6 +174,23 @@ They are emitted:
 - shapes only: when the binding of a loaded shapes layer is replaced, after a
   Fill change or by `sync_primary_shapes_layer_binding`. Code that keeps
   binding objects must read them again then.
+
+`replace_primary_shapes_layer` adds and registers the new primary shapes layer
+before it removes the old one, so that a failure keeps the old layer. In
+between, both layers are loaded, and a listener that re-queried then would see
+two primary layers of one element. The swap therefore runs inside
+`_deferred_membership_signals`, which holds the two signals back and emits each
+one that was asked for once, when the swap ends, also when it fails. Every
+emission of the two signals goes through `_emit_membership_signal`, so the
+block holds back all of them.
+
+The block changes when listeners hear about the swap, not the order of its
+steps: the new layer is still added before the old one is removed. A Qt signal
+runs its listeners inside `emit()`, before the next line of the emitting code,
+so without the block a listener would run in the middle of the swap:
+registering the new layer would emit while both layers are loaded, and removing
+the old layer would emit a second time. The comment above the `with` block in
+`replace_primary_shapes_layer` walks through the steps.
 
 Every labels or shapes binding counts, also one without a SpatialData object
 or coordinate system; listeners filter on those when they re-query. A restyle
@@ -265,13 +283,14 @@ search, for the changed table only.
 ## Where to find it
 
 - Adapter: `ensure_styled_labels_loaded`, `ensure_styled_shapes_loaded`,
-  `get_loaded_labels_layers`,
+  `get_loaded_labels_layers`, `get_loaded_shapes_layers`,
   `get_loaded_styled_labels_layer(s)`, `get_loaded_styled_shapes_layer(s)`,
   `remove_styled_labels_layer`, `remove_styled_shapes_layer`,
   `_build_labels_layer`, `_build_shapes_layer`,
   `_apply_styled_shapes_color_source`,
   `_remove_layer_after_failed_registration`,
   `_remove_layer_from_viewer_and_registry`, and the membership signals with
+  `_emit_membership_signal`, `_deferred_membership_signals`,
   `_handle_registered_binding`, `_on_viewer_layer_inserted`,
   `_on_viewer_layer_removed` and `_on_viewer_layers_reordered`, in
   [`src/spatiato/viewer/adapter.py`](../../src/spatiato/viewer/adapter.py).
