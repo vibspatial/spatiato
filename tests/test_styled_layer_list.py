@@ -187,7 +187,7 @@ def test_labels_card_shows_table_names_in_rows_only_with_several_linked_tables(q
     )
     qtbot.addWidget(card)
 
-    card.set_loaded_labels_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
+    card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
 
     assert [row.display_label for row in card.styled_rows] == ["cell_type · obs · table"]
     row = card.styled_rows[0]
@@ -201,11 +201,11 @@ def test_labels_card_shows_table_names_in_rows_only_with_several_linked_tables(q
 def test_labels_card_rejects_bindings_of_another_element_before_changing_rows(qtbot) -> None:
     card = _LabelsCardWidget(labels_name="cells", linked_tables={"table": _linked_table("table")})
     qtbot.addWidget(card)
-    card.set_loaded_labels_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
+    card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
     row = card.styled_rows[0]
 
     with pytest.raises(ValueError, match="not for labels `cells`"):
-        card.set_loaded_labels_bindings(
+        card.set_loaded_bindings(
             primary_binding=None,
             styled_bindings=[_styled_binding(GENE_A, labels_name="nuclei")],
         )

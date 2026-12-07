@@ -1020,7 +1020,7 @@ class ViewerWidget(QWidget):
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
         if sdata is None or not coordinate_system:
-            card.set_loaded_labels_bindings(primary_binding=None, styled_bindings=())
+            card.set_loaded_bindings(primary_binding=None, styled_bindings=())
             return
 
         try:
@@ -1029,10 +1029,10 @@ class ViewerWidget(QWidget):
                 card.labels_name,
                 coordinate_system,
             )
-            card.set_loaded_labels_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
+            card.set_loaded_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
         except ValueError as error:
             message = str(error)
-            card.set_labels_membership_error(message)
+            card.set_membership_error(message)
             self._set_action_feedback(title="Labels Membership Error", lines=[message], kind="error")
 
     def _get_live_labels_bindings(
@@ -1241,7 +1241,7 @@ class ViewerWidget(QWidget):
                 # loaded. It guards against a card whose rows are behind
                 # napari: `ensure_styled_labels_loaded(...)` would restyle the
                 # loaded layer in place, and the card only adds new layers.
-                card.set_loaded_labels_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
+                card.set_loaded_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
                 card.finish_styled_source_add(style_spec, succeeded=True)
                 adapter.activate_layer(existing_binding.layer)
                 return

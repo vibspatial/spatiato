@@ -235,9 +235,17 @@ image card's pattern:
   its own. On every `labels_layers_changed`, the Viewer widget reads the
   element's layers with `get_loaded_labels_layers`, splits them into the
   primary binding and the styled bindings, and passes both to
-  `set_loaded_labels_bindings`. A row is kept while its binding object is
+  `set_loaded_bindings`. A row is kept while its binding object is
   unchanged, and built again when it changes. The styled rows are in napari
   layer order, in a `_StyledLayerList` that the shapes card is meant to reuse.
+- **The card is a subclass.** `_LabelsCardWidget` is built on
+  `_ElementCardWidget`, which holds everything the labels and shapes cards
+  share: the primary row, the linked-table and color-source controls, the
+  search field, the loaded list, the reconcile and the membership error. By
+  default the base class offers the "Color source" entries and sources of the
+  selected linked table, which is all the labels card offers. The labels card
+  supplies its binding type, the check that every styled layer has a table
+  source, and the object names of its widgets.
 - **Row labels start with the picked value.** A styled row reads
   `leiden · obs` or `CD3 · vars (counts)`, because a label is elided from
   the right. When the element has more than one linked table, the table name
@@ -321,7 +329,9 @@ search, for the changed table only.
   `_refresh_labels_card_linked_tables`, `_refresh_shapes_card_linked_tables`
   and `_get_linked_tables_after_table_change`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
-- Cards: `_LabelsCardWidget` in
+- Cards: `_ElementCardWidget` in
+  [`src/spatiato/widgets/viewer/element_card.py`](../../src/spatiato/widgets/viewer/element_card.py),
+  `_LabelsCardWidget` in
   [`src/spatiato/widgets/viewer/labels_widget.py`](../../src/spatiato/widgets/viewer/labels_widget.py),
   `_StyledLayerList` in
   [`src/spatiato/widgets/viewer/styled_layer_list.py`](../../src/spatiato/widgets/viewer/styled_layer_list.py),
