@@ -2602,7 +2602,7 @@ def test_viewer_widget_labels_accepted_source_loads_its_layer_and_row(
     assert viewer.layers.selection.active is layer
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(layer)
     assert binding is not None
-    assert binding.labels_role == "styled"
+    assert binding.role == "styled"
     _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
     assert 'Created colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert "stored categorical palette" in widget.global_action_feedback_label.text()
@@ -3036,7 +3036,7 @@ def test_viewer_widget_reports_duplicate_styled_labels_membership_without_replac
         sdata=sdata_blobs,
         labels_name="blobs_labels",
         coordinate_system="global",
-        labels_role="styled",
+        role="styled",
         style_spec=spec,
     )
 
@@ -3343,7 +3343,7 @@ def test_viewer_widget_table_changes_do_not_restyle_styled_shapes_layers_yet(qtb
         shapes_name="cells",
         coordinate_system="global",
         sdata=sdata,
-        shapes_role="styled",
+        role="styled",
         style_spec=table_source,
     )
     shapes_restyles: list[object] = []
@@ -4637,7 +4637,7 @@ def test_viewer_widget_add_update_styled_shapes_creates_and_updates_layer(qtbot)
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(layer)
     assert binding is not None
     assert binding.element_type == "shapes"
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == ShapeColumnColorSourceSpec(
         source_kind="shape_column",
         value_key="cell_type",

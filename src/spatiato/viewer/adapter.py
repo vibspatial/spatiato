@@ -71,6 +71,9 @@ if TYPE_CHECKING:
 ElementType = Literal["labels", "image", "shapes", "points"]
 ShapesLayerShapeType = Literal["polygon", "ellipse"]
 ShapesRenderingMode = Literal["shapes", "points"]
+# Whether a labels or shapes layer is the element's primary layer or a styled
+# layer colored by one color source.
+LayerRole = Literal["primary", "styled"]
 # Generic shapes can repeat source row ids when one source row expands into
 # multiple rendered polygons. Point-radius shapes are one-to-one, so `range`
 # avoids materializing large `tuple(range(n))` mappings.
@@ -268,13 +271,13 @@ class LabelsLayerBinding(BaseLayerBinding):
     """Binding metadata specific to labels layers."""
 
     element_type: Literal["labels"] = "labels"
-    labels_role: Literal["primary", "styled"] = "primary"
+    role: LayerRole = "primary"
     style_spec: TableColorSourceSpec | None = None
 
     def __post_init__(self) -> None:
-        if self.labels_role == "primary" and self.style_spec is not None:
+        if self.role == "primary" and self.style_spec is not None:
             raise ValueError("Primary labels bindings must not carry a style specification.")
-        if self.labels_role == "styled" and self.style_spec is None:
+        if self.role == "styled" and self.style_spec is None:
             raise ValueError("Styled labels bindings require a style specification.")
 
 
@@ -328,7 +331,7 @@ class ShapesLayerBinding(BaseLayerBinding):
     ----------
     element_type
         Fixed layer binding discriminator for shapes elements.
-    shapes_role
+    role
         Whether this layer is the primary geometry layer or a viewer-only
         styled variant for one shape-column color source.
     shapes_rendering_mode
@@ -364,7 +367,7 @@ class ShapesLayerBinding(BaseLayerBinding):
     """
 
     element_type: Literal["shapes"] = "shapes"
-    shapes_role: Literal["primary", "styled"] = "primary"
+    role: LayerRole = "primary"
     shapes_rendering_mode: ShapesRenderingMode = "shapes"
     style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None
     source_row_id_by_rendered_row: SourceRowIdByRenderedRow = ()
@@ -375,11 +378,11 @@ class ShapesLayerBinding(BaseLayerBinding):
     def __post_init__(self) -> None:
         if self.shapes_rendering_mode not in ("shapes", "points"):
             raise ValueError("Shapes bindings require `shapes_rendering_mode` to be 'shapes' or 'points'.")
-        if self.shapes_role == "primary" and self.style_spec is not None:
+        if self.role == "primary" and self.style_spec is not None:
             raise ValueError("Primary shapes bindings must not carry a style specification.")
-        if self.shapes_role == "styled" and self.style_spec is None:
+        if self.role == "styled" and self.style_spec is None:
             raise ValueError("Styled shapes bindings require a style specification.")
-        if self.fill and (self.shapes_role != "styled" or self.shapes_rendering_mode != "shapes"):
+        if self.fill and (self.role != "styled" or self.shapes_rendering_mode != "shapes"):
             raise ValueError("Only a styled shapes binding rendered as `Shapes` can have `fill=True`.")
 
 
@@ -559,7 +562,7 @@ class LayerBindingRegistry:
         element_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        labels_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         style_spec: TableColorSourceSpec | None = None,
     ) -> LabelsLayerBinding:
         """Register a labels layer binding."""
@@ -568,7 +571,7 @@ class LayerBindingRegistry:
             element_name=element_name,
             coordinate_system=coordinate_system,
             sdata_id=_get_sdata_id(sdata),
-            labels_role=labels_role,
+            role=role,
             style_spec=style_spec,
         )
         self._register_binding(binding)
@@ -651,7 +654,7 @@ class LayerBindingRegistry:
         element_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        shapes_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         shapes_rendering_mode: ShapesRenderingMode = "shapes",
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         source_row_id_by_rendered_row: SourceRowIdByRenderedRow = (),
@@ -665,7 +668,7 @@ class LayerBindingRegistry:
             element_name=element_name,
             coordinate_system=coordinate_system,
             sdata_id=_get_sdata_id(sdata),
-            shapes_role=shapes_role,
+            role=role,
             shapes_rendering_mode=shapes_rendering_mode,
             style_spec=style_spec,
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
@@ -716,15 +719,18 @@ class LayerBindingRegistry:
         element_name: str | None = None,
         element_type: ElementType | None = None,
         coordinate_system: str | None = None,
-        labels_role: Literal["primary", "styled"] | None = None,
-        shapes_role: Literal["primary", "styled"] | None = None,
+        role: LayerRole | None = None,
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         image_display_mode: ImageDisplayMode | None = None,
         channel_index: int | None = None,
         channel_name: str | None = None,
         points_index_column: str | None = None,
     ) -> list[LayerBinding]:
-        """Find bindings matching the provided filters."""
+        """Find bindings matching the provided filters.
+
+        A `role` filter matches only labels and shapes bindings, the bindings
+        that have a role.
+        """
         sdata_id = None if sdata is None else id(sdata)
         matches: list[LayerBinding] = []
         for binding in self._bindings.values():
@@ -736,11 +742,8 @@ class LayerBindingRegistry:
                 continue
             if coordinate_system is not None and binding.coordinate_system != coordinate_system:
                 continue
-            if labels_role is not None:
-                if not isinstance(binding, LabelsLayerBinding) or binding.labels_role != labels_role:
-                    continue
-            if shapes_role is not None:
-                if not isinstance(binding, ShapesLayerBinding) or binding.shapes_role != shapes_role:
+            if role is not None:
+                if not isinstance(binding, (LabelsLayerBinding, ShapesLayerBinding)) or binding.role != role:
                     continue
             if style_spec is not None:
                 if not isinstance(binding, (LabelsLayerBinding, ShapesLayerBinding)):
@@ -875,7 +878,7 @@ class ViewerAdapter(QObject):
         labels_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        labels_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         style_spec: TableColorSourceSpec | None = None,
     ) -> LabelsLayerBinding:
         """Register a labels layer in the shared binding registry.
@@ -893,7 +896,7 @@ class ViewerAdapter(QObject):
             element_name=labels_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            labels_role=labels_role,
+            role=role,
             style_spec=style_spec,
         )
         self._handle_registered_binding(binding)
@@ -974,7 +977,7 @@ class ViewerAdapter(QObject):
         shapes_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        shapes_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         shapes_rendering_mode: ShapesRenderingMode = "shapes",
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         source_row_id_by_rendered_row: SourceRowIdByRenderedRow = (),
@@ -988,7 +991,7 @@ class ViewerAdapter(QObject):
             element_name=shapes_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            shapes_role=shapes_role,
+            role=role,
             shapes_rendering_mode=shapes_rendering_mode,
             style_spec=style_spec,
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
@@ -1048,7 +1051,7 @@ class ViewerAdapter(QObject):
             element_name=shapes_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            shapes_role="primary",
+            role="primary",
             shapes_rendering_mode="shapes",
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
             source_shapes_index_feature_name=source_shapes_index_feature_name,
@@ -1243,7 +1246,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="primary",
+                role="primary",
             ):
                 return layer
 
@@ -1267,7 +1270,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 return layer
@@ -1297,7 +1300,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 matches.append(layer)
@@ -1348,7 +1351,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="primary",
+                role="primary",
             ):
                 return layer
 
@@ -1372,7 +1375,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 return layer
@@ -1402,7 +1405,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 matches.append(layer)
@@ -1680,7 +1683,7 @@ class ViewerAdapter(QObject):
                     sdata=sdata,
                     labels_name=labels_name,
                     coordinate_system=coordinate_system,
-                    labels_role="styled",
+                    role="styled",
                     style_spec=style_spec,
                 )
             except Exception:
@@ -2125,7 +2128,7 @@ class ViewerAdapter(QObject):
                     sdata=sdata,
                     shapes_name=shapes_name,
                     coordinate_system=coordinate_system,
-                    shapes_role="styled",
+                    role="styled",
                     shapes_rendering_mode=built_layer.shapes_rendering_mode,
                     style_spec=style_spec,
                     source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
@@ -3184,7 +3187,7 @@ def _matches_labels_binding(
     sdata: SpatialData,
     element_name: str,
     coordinate_system: str | None = None,
-    labels_role: Literal["primary", "styled"] | None = None,
+    role: LayerRole | None = None,
     style_spec: TableColorSourceSpec | None = None,
 ) -> bool:
     if not isinstance(binding, LabelsLayerBinding):
@@ -3193,7 +3196,7 @@ def _matches_labels_binding(
         return False
     if coordinate_system is not None and binding.coordinate_system != coordinate_system:
         return False
-    if labels_role is not None and binding.labels_role != labels_role:
+    if role is not None and binding.role != role:
         return False
     if style_spec is not None and binding.style_spec != style_spec:
         return False
@@ -3206,7 +3209,7 @@ def _matches_shapes_binding(
     sdata: SpatialData,
     element_name: str,
     coordinate_system: str | None = None,
-    shapes_role: Literal["primary", "styled"] | None = None,
+    role: LayerRole | None = None,
     style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
 ) -> bool:
     if not isinstance(binding, ShapesLayerBinding):
@@ -3215,7 +3218,7 @@ def _matches_shapes_binding(
         return False
     if coordinate_system is not None and binding.coordinate_system != coordinate_system:
         return False
-    if shapes_role is not None and binding.shapes_role != shapes_role:
+    if role is not None and binding.role != role:
         return False
     if style_spec is not None and binding.style_spec != style_spec:
         return False
@@ -3254,11 +3257,11 @@ def _is_points_binding(binding: LayerBinding | None) -> TypeGuard[PointsLayerBin
 
 
 def _is_primary_labels_binding(binding: LayerBinding | None) -> TypeGuard[LabelsLayerBinding]:
-    return isinstance(binding, LabelsLayerBinding) and binding.labels_role == "primary"
+    return isinstance(binding, LabelsLayerBinding) and binding.role == "primary"
 
 
 def _is_primary_shapes_binding(binding: LayerBinding | None) -> TypeGuard[ShapesLayerBinding]:
-    return isinstance(binding, ShapesLayerBinding) and binding.shapes_role == "primary"
+    return isinstance(binding, ShapesLayerBinding) and binding.role == "primary"
 
 
 def _is_usable_image_binding(binding: LayerBinding | None) -> TypeGuard[ImageLayerBinding]:

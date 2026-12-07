@@ -23,7 +23,7 @@ def _styled_binding(style_spec: TableColorSourceSpec, *, labels_name: str = "cel
         element_name=labels_name,
         coordinate_system="global",
         sdata_id=1,
-        labels_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
 

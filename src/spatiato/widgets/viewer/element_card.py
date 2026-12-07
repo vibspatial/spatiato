@@ -98,8 +98,8 @@ class _ElementCardWidget(QFrame):
     and calls `set_loaded_bindings(...)`.
 
     A subclass sets the class attributes ``_element_kind``, ``_binding_type``
-    and ``_object_names``, and implements `_binding_role()` and
-    `_validate_style_spec()`. By default the "Color source" combo offers the
+    and ``_object_names``, and implements `_validate_style_spec()`. By
+    default the "Color source" combo offers the
     entries and sources of the selected linked table; a subclass that offers
     sources of its own extends `_kind_entries()` and `_sources_for()`. This
     ``__init__`` builds the widgets but calls none of the methods a subclass
@@ -404,10 +404,6 @@ class _ElementCardWidget(QFrame):
         linked_table = self._selected_linked_table()
         return [] if linked_table is None else list(linked_table.sources_for(kind_entry))
 
-    def _binding_role(self, binding: StyledLayerBinding) -> str:
-        """Return the role of `binding`, which is of the card's binding type: `"primary"` or `"styled"`."""
-        raise NotImplementedError
-
     def _validate_style_spec(self, style_spec: StyleSpec | None) -> None:
         """Raise `ValueError` unless the card accepts `style_spec` as the source of a styled layer."""
         raise NotImplementedError
@@ -429,14 +425,14 @@ class _ElementCardWidget(QFrame):
         if primary_binding is not None:
             if not isinstance(primary_binding, self._binding_type):
                 raise ValueError(f"The primary binding of {kind} `{self.element_name}` is not a {kind} binding.")
-            if self._binding_role(primary_binding) != "primary":
+            if primary_binding.role != "primary":
                 raise ValueError(f"The primary {kind} binding must have the role `primary`.")
             if primary_binding.element_name != self.element_name:
                 raise ValueError(f"The primary {kind} binding is not for {kind} `{self.element_name}`.")
         for binding in styled_bindings:
             if not isinstance(binding, self._binding_type):
                 raise ValueError(f"A styled binding of {kind} `{self.element_name}` is not a {kind} binding.")
-            if self._binding_role(binding) != "styled":
+            if binding.role != "styled":
                 raise ValueError(f"Every styled {kind} binding must have the role `styled`.")
             if binding.element_name != self.element_name:
                 raise ValueError(f"A styled {kind} binding is not for {kind} `{self.element_name}`.")

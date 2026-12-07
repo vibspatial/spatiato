@@ -1073,7 +1073,7 @@ class ViewerWidget(QWidget):
             binding = adapter.layer_bindings.get_binding(layer)
             if not isinstance(binding, LabelsLayerBinding):
                 continue
-            if binding.labels_role == "primary":
+            if binding.role == "primary":
                 primary_bindings.append(binding)
                 continue
 

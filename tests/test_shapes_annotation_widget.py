@@ -295,7 +295,7 @@ def _register_shapes_candidate_layer(
     shapes_name: str = "blobs_polygons",
     coordinate_system: str | None = "global",
     layer: Shapes | Points | None = None,
-    shapes_role: str = "primary",
+    role: str = "primary",
     shapes_rendering_mode: str = "shapes",
     style_spec: object | None = None,
 ) -> Shapes | Points:
@@ -305,7 +305,7 @@ def _register_shapes_candidate_layer(
         sdata=sdata,
         shapes_name=shapes_name,
         coordinate_system=coordinate_system,
-        shapes_role=shapes_role,
+        role=role,
         shapes_rendering_mode=shapes_rendering_mode,
         style_spec=style_spec,
     )
@@ -641,7 +641,7 @@ def test_shapes_annotation_widget_active_primary_shapes_candidate_rejects_incomp
         widget,
         sdata_blobs,
         layer=Shapes([], ndim=2),
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
     points_layer = _register_shapes_candidate_layer(
@@ -857,7 +857,7 @@ def test_shapes_annotation_widget_active_registration_ignores_incompatible_prima
         sdata=sdata_blobs,
         shapes_name="blobs_polygons",
         coordinate_system="global",
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
 
@@ -872,7 +872,7 @@ def test_shapes_annotation_widget_active_registration_ignores_incompatible_prima
         sdata=sdata_blobs,
         shapes_name="blobs_polygons",
         coordinate_system="global",
-        shapes_role="primary",
+        role="primary",
         shapes_rendering_mode="points",
     )
 
@@ -4112,7 +4112,7 @@ def test_shapes_annotation_widget_create_layer_adds_registered_active_empty_shap
     assert isinstance(binding, ShapesLayerBinding)
     assert binding.element_name == "new_regions"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.shapes_rendering_mode == "shapes"
     assert binding.style_spec is None
     assert binding.source_shapes_index_feature_name == "instance_id"
@@ -5281,7 +5281,7 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
     assert isinstance(binding, ShapesLayerBinding)
     assert binding.element_name == "native_shapes"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.shapes_rendering_mode == "shapes"
     assert binding.source_shapes_index_feature_name == "instance_id"
     assert widget._annotation_session is not None
@@ -5638,7 +5638,7 @@ def test_shapes_annotation_widget_discard_saved_annotation_layer_reloads_clean_p
     assert isinstance(binding, ShapesLayerBinding)
     assert binding.element_name == "new_regions"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert widget._annotation_layer is None
     assert widget._annotation_shapes_name is None
     assert widget._annotation_coordinate_system is None
@@ -5681,7 +5681,7 @@ def test_shapes_annotation_widget_backed_edit_existing_discard_reloads_clean_pri
     assert isinstance(binding, ShapesLayerBinding)
     assert binding.element_name == shapes_name
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert widget._annotation_layer is None
     assert widget._annotation_session is None
 

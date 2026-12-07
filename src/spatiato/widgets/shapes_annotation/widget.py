@@ -561,7 +561,7 @@ class ShapesAnnotation(QWidget):
             binding.element_type != "shapes"
             or binding.sdata_id != id(sdata)
             or binding.coordinate_system != coordinate_system
-            or binding.shapes_role != "primary"
+            or binding.role != "primary"
             or binding.shapes_rendering_mode != "shapes"
             or binding.style_spec is not None
             or binding.element_name not in self._available_existing_shapes_names
@@ -626,7 +626,7 @@ class ShapesAnnotation(QWidget):
             binding.sdata_id != id(sdata)
             or binding.element_name != target.existing_shapes_name
             or binding.coordinate_system != coordinate_system
-            or binding.shapes_role != "primary"
+            or binding.role != "primary"
         ):
             return
 
@@ -972,7 +972,7 @@ class ShapesAnnotation(QWidget):
             or binding.element_name != shapes_name
             or binding.coordinate_system != coordinate_system
             or binding.sdata_id != id(self._app_state.sdata)
-            or binding.shapes_role != "primary"
+            or binding.role != "primary"
             or binding.shapes_rendering_mode != "shapes"
             or binding.style_spec is not None
         ):
@@ -1532,15 +1532,15 @@ class ShapesAnnotation(QWidget):
             else DEFAULT_SHAPES_INDEX_NAME
         )
         return (
-            binding is not None
+            isinstance(binding, ShapesLayerBinding)
             and binding.element_type == "shapes"
             and binding.element_name == self._annotation_shapes_name
             and binding.coordinate_system == self._annotation_coordinate_system
             and binding.sdata_id == id(sdata)
-            and getattr(binding, "shapes_role", None) == "primary"
-            and getattr(binding, "shapes_rendering_mode", None) == "shapes"
-            and getattr(binding, "style_spec", None) is None
-            and getattr(binding, "source_shapes_index_feature_name", None) == source_shapes_index_feature_name
+            and binding.role == "primary"
+            and binding.shapes_rendering_mode == "shapes"
+            and binding.style_spec is None
+            and binding.source_shapes_index_feature_name == source_shapes_index_feature_name
         )
 
     def _can_annotation_layer_space_pan_draw(self, layer: Shapes) -> bool:
