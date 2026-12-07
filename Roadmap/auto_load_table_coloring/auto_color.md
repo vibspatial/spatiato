@@ -432,7 +432,14 @@ The card no longer emits `ShapesLoadRequest`, and the type is deleted. As for la
 
 **A shapes element without a linked table** still offers its own columns: the **Linked table** combo shows a disabled "No linked tables" entry, as in the labels card, and the **Color source** combo offers "Shapes column".
 
-**Row warnings survive a shapes save or reload** (decided, phase 7b). A save or reload of any shapes element rebuilds every shapes card (`_refresh_shapes_section(...)`), and a rebuilt card starts without warnings. The layers of the other elements stay, with their stale colors, but their warnings would be gone. `_rebuild_shapes_cards(...)` therefore collects the warnings of the old cards, by shapes name and spec, and sets them on the new cards after their first membership refresh. `set_styled_source_warning(...)` ignores a source without a row, so a warning whose layer is gone is dropped. Phase 8 rebuilds the styled layers of the written element after the cards are rebuilt, and sets or clears their warnings (see "Shapes geometry writes"). A coordinate-system change or a new SpatialData object still drops every warning, together with the layers.
+**Names and defaults** (decided, phase 7b):
+
+- **Neutral names**: `set_loaded_labels_bindings(...)` becomes `set_loaded_bindings(...)`, and `set_labels_membership_error(...)` becomes `set_membership_error(...)`. The base class stores the element name as `element_name`. The labels card keeps `labels_name` and the shapes card `shapes_name` as read-only properties for it, so the Viewer code and the tests keep reading naturally.
+- **Object names**: each subclass supplies the object names of its widgets, as the `_LayerRow` subclasses do with `_object_name_prefix`, and both cards keep the names they have today, for example `viewer_widget_linked_table_combo_<name>` in the labels card and `viewer_widget_shapes_linked_table_combo_<name>` in the shapes card. Tests look widgets up by these names, so the labels tests need no new names.
+- **Order of the "Color source" entries**: "Shapes column" comes first, before the entries of the selected linked table, as it does today. The combo defaults to its first entry, so a shapes card with colorable columns opens on "Shapes column": those columns are offered whichever table is selected.
+- **Search field placeholder**: "Search and add shapes columns" for the "Shapes column" entry, next to the labels card's "Search and add obs columns" and "Search and add vars".
+
+**Row warnings survive a shapes save or reload** (decided, phase 7b). A save or reload of any shapes element rebuilds every shapes card (`_refresh_shapes_section(...)`), and a rebuilt card starts without warnings. The layers of the other elements stay, with their stale colors, but their warnings would be gone. `_rebuild_shapes_cards(...)` therefore collects the warnings of the old cards, by shapes name and spec, and sets them on the new cards after their first membership refresh. `set_styled_source_warning(...)` ignores a source without a row, so a warning whose layer is gone is dropped. The loaded list only has `warning_for(spec)` today, so it gets a read accessor for all its warnings, for example `warnings`, which returns a copy of the mapping from spec to message. Phase 8 rebuilds the styled layers of the written element after the cards are rebuilt, and sets or clears their warnings (see "Shapes geometry writes"). A coordinate-system change or a new SpatialData object still drops every warning, together with the layers.
 
 ### Viewer widget (`src/spatiato/widgets/viewer/widget.py`)
 
@@ -645,7 +652,7 @@ If shapes loading feels too slow with immediate loading, a busy indicator on the
 - **Fill state**: stored as `fill` on `ShapesLayerBinding`, not in the card and not read back from the layer. It is added in phase 2b with the other adapter features. See "Adapter changes" and "Shapes Fill".
 - **Fill checkbox**: the loaded list adds it to rows of layers rendered as `Shapes`, names it after the row and renames it when it relabels the row, and sets it back from `binding.fill` when a Fill change fails. A successful Fill change shows no status card and clears the row's warning; an unchanged one does nothing. Keyboard focus moves to the rebuilt row's checkbox. This is phase 7b. See "Shapes Fill".
 - **Removing the primary shapes layer**: the primary row's remove button asks Shapes Annotation first, as a coordinate-system change does, so unsaved edits are not discarded without confirmation. The question goes through a participant protocol of its own in `SpatiatoAppState`, not through `CoordinateSystemChangeParticipant`. Shapes Annotation only asks the user; when the user accepts, the Viewer removes the layer and Shapes Annotation's existing handler for a removed layer cleans up. This is phase 7d. See "Primary layer row".
-- **Shared card base class**: the labels and shapes cards share a base class with the primary row, search field, loaded list, reconcile and membership error, instead of the shapes card copying the labels card. This is phase 7b. See "Shapes card".
+- **Shared card base class**: the labels and shapes cards share a base class with the primary row, search field, loaded list, reconcile and membership error, instead of the shapes card copying the labels card. The base class uses neutral names (`set_loaded_bindings(...)`, `set_membership_error(...)`, `element_name`), each card keeps the object names of its widgets, and the shapes card lists "Shapes column" first. This is phase 7b. See "Shapes card".
 - **Row warnings across shapes saves**: the shapes cards keep the warnings of live layers when a save or reload of a shapes element rebuilds them. This is phase 7b. See "Shapes card".
 - **Pending restyles and card rebuilds**: the pending annotation restyles are dropped by the full refresh of the cards, not by a rebuild of one card type, so a shapes save does not drop a pending labels restyle. This is phase 7c. See "Shapes in phase 7".
 - **Primary shapes swap**: `replace_primary_shapes_layer(...)` emits `shapes_layers_changed` once, after the old layer is removed, so the shapes card never sees two primary layers and shows no membership error on a reload. Phase 8's rebuild of styled shapes layers does the same. This is phase 7a. See "Adapter changes", item 7.
@@ -663,7 +670,7 @@ Labels go before shapes:
 - the primary labels layer has a simpler lifecycle. The Annotation widget also removes and re-adds the primary shapes layer (`normalize_native_shapes_layer_for_annotation(...)`), swaps it (`replace_primary_shapes_layer(...)`) and replaces its binding object (`sync_primary_shapes_layer_binding(...)`, which today emits no signal and after phase 2b emits only `shapes_layers_changed`). Those reconcile edge cases are easier to handle once the pattern works for labels;
 - styled labels layers load cheaply, so the flow is quick to try by hand; polygon shapes can take seconds per layer;
 - the main table-refresh case, Object Classification annotating `user_class`, is a labels case;
-- labels have fewer existing Add / Update tests to rewrite (about 10, against about 16 for shapes).
+- labels have fewer existing Add / Update tests to rewrite (about 10, against about 20 for shapes).
 
 Phases 1 to 4 change no card. Phases 2 and 4 still cover the parts shapes need, so the shared design is tested before the labels card depends on it.
 
@@ -679,13 +686,15 @@ Phases 1 to 4 change no card. Phases 2 and 4 still cover the parts shapes need, 
 6. **Table refresh** (done): scoped restyle of styled labels layers on `table_state_changed` with the spec stored on the binding, and stale-source warnings on their rows. Annotation clicks are restyled together after the last one; a successful restyle shows nothing. `ensure_styled_labels_loaded(...)` and `ensure_styled_shapes_loaded(...)` set the layer name only when they create the layer, so a restyle keeps a name the user gave it. The refresh of the cards' linked-table sources after a table change is limited to the cards linked to the event's table, and to discovering that table again (see "Refresh after table changes").
 7. **Shapes card**, in four steps, each with its own focused tests:
    - **7a. Adapter** (done): `get_loaded_shapes_layers(...)` ("Adapter changes", item 6), and holding back `shapes_layers_changed` during `replace_primary_shapes_layer(...)` ("Adapter changes", item 7). Nothing listens to `shapes_layers_changed` yet, so this changes no behavior on its own.
-   - **7b. Card and Viewer**, the largest step:
-     - first, the shared card base class, with the labels card as its first subclass and the labels tests passing apart from renames (see "Shapes card");
+   - **7b. Card and Viewer**, the largest step, in this order, with focused tests after each part:
+     - first, the shared card base class, with the labels card as its first subclass and the labels tests passing apart from renames (see "Shapes card"). This is a pure refactor, and it is reviewed before the shapes card is built on it;
      - the shapes card as the second subclass: the primary row, completer-driven add and the loaded list from phase 5, with shapes-column sources, also without a linked table;
-     - the Fill checkbox in the list, shown only for layers rendered as `Shapes`, with its name kept in step with the row label, its focus kept after a successful toggle, and its reset after a failed one (see "Shapes Fill");
-     - the `ViewerWidget` handlers, including `_load_primary_shapes_layer(...)`, the membership refresh on `shapes_layers_changed`, disposing the shapes cards before the Viewer widget clears them, as for labels, and keeping the row warnings across a shapes save or reload;
+     - the `ViewerWidget` handlers, including `_load_primary_shapes_layer(...)`, the membership refresh on `shapes_layers_changed`, and disposing the shapes cards before the Viewer widget clears them, as for labels;
      - the shapes status-card builders taking the shapes name and spec, and deleting `ShapesLoadRequest`;
-     - rewriting the about 16 old shapes tests in `tests/test_viewer_widget.py`.
+     - rewriting the old shapes tests: about 20 tests in `tests/test_viewer_widget.py` use the shapes card's **Add / Update** button, Fill toggle, action hint or `ShapesLoadRequest`, and the 9 shapes tests in `tests/test_viewer_status_card.py` pass a request to the builders;
+     - the Fill checkbox in the list, shown only for layers rendered as `Shapes`, with its name kept in step with the row label, its focus kept after a successful toggle, and its reset after a failed one (see "Shapes Fill");
+     - keeping the row warnings across a shapes save or reload, with the loaded list's read accessor for all its warnings (see "Shapes card");
+     - the first tests with Shapes Annotation in `tests/test_multi_widget_backed_zarr.py`: a reload shows no membership error, which is the first end-to-end check of 7a, and **Load in viewer** shows the "Switching shapes target" dialog while another element has unsaved edits (see "Tests").
 
      Until 7c, a loaded styled shapes layer is not restyled after a table change: **Add / Update** is gone, and its source is no longer in the completer, as between phases 5 and 6 for labels. Until 7d, the primary row's remove button removes the layer without asking Shapes Annotation, as removing it from napari's layer list does.
    - **7c. Table refresh**: extend the phase 6 restyle on table changes to styled shapes layers, passing the binding's `fill`, with warnings on their rows; return early in `_table_event_changes_styled_layer(...)` for a spec that reads no path; and move the cancel of pending restyles to the full refresh (see "Shapes in phase 7"). The phase 6 test `test_viewer_widget_table_changes_do_not_restyle_styled_shapes_layers_yet` is turned into a test that a matching table change does restyle a styled shapes layer.
@@ -794,7 +803,7 @@ Viewer widget (`tests/test_viewer_widget.py`):
 - in phase 6, a table event restyles no styled shapes layer. In phase 7, a table event restyles a styled shapes layer by the same rule, keeps its Fill, and never restyles a shapes-column source;
 - a table event while a shapes-column layer is loaded raises nothing, and still refreshes the linked tables of the cards; `_table_event_changes_styled_layer(...)` returns `False` for a shapes-column spec;
 - Object Classification annotation events restyle a matching styled shapes layer after the delay, as they do labels layers;
-- a restyle keeps a name the user gave the layer in napari, for labels after a table event and for shapes after **Add / Update**; a newly created layer gets the generated name;
+- a restyle keeps a name the user gave the layer in napari, for labels after a table event and for shapes after a Fill change; a newly created layer gets the generated name;
 - the status-card builders produce the same cards from the element name and spec as they did from the request;
 - shapes: toggling Fill on a row changes only that layer, and the checkbox follows `binding.fill`;
 - shapes: rows of point-radius layers rendered as `Points` have no Fill checkbox;
@@ -807,18 +816,21 @@ Viewer widget (`tests/test_viewer_widget.py`):
 
 Shapes Annotation with the Viewer (`tests/test_multi_widget_backed_zarr.py`, with a zarr-backed SpatialData object, which a reload needs. Its dummy viewer sends napari's `removed` event when a layer is removed, which Shapes Annotation's cleanup relies on; the dummy viewer in `tests/test_viewer_widget.py` does not):
 
-- reloading a shapes element in Shapes Annotation shows no membership error on its card and no error card;
-- while Shapes Annotation has unsaved edits in a primary shapes layer, its row's remove button asks to discard them. Cancelling keeps the layer and the edits. Accepting removes the layer; afterwards the Annotation context reports no unsaved edits, the target is create-new, and **Load in viewer** for the same element opens a new edit session. Without unsaved edits, or for another element, the layer is removed without asking;
-- **Load in viewer** for an element, while another element has unsaved edits, shows Shapes Annotation's "Switching shapes target" dialog, as **Add / Update** does today.
+- phase 7b: reloading a shapes element in Shapes Annotation shows no membership error on its card and no error card;
+- phase 7d: while Shapes Annotation has unsaved edits in a primary shapes layer, its row's remove button asks to discard them. Cancelling keeps the layer and the edits. Accepting removes the layer; afterwards the Annotation context reports no unsaved edits, the target is create-new, and **Load in viewer** for the same element opens a new edit session. Without unsaved edits, or for another element, the layer is removed without asking;
+- phase 7b: **Load in viewer** for an element, while another element has unsaved edits, shows Shapes Annotation's "Switching shapes target" dialog, as **Add / Update** did before.
 
 App state (`tests/test_app_state.py`):
 
 - `request_primary_shapes_layer_removal(...)` returns `True` without a participant, and the participant's answer otherwise;
 - a second removal participant is rejected, and unregistering a participant that is not the registered one does nothing.
+
+Shapes geometry writes in the Viewer (phase 8):
+
 - shapes: after a save that deletes and adds shapes, a styled shapes layer shows the new geometry, its row stays with the same Fill, and the Viewer does not touch the primary layer;
 - shapes: after a save that removes the colored shapes column, the old layer stays and its row shows a warning;
 - shapes: a reload rebuilds styled shapes layers in the same way as a save.
 
-About 30 existing references to `add_update_button` in `tests/test_viewer_widget.py` cover the labels and shapes Add / Update flow and need to be rewritten for the new intents.
+Before phase 5, about 30 references to `add_update_button` in `tests/test_viewer_widget.py` covered the labels and shapes Add / Update flow. Phase 5 rewrote the labels ones. The shapes card's old controls are still used in about 20 tests: its `add_update_button` (17 references), `fill_toggle`, `action_hint_label`, and `ShapesLoadRequest` with `_add_or_update_shapes_layer(...)`. Phase 7b rewrites them for the new intents.
 
 Removing `value_kind` from the specs in phase 2a removed about 130 `value_kind=` arguments from spec constructors and test helpers, across nine test files: `tests/test_viewer_adapter.py`, `tests/test_shapes_styling.py`, `tests/test_viewer_widget.py`, `tests/test_viewer_status_card.py`, `tests/test_color_source.py`, `tests/test_labels_styling.py`, `tests/test_table_color_sources.py`, `tests/test_shapes_annotation_widget.py` and `tests/test_spatialdata.py`. The style results keep their `value_kind`, so assertions on `result.value_kind` stay, and so do the `value_kind` fields of load-result stubs in `tests/test_viewer_widget.py`.
