@@ -592,8 +592,8 @@ class ShapesAnnotation(QWidget):
         # plugin widgets; Spatiato bindings keep the real layer object.
         active_layer = getattr(active_layer, "__wrapped__", active_layer)
         if binding.layer is active_layer:
-            # Catch primary shapes loaded through the Viewer widget Add/Update
-            # flow. `ensure_shapes_loaded(...)` calls
+            # Catch primary shapes loaded through the Viewer widget's "Load in
+            # viewer" button. `ensure_shapes_loaded(...)` calls
             # `_add_layer_to_viewer(...)` before `register_shapes_layer(...)`.
             # Napari can make that inserted layer active immediately, so
             # `_on_active_layer_changed` sees it before the binding exists and
