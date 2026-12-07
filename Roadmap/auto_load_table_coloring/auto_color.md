@@ -307,6 +307,14 @@ As implemented in phase 3:
 
    The adapter therefore holds back `shapes_layers_changed` during the swap. A private context manager, for example `_deferred_membership_signals()`, records which membership signals were asked for inside it and emits each of them at most once on exit, also when the swap raises. A signal nothing asked for is not emitted: a failed build, or a failed registration whose unregistered replacement is removed, changes no membership and emits nothing. For the context manager to see every emission, all emissions of `labels_layers_changed` and `shapes_layers_changed` go through one helper, including those from napari's `removed` callback (`_on_viewer_layer_removed(...)`) and from `sync_primary_shapes_layer_binding(...)`. Other signals, such as `primary_shapes_layer_registered`, are not held back. `rebuild_styled_shapes_layer(...)` in phase 8 swaps in the same order and uses it too (see "Shapes geometry writes").
 
+   As implemented in phase 7a:
+
+   - **Helper**: `_emit_membership_signal(signal_name)` takes `"labels_layers_changed"` or `"shapes_layers_changed"`. Every emission of the two signals in the adapter goes through it.
+   - **Context manager**: `_deferred_membership_signals()` keeps the signals asked for in insertion order and emits them in that order. A nested block leaves the emission to the outermost one; no code nests it today.
+   - **Swap**: the whole of `replace_primary_shapes_layer(...)` after looking up the old layer runs in the block, including restoring the layer name, so the signal comes after the name is restored.
+   - **Docs**: "Membership signals" in `docs/development/styled_layers.md` describes the held-back swap and `get_loaded_shapes_layers`.
+   - **Tests** in `tests/test_viewer_adapter.py`: the swap emits once, after the registration signal, and a listener then finds only the replacement; a failed build or registration emits nothing; a failed removal of the old layer emits once, and a listener then finds only the old layer; the context manager emits each signal once in order, also when the block raises, and nested blocks emit at the end of the outermost one; `get_loaded_shapes_layers(...)` returns the element's layers in viewer order and includes `Points` layers.
+
 ### Shared layer row
 
 Split today's `_ImageLayerRow` into a neutral base class and an image subclass (see "Decisions").
@@ -670,7 +678,7 @@ Phases 1 to 4 change no card. Phases 2 and 4 still cover the parts shapes need, 
 5. **Labels card** (done): primary row, completer-driven add, loaded list, reconcile method, and the `ViewerWidget` handlers and membership refresh. Build the loaded list as a reusable widget, `_StyledLayerList`, so the shapes card can use it in phase 7, including its warning mapping and `set_styled_source_warning(...)`. Add `get_loaded_labels_layers(...)` to the adapter ("Adapter changes", item 6), and dispose the labels cards before the Viewer widget clears them. Change the labels status-card builders to take the labels name and spec, and delete `LabelsLoadRequest`.
 6. **Table refresh** (done): scoped restyle of styled labels layers on `table_state_changed` with the spec stored on the binding, and stale-source warnings on their rows. Annotation clicks are restyled together after the last one; a successful restyle shows nothing. `ensure_styled_labels_loaded(...)` and `ensure_styled_shapes_loaded(...)` set the layer name only when they create the layer, so a restyle keeps a name the user gave it. The refresh of the cards' linked-table sources after a table change is limited to the cards linked to the event's table, and to discovering that table again (see "Refresh after table changes").
 7. **Shapes card**, in four steps, each with its own focused tests:
-   - **7a. Adapter**: `get_loaded_shapes_layers(...)` ("Adapter changes", item 6), and holding back `shapes_layers_changed` during `replace_primary_shapes_layer(...)` ("Adapter changes", item 7). Nothing listens to `shapes_layers_changed` yet, so this changes no behavior on its own.
+   - **7a. Adapter** (done): `get_loaded_shapes_layers(...)` ("Adapter changes", item 6), and holding back `shapes_layers_changed` during `replace_primary_shapes_layer(...)` ("Adapter changes", item 7). Nothing listens to `shapes_layers_changed` yet, so this changes no behavior on its own.
    - **7b. Card and Viewer**, the largest step:
      - first, the shared card base class, with the labels card as its first subclass and the labels tests passing apart from renames (see "Shapes card");
      - the shapes card as the second subclass: the primary row, completer-driven add and the loaded list from phase 5, with shapes-column sources, also without a linked table;
