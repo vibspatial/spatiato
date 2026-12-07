@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from spatiato.core._color_source import TableColorSourceSpec
 from spatiato.viewer.adapter import LabelsLayerBinding
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.element_card import _ElementCardObjectNames, _ElementCardWidget
-from spatiato.widgets.viewer.styled_layer_list import StyleSpec
 
 
 class _LabelsCardWidget(_ElementCardWidget):
@@ -43,7 +41,3 @@ class _LabelsCardWidget(_ElementCardWidget):
     @property
     def labels_name(self) -> str:
         return self.element_name
-
-    def _validate_style_spec(self, style_spec: StyleSpec | None) -> None:
-        if not isinstance(style_spec, TableColorSourceSpec):
-            raise ValueError("Every styled labels binding must be styled by a table source.")

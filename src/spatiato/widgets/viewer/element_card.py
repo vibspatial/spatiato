@@ -98,8 +98,7 @@ class _ElementCardWidget(QFrame):
     and calls `set_loaded_bindings(...)`.
 
     A subclass sets the class attributes ``_element_kind``, ``_binding_type``
-    and ``_object_names``, and implements `_validate_style_spec()`. By
-    default the "Color source" combo offers the
+    and ``_object_names``. By default the "Color source" combo offers the
     entries and sources of the selected linked table; a subclass that offers
     sources of its own extends `_kind_entries()` and `_sources_for()`. This
     ``__init__`` builds the widgets but calls none of the methods a subclass
@@ -404,10 +403,6 @@ class _ElementCardWidget(QFrame):
         linked_table = self._selected_linked_table()
         return [] if linked_table is None else list(linked_table.sources_for(kind_entry))
 
-    def _validate_style_spec(self, style_spec: StyleSpec | None) -> None:
-        """Raise `ValueError` unless the card accepts `style_spec` as the source of a styled layer."""
-        raise NotImplementedError
-
     def _value_field_text(self, source_kind: ColorSourceKind | None) -> tuple[str, str]:
         """Return the form label and the placeholder of the search field for `source_kind`."""
         if source_kind == "obs_column":
@@ -421,6 +416,11 @@ class _ElementCardWidget(QFrame):
         primary_binding: StyledLayerBinding | None,
         styled_bindings: Sequence[StyledLayerBinding],
     ) -> None:
+        """Raise `ValueError` unless every binding has this card's type, the expected role and this element.
+
+        The style spec is not checked here: a binding checks its own spec when
+        it is created.
+        """
         kind = self._element_kind
         if primary_binding is not None:
             if not isinstance(primary_binding, self._binding_type):
@@ -436,7 +436,6 @@ class _ElementCardWidget(QFrame):
                 raise ValueError(f"Every styled {kind} binding must have the role `styled`.")
             if binding.element_name != self.element_name:
                 raise ValueError(f"A styled {kind} binding is not for {kind} `{self.element_name}`.")
-            self._validate_style_spec(binding.style_spec)
 
     def _fill_linked_table_combo(self, table_names: list[str], *, preferred_table_name: str | None) -> None:
         self.linked_table_combo.clear()

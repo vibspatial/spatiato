@@ -681,6 +681,15 @@ def test_labels_layer_binding_rejects_invalid_role_style_spec_combinations() -> 
             role="styled",
         )
 
+    with pytest.raises(ValueError, match="only be styled by a table color source"):
+        LabelsLayerBinding(
+            layer=layer,
+            element_name="blobs_labels",
+            coordinate_system="global",
+            role="styled",
+            style_spec=ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type"),  # type: ignore[arg-type]
+        )
+
 
 def test_points_layer_binding_rejects_empty_index_column() -> None:
     layer = Points(np.asarray([[0.0, 1.0]], dtype="float32"), name="points")

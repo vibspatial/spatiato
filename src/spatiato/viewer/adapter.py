@@ -279,6 +279,8 @@ class LabelsLayerBinding(BaseLayerBinding):
             raise ValueError("Primary labels bindings must not carry a style specification.")
         if self.role == "styled" and self.style_spec is None:
             raise ValueError("Styled labels bindings require a style specification.")
+        if self.style_spec is not None and not isinstance(self.style_spec, TableColorSourceSpec):
+            raise ValueError("A labels binding can only be styled by a table color source.")
 
 
 @dataclass(frozen=True, kw_only=True)
