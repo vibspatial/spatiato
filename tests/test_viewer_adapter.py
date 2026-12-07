@@ -19,6 +19,7 @@ from spatialdata.transformations import Affine, Identity
 from xarray import DataArray
 
 import spatiato.viewer._styling as styling_module
+import spatiato.viewer.adapter as adapter_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato._points_value_index import PointsValueSelection
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
@@ -2881,6 +2882,121 @@ def test_viewer_adapter_shapes_replacement_restores_name_after_duplicate_add(sda
     assert len(viewer.layers) == 1
 
 
+def test_viewer_adapter_replace_primary_shapes_layer_emits_shapes_layers_changed_once_after_the_swap() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events: list[str] = []
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.primary_shapes_layer_registered.connect(lambda _binding: events.append("registered"))
+    adapter.shapes_layers_changed.connect(lambda: events.append("shapes"))
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+
+    replacement_layer = adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global").layer
+
+    # Only the membership signal waits for the old layer's removal; the registration signal does not.
+    assert events == ["registered", "shapes"]
+    # A consumer that re-queries the layers on the signal finds only the replacement.
+    assert layers_seen_on_signal == [[replacement_layer]]
+    assert previous_layer not in viewer.layers
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_nothing_when_the_build_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+
+    def fail_build(*args, **kwargs):
+        del args, kwargs
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(adapter_module, "_build_shapes_layer", fail_build)
+
+    with pytest.raises(ValueError, match="build failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    assert list(viewer.layers) == [previous_layer]
+    assert events == []
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_nothing_when_the_registration_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+
+    def fail_register(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(adapter, "register_shapes_layer", fail_register)
+
+    with pytest.raises(RuntimeError, match="registration failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    assert list(viewer.layers) == [previous_layer]
+    assert get_shapes_binding(adapter, previous_layer).shapes_role == "primary"
+    assert events == []
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_once_when_removing_the_old_layer_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+    remove_layer = adapter._remove_layer_from_viewer_and_registry
+
+    def fail_to_remove_previous_layer(layer):
+        if layer is previous_layer:
+            raise RuntimeError("removal failed")
+        remove_layer(layer)
+
+    monkeypatch.setattr(adapter, "_remove_layer_from_viewer_and_registry", fail_to_remove_previous_layer)
+
+    with pytest.raises(RuntimeError, match="removal failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    # The replacement was registered and removed again: announced once, after it is gone.
+    assert events == ["shapes"]
+    assert layers_seen_on_signal == [[previous_layer]]
+    assert list(viewer.layers) == [previous_layer]
+
+
+def test_viewer_adapter_deferred_membership_signals_emit_each_signal_once_when_the_outermost_block_ends() -> None:
+    adapter = ViewerAdapter(DummyViewer())
+    events = record_membership_signals(adapter)
+
+    with pytest.raises(RuntimeError, match="swap failed"):
+        with adapter._deferred_membership_signals():
+            adapter._emit_membership_signal("shapes_layers_changed")
+            with adapter._deferred_membership_signals():
+                adapter._emit_membership_signal("labels_layers_changed")
+                adapter._emit_membership_signal("shapes_layers_changed")
+            assert events == []
+            raise RuntimeError("swap failed")
+
+    # Emitted once each, in the order first asked for, also when the block raises.
+    assert events == ["shapes", "labels"]
+
+    with adapter._deferred_membership_signals():
+        pass
+    adapter._emit_membership_signal("labels_layers_changed")
+
+    # A block that asks for nothing emits nothing, and after the block signals are emitted at once.
+    assert events == ["shapes", "labels", "labels"]
+
+
 def test_viewer_adapter_ensure_shapes_loaded_removes_layer_if_registration_fails(
     monkeypatch,
     sdata_blobs,
@@ -3965,6 +4081,58 @@ def test_viewer_adapter_get_loaded_styled_shapes_layers_filters_by_style_spec() 
         cell_type_layer,
         score_layer,
     ]
+
+
+def test_viewer_adapter_get_loaded_shapes_layers_returns_every_layer_of_the_element_in_viewer_order() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    cell_type_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", cell_type_spec).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    other_element_layer = make_shapes_layer(name="other_shapes")
+    viewer.add_layer(other_element_layer)
+    adapter.register_shapes_layer(
+        other_element_layer, sdata=sdata, shapes_name="other_shapes", coordinate_system="global"
+    )
+    local_layer = make_shapes_layer(name="cell_boundaries local")
+    viewer.add_layer(local_layer)
+    adapter.register_shapes_layer(local_layer, sdata=sdata, shapes_name="cell_boundaries", coordinate_system="local")
+    # Registered, but not added to the viewer.
+    adapter.register_shapes_layer(
+        make_shapes_layer(name="not in viewer"),
+        sdata=sdata,
+        shapes_name="cell_boundaries",
+        coordinate_system="global",
+    )
+    viewer.layers[:] = [score_layer, other_element_layer, primary_layer, local_layer, cell_type_layer]
+
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global") == [
+        score_layer,
+        primary_layer,
+        cell_type_layer,
+    ]
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_boundaries") == [
+        score_layer,
+        primary_layer,
+        local_layer,
+        cell_type_layer,
+    ]
+
+
+def test_viewer_adapter_get_loaded_shapes_layers_includes_point_radius_layers_rendered_as_points() -> None:
+    sdata = make_colorable_point_radius_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_centroids", "global").layer
+    styled_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_centroids", "global", style_spec).layer
+
+    assert isinstance(primary_layer, Points)
+    assert isinstance(styled_layer, Points)
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_centroids", "global") == [primary_layer, styled_layer]
 
 
 def test_viewer_adapter_remove_styled_shapes_layer_removes_only_the_matching_variant() -> None:

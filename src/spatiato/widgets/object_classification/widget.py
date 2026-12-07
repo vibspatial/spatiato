@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -1596,7 +1596,7 @@ class ObjectClassificationWidget(QWidget):
         self._update_classifier_controls()
 
     @contextmanager
-    def _defer_classifier_control_updates(self) -> Iterator[None]:
+    def _defer_classifier_control_updates(self) -> Generator[None]:
         """Defer expensive classifier-control refreshes during annotation updates."""
         previous = self._is_deferring_classifier_control_updates
         self._is_deferring_classifier_control_updates = True

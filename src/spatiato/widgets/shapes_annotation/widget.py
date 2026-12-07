@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -714,7 +714,7 @@ class ShapesAnnotation(QWidget):
             remove_layer(layer)
 
     @contextmanager
-    def _suppress_widget_owned_layer_transition_callbacks(self) -> Iterator[None]:
+    def _suppress_widget_owned_layer_transition_callbacks(self) -> Generator[None]:
         """Ignore layer callbacks caused by widget-owned layer transitions."""
         previous_layer_transition_guard = self._is_handling_widget_owned_layer_transition
         self._is_handling_widget_owned_layer_transition = True
@@ -724,7 +724,7 @@ class ShapesAnnotation(QWidget):
             self._is_handling_widget_owned_layer_transition = previous_layer_transition_guard
 
     @contextmanager
-    def _suppress_widget_owned_registration_callbacks(self) -> Iterator[None]:
+    def _suppress_widget_owned_registration_callbacks(self) -> Generator[None]:
         """Ignore registration callbacks emitted by widget-owned operations."""
         previous_registration_guard = self._is_handling_widget_owned_registration
         self._is_handling_widget_owned_registration = True
