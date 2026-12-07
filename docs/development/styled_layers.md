@@ -158,8 +158,8 @@ the viewer, for example with `get_loaded_labels_layers` or
 `get_loaded_shapes_layers`, which return every layer of an element, primary
 and styled, in viewer order: after a removal the binding is already gone when
 the signal fires, so a payload would be out of date. `get_loaded_shapes_layers`
-includes the `Points` layers of point-radius shapes. The Viewer widget's labels cards are such listeners (see "The
-labels card").
+includes the `Points` layers of point-radius shapes. The Viewer widget's labels
+cards are such listeners (see "The labels card").
 
 They are emitted:
 
@@ -237,15 +237,7 @@ image card's pattern:
   primary binding and the styled bindings, and passes both to
   `set_loaded_bindings`. A row is kept while its binding object is
   unchanged, and built again when it changes. The styled rows are in napari
-  layer order, in a `_StyledLayerList` that the shapes card is meant to reuse.
-- **The card is a subclass.** `_LabelsCardWidget` is built on
-  `_ElementCardWidget`, which holds everything the labels and shapes cards
-  share: the primary row, the linked-table and color-source controls, the
-  search field, the loaded list, the reconcile and the membership error. By
-  default the base class offers the "Color source" entries and sources of the
-  selected linked table, which is all the labels card offers. The labels card
-  supplies its binding type, the check that every styled layer has a table
-  source, and the object names of its widgets.
+  layer order.
 - **Row labels start with the picked value.** A styled row reads
   `leiden · obs` or `CD3 · vars (counts)`, because a label is elided from
   the right. When the element has more than one linked table, the table name
@@ -283,7 +275,6 @@ table:
 - **Annotation clicks together.** Object Classification recolors the clicked
   label in its own layer at once. Styled layers only follow the annotations,
   so its events are restyled once, shortly after the last click.
-- **Shapes are not restyled yet.** The shapes card's **Add / Update** does it.
 
 After a table change, the cards also refresh the sources they offer in their
 search, for the changed table only.
