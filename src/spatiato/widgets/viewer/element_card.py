@@ -226,6 +226,11 @@ class _ElementCardWidget(QFrame):
         self.styled_layer_list.visibility_requested.connect(self._emit_styled_source_visibility_requested)
 
     @property
+    def element_kind(self) -> str:
+        """Return the kind of element the card shows: `"labels"` or `"shapes"`."""
+        return self._element_kind
+
+    @property
     def linked_tables(self) -> dict[str, LinkedTableColorSources]:
         """Return the color sources of each linked table, by table name, as last set; a copy."""
         return dict(self._linked_tables)

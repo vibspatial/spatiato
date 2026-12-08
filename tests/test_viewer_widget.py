@@ -1323,7 +1323,7 @@ def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_
 
     # A refresh of the linked tables keeps the matrix and the var.
     card.color_source_kind_combo.setCurrentIndex(3)
-    widget._refresh_labels_card_linked_tables("table", {})
+    widget._refresh_cards_linked_tables("table", {})
     assert card.selected_kind_entry.var_layer == "raw"
     assert card.color_source_value_input.text() == "channel_1_sum"
     assert card.selected_color_source.var_layer == "raw"
@@ -1680,13 +1680,8 @@ def test_viewer_widget_skips_linked_table_refresh_for_updated_user_class_annotat
     widget.app_state.sdata = fake_sdata
     monkeypatch.setattr(
         widget,
-        "_refresh_labels_card_linked_tables",
-        lambda discovered_tables: refresh_calls.append("labels"),
-    )
-    monkeypatch.setattr(
-        widget,
-        "_refresh_shapes_card_linked_tables",
-        lambda discovered_tables: refresh_calls.append("shapes"),
+        "_refresh_cards_linked_tables",
+        lambda changed_table_name, discovered_tables: refresh_calls.append(changed_table_name),
     )
     widget.app_state.table_state_changed.connect(emitted_events.append)
 
@@ -2574,7 +2569,7 @@ def test_viewer_widget_labels_completer_requests_one_styled_source(qtbot, monkey
     ]
     assert activated_layers == [fake_layer]
     assert first_card.color_source_value_input.text() == ""
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
 
 
 def test_viewer_widget_labels_accepted_source_loads_its_layer_and_row(
@@ -2602,8 +2597,8 @@ def test_viewer_widget_labels_accepted_source_loads_its_layer_and_row(
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(layer)
     assert binding is not None
     assert binding.role == "styled"
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
-    assert 'Created colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert "stored categorical palette" in widget.global_action_feedback_label.text()
     assert first_card.color_source_value_input.text() == ""
     assert _row_labels(first_card.styled_rows) == ["cell_type · obs"]
@@ -2643,7 +2638,7 @@ def test_viewer_widget_styled_overlay_missing_palette_uses_info_card(
 
     first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="info")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
     assert "no stored palette was present" in widget.global_action_feedback_label.text()
 
 
@@ -2665,8 +2660,8 @@ def test_viewer_widget_styled_overlay_instance_key_uses_success_card(
 
     first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
-    assert 'Created colored overlay "obs: instance_id"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "obs: instance_id"' in widget.global_action_feedback_label.text()
     assert "Used instance colors." in widget.global_action_feedback_label.text()
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(viewer.layers[0])
     assert binding is not None
@@ -2699,7 +2694,7 @@ def test_viewer_widget_styled_overlay_invalid_palette_uses_warning_card(
 
     first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "stored categorical palette was invalid" in widget.global_action_feedback_label.text()
 
 
@@ -2723,7 +2718,7 @@ def test_viewer_widget_styled_overlay_string_coercion_uses_warning_card(
 
     first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Coerced string values to categorical" in widget.global_action_feedback_label.text()
 
 
@@ -2778,7 +2773,7 @@ def test_viewer_widget_failed_first_styled_labels_load_shows_error_and_no_row(
     assert first_card.styled_rows == []
     assert "score" in first_card.available_source_names
     assert first_card.color_source_value_input.text() == "score"
-    _assert_action_feedback_card(widget, title="Styled Labels Error", kind="error")
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
 
 
 def test_viewer_widget_labels_loaded_source_returns_to_the_completer_after_removal(
@@ -2808,8 +2803,8 @@ def test_viewer_widget_labels_loaded_source_returns_to_the_completer_after_remov
     assert [layer.name for layer in viewer.layers] == ["blobs_labels[vars (X): channel_0_sum]"]
     assert _row_labels(card.styled_rows) == ["channel_0_sum · vars (X)"]
     assert card.available_source_names == ("instance_id", "cell_type")
-    _assert_action_feedback_card(widget, title="Colored Overlay Removed", kind="success")
-    assert 'Removed colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Removed", kind="success")
+    assert 'Removed colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
 
 
 def test_viewer_widget_labels_rows_follow_napari_removal_and_reorder(
@@ -2872,7 +2867,7 @@ def test_viewer_widget_labels_remove_all_removes_only_styled_layers(
     assert card.primary_row is primary_row
     assert card.styled_layer_list.count_label.text() == "0 colored layers"
     assert not card.styled_layer_list.empty_label.isHidden()
-    _assert_action_feedback_card(widget, title="Colored Overlays Removed", kind="success")
+    _assert_action_feedback_card(widget, title="Colored Layers Removed", kind="success")
 
 
 def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
@@ -4586,8 +4581,8 @@ def test_viewer_widget_shapes_card_loads_a_table_source_on_pick(qtbot, monkeypat
     assert _row_labels(card.styled_rows) == ["cell_type · obs"]
     assert card.color_source_value_input.text() == ""
     assert card.available_source_names == ()
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="info")
-    assert 'Created styled shapes layer "obs: cell_type"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
+    assert 'Created colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert (
         "Rendered point-radius shapes as napari points for faster display."
         in widget.global_action_feedback_label.text()
@@ -4644,8 +4639,8 @@ def test_viewer_widget_shapes_card_loads_a_shape_column_and_shows_its_row(qtbot)
     # A new styled layer starts unfilled.
     assert binding.fill is False
     np.testing.assert_allclose(layer.face_color[:, 3], np.zeros(len(layer.data)))
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="success")
-    assert 'Created styled shapes layer "column: cell_type"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "column: cell_type"' in widget.global_action_feedback_label.text()
     assert "Used the stored categorical palette." in widget.global_action_feedback_label.text()
     # The row appears, and the loaded source is no longer offered.
     assert _row_labels(card.styled_rows) == ["cell_type · column"]
@@ -4665,7 +4660,7 @@ def test_viewer_widget_styled_shapes_feedback_reports_missing_palette(qtbot) -> 
 
     _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="info")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
     assert "no stored palette was present" in widget.global_action_feedback_label.text()
 
 
@@ -4681,7 +4676,7 @@ def test_viewer_widget_styled_shapes_feedback_reports_invalid_palette(qtbot) -> 
 
     _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "stored categorical palette was invalid" in widget.global_action_feedback_label.text()
 
 
@@ -4697,7 +4692,7 @@ def test_viewer_widget_styled_shapes_feedback_reports_string_coercion(qtbot) -> 
 
     _add_shape_column(widget.shape_cards[0], "free_text")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Coerced string values to categorical" in widget.global_action_feedback_label.text()
 
 
@@ -4716,7 +4711,7 @@ def test_viewer_widget_styled_shapes_allows_duplicate_source_index(qtbot) -> Non
     assert len(viewer.layers) == 1
     assert viewer.layers[0].features["index"].to_list() == ["cell_1", "cell_1"]
     assert viewer.layers[0].features["cell_type"].to_list() == ["T", "B"]
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="success")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
 
 
 def test_viewer_widget_table_backed_styled_shapes_alignment_error_is_feedback(qtbot, monkeypatch) -> None:
@@ -4747,7 +4742,7 @@ def test_viewer_widget_table_backed_styled_shapes_alignment_error_is_feedback(qt
     card = widget.shape_cards[0]
     _add_color_source(card, "obs_column", "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Error", kind="error")
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
     assert "Every selected-region table instance must exist" in widget.global_action_feedback_label.text()
     # The source stays offered, and the search field keeps its text.
     assert card.styled_rows == []
@@ -4770,7 +4765,7 @@ def test_viewer_widget_styled_shapes_feedback_reports_skipped_geometry(qtbot) ->
 
     _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Skipped 1 empty, invalid, or unsupported geometries" in widget.global_action_feedback_label.text()
 
 
@@ -4824,7 +4819,7 @@ def test_viewer_widget_load_primary_shapes_layer_reuses_existing_layer(qtbot, sd
     first_layer = viewer.layers[0]
     first_row = first_card.primary_row
 
-    widget._load_primary_shapes_layer("blobs_circles")
+    widget._load_primary_layer("blobs_circles")
 
     assert len(viewer.layers) == 1
     assert viewer.layers[0] is first_layer
@@ -5007,8 +5002,8 @@ def test_viewer_widget_shapes_styled_rows_follow_visibility_removal_and_remove_a
     assert [layer.name for layer in viewer.layers] == ["cells", "cells[column: score]"]
     assert _row_labels(card.styled_rows) == ["score · column"]
     assert card.available_source_names == ("cell_type", "free_text")
-    _assert_action_feedback_card(widget, title="Styled Shapes Removed", kind="success")
-    assert 'Removed styled shapes layer "column: cell_type" from shapes element "cells".' in (
+    _assert_action_feedback_card(widget, title="Colored Layer Removed", kind="success")
+    assert 'Removed colored layer "column: cell_type" from shapes element "cells".' in (
         widget.global_action_feedback_label.text()
     )
 
@@ -5017,8 +5012,8 @@ def test_viewer_widget_shapes_styled_rows_follow_visibility_removal_and_remove_a
     assert list(viewer.layers) == [primary_layer]
     assert card.styled_rows == []
     assert card.primary_row is primary_row
-    _assert_action_feedback_card(widget, title="Styled Shapes Removed", kind="success")
-    assert 'Removed all styled shapes layers of shapes element "cells".' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layers Removed", kind="success")
+    assert 'Removed all colored layers of shapes element "cells".' in widget.global_action_feedback_label.text()
 
 
 def test_viewer_widget_failed_first_styled_shapes_load_shows_error_and_no_row(qtbot) -> None:
@@ -5035,7 +5030,7 @@ def test_viewer_widget_failed_first_styled_shapes_load_shows_error_and_no_row(qt
     assert card.styled_rows == []
     assert "score" in card.available_source_names
     assert card.color_source_value_input.text() == "score"
-    _assert_action_feedback_card(widget, title="Styled Shapes Error", kind="error")
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
 
 
 def test_viewer_widget_shapes_cards_show_layers_loaded_before_the_widget(qtbot) -> None:

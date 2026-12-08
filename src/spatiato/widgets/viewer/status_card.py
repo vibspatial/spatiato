@@ -124,11 +124,11 @@ def build_styled_labels_card_spec(
     action = _created_updated_action(result.created)
     source_text = style_spec.source_label
     display_name, was_shortened = format_feedback_identifier(labels_name)
-    lines = [(f'{action} colored overlay "{source_text}" on labels element "{display_name}".')]
+    lines = [(f'{action} colored layer "{source_text}" on labels element "{display_name}".')]
     tooltip_message = (
-        f'{action} colored overlay "{source_text}" on labels element "{labels_name}".' if was_shortened else None
+        f'{action} colored layer "{source_text}" on labels element "{labels_name}".' if was_shortened else None
     )
-    title = f"Colored Overlay {action}"
+    title = f"Colored Layer {action}"
     kind = _append_palette_status_lines(
         lines,
         result=result,
@@ -174,13 +174,13 @@ def build_styled_shapes_card_spec(
     action = _created_updated_action(result.created)
     source_text = style_spec.source_label
     display_name, was_shortened = format_feedback_identifier(shapes_name)
-    lines = [(f'{action} styled shapes layer "{source_text}" on shapes element "{display_name}".')]
+    lines = [(f'{action} colored layer "{source_text}" on shapes element "{display_name}".')]
     if result.shapes_rendering_mode == "points":
         lines.append("Rendered point-radius shapes as napari points for faster display.")
     tooltip_message = (
-        f'{action} styled shapes layer "{source_text}" on shapes element "{shapes_name}".' if was_shortened else None
+        f'{action} colored layer "{source_text}" on shapes element "{shapes_name}".' if was_shortened else None
     )
-    title = f"Styled Shapes {action}"
+    title = f"Colored Layer {action}"
     kind = _append_palette_status_lines(
         lines,
         result=result,

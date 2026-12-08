@@ -318,22 +318,23 @@ search, for the changed table only.
   `apply_shape_column_color_source_to_shapes_layer`,
   `build_styled_shapes_layer_name` and `_styled_shapes_face_alpha` in
   [`src/spatiato/viewer/shapes_styling.py`](../../src/spatiato/viewer/shapes_styling.py).
-- Viewer widget: for labels, `_add_styled_labels_source`,
-  `_remove_styled_labels_source`, `_remove_all_styled_labels_sources`,
-  `_change_styled_labels_visibility`, `_load_primary_labels_layer`,
-  `_remove_primary_labels_layer`, `_change_primary_labels_visibility`,
-  `_on_labels_layers_changed` and `_get_live_labels_bindings`; for shapes,
-  `_add_styled_shapes_source`, `_remove_styled_shapes_source`,
-  `_remove_all_styled_shapes_sources`, `_change_styled_shapes_visibility`,
-  `_load_primary_shapes_layer`, `_remove_primary_shapes_layer`,
-  `_change_primary_shapes_visibility`, `_on_shapes_layers_changed` and
-  `_get_live_shapes_bindings`; for both, `_refresh_card_membership` and
-  `_split_live_bindings`; after table changes, `_on_table_state_changed`,
+- Viewer widget: the handlers of both card types, `_add_styled_source`,
+  `_remove_styled_source`, `_remove_all_styled_sources`,
+  `_change_styled_visibility`, `_load_primary_layer`, `_remove_primary_layer`
+  and `_change_primary_visibility`, connected by `_connect_card` and finding
+  their card with `_find_card`; the adapter calls for a card's kind,
+  `_ensure_card_primary_loaded`, `_ensure_card_styled_loaded`,
+  `_remove_card_primary_layer` and `_remove_card_styled_layer`; the live
+  bindings, `_on_labels_layers_changed`, `_on_shapes_layers_changed`,
+  `_refresh_card_membership`, `_get_live_card_bindings`,
+  `_get_live_labels_bindings`, `_get_live_shapes_bindings`,
+  `_split_live_bindings`, `_resolve_live_primary_binding` and
+  `_resolve_live_styled_binding`; disposing rows, `_dispose_cards`; after
+  table changes, `_on_table_state_changed`,
   `_restyle_styled_labels_layers_for_table_event`,
   `_restyle_styled_labels_layer`, `_restyle_pending_annotation_layers`,
   `_table_event_changes_styled_layer`, `_paths_read_by`,
-  `_refresh_labels_card_linked_tables`, `_refresh_shapes_card_linked_tables`
-  and `_get_linked_tables_after_table_change`;
+  `_refresh_cards_linked_tables` and `_get_linked_tables_after_table_change`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
 - Cards: `_ElementCardWidget` in
   [`src/spatiato/widgets/viewer/element_card.py`](../../src/spatiato/widgets/viewer/element_card.py),

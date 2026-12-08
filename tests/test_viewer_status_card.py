@@ -132,10 +132,10 @@ def test_build_styled_labels_card_spec_reports_stored_palette() -> None:
 
     spec = build_styled_labels_card_spec("blobs_labels", _obs_source("cell_type"), result)
 
-    assert spec.title == "Colored Overlay Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created colored overlay "obs: cell_type" on labels element "blobs_labels".',
+        'Created colored layer "obs: cell_type" on labels element "blobs_labels".',
         "Used the stored categorical palette.",
     )
 
@@ -152,7 +152,7 @@ def test_build_styled_labels_card_spec_uses_tooltip_for_shortened_names() -> Non
     spec = build_styled_labels_card_spec(labels_name, _obs_source("cell_type"), result)
 
     assert labels_name not in spec.lines[0]
-    assert spec.tooltip_message == f'Created colored overlay "obs: cell_type" on labels element "{labels_name}".'
+    assert spec.tooltip_message == f'Created colored layer "obs: cell_type" on labels element "{labels_name}".'
 
 
 def test_build_styled_labels_card_spec_reports_instance_coloring() -> None:
@@ -165,7 +165,7 @@ def test_build_styled_labels_card_spec_reports_instance_coloring() -> None:
 
     spec = build_styled_labels_card_spec("blobs_labels", _obs_source("instance_id"), result)
 
-    assert spec.title == "Colored Overlay Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines[-1] == "Used instance colors."
 
@@ -202,10 +202,10 @@ def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() 
 
     spec = build_styled_shapes_card_spec("blobs_circles", _shape_column_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Updated With Warning"
+    assert spec.title == "Colored Layer Updated With Warning"
     assert spec.kind == "warning"
     assert spec.lines == (
-        'Updated styled shapes layer "column: cell_type" on shapes element "blobs_circles".',
+        'Updated colored layer "column: cell_type" on shapes element "blobs_circles".',
         "Used the default categorical palette because no stored palette was present.",
         "Skipped 1 empty, invalid, or unsupported geometries while loading renderable shapes.",
     )
@@ -225,10 +225,10 @@ def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
 
     spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created styled shapes layer "obs: cell_type" on shapes element "blobs_circles".',
+        'Created colored layer "obs: cell_type" on shapes element "blobs_circles".',
         "Used the stored categorical palette.",
     )
 
@@ -251,9 +251,9 @@ def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str |
 
     spec = build_styled_shapes_card_spec("blobs_circles", _var_source("GeneA", var_layer=var_layer), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
-    assert spec.lines == (f'Created styled shapes layer "{expected_source}" on shapes element "blobs_circles".',)
+    assert spec.lines == (f'Created colored layer "{expected_source}" on shapes element "blobs_circles".',)
 
 
 def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() -> None:
@@ -270,10 +270,10 @@ def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() 
 
     spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("instance_id"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created styled shapes layer "obs: instance_id" on shapes element "blobs_circles".',
+        'Created colored layer "obs: instance_id" on shapes element "blobs_circles".',
         "Used instance colors.",
     )
 
@@ -292,10 +292,10 @@ def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() 
 
     spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "info"
     assert spec.lines == (
-        'Created styled shapes layer "obs: cell_type" on shapes element "blobs_circles".',
+        'Created colored layer "obs: cell_type" on shapes element "blobs_circles".',
         "Used the stored categorical palette.",
         "Rendered 2 shapes transparent because 1 source shape has no row in the linked table.",
     )
@@ -315,7 +315,7 @@ def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> Non
     spec = build_styled_shapes_card_spec(shapes_name, _shape_column_source("cell_type"), result)
 
     assert shapes_name not in spec.lines[0]
-    assert spec.tooltip_message == f'Created styled shapes layer "column: cell_type" on shapes element "{shapes_name}".'
+    assert spec.tooltip_message == f'Created colored layer "column: cell_type" on shapes element "{shapes_name}".'
 
 
 def test_build_image_loaded_card_spec_reports_overlay_channels() -> None:
