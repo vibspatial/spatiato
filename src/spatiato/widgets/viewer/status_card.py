@@ -7,13 +7,12 @@ from typing import TYPE_CHECKING
 from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
 
 if TYPE_CHECKING:
-    from spatiato.core._color_source import TableColorSourceSpec
+    from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
     from spatiato.viewer.image_styling import ImageLoadResult
     from spatiato.viewer.labels_styling import LabelsLoadResult
     from spatiato.viewer.points_styling import PointsLoadResult
     from spatiato.viewer.shapes_styling import ShapesLoadResult
     from spatiato.widgets.viewer.points_controller import PointsLoadRequest
-    from spatiato.widgets.viewer.shapes_widget import ShapesLoadRequest
 
 
 @dataclass(frozen=True)
@@ -144,11 +143,10 @@ def build_styled_labels_card_spec(
 
 
 def build_primary_shapes_loaded_card_spec(
-    request: ShapesLoadRequest,
+    shapes_name: str,
     result: ShapesLoadResult,
 ) -> _ViewerStatusCardSpec:
     action = _created_updated_action(result.created)
-    shapes_name = request.shapes_name
     display_name, was_shortened = format_feedback_identifier(shapes_name)
     title = f"Shapes Layer {action}"
     kind: StatusCardKind = "success"
@@ -169,16 +167,12 @@ def build_primary_shapes_loaded_card_spec(
 
 
 def build_styled_shapes_card_spec(
-    request: ShapesLoadRequest,
+    shapes_name: str,
+    style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec,
     result: ShapesLoadResult,
 ) -> _ViewerStatusCardSpec:
-    selected_color_source = request.selected_color_source
-    if selected_color_source is None:
-        raise ValueError("Styled shapes status requires a selected color source.")
-
     action = _created_updated_action(result.created)
-    source_text = selected_color_source.source_label
-    shapes_name = request.shapes_name
+    source_text = style_spec.source_label
     display_name, was_shortened = format_feedback_identifier(shapes_name)
     lines = [(f'{action} styled shapes layer "{source_text}" on shapes element "{display_name}".')]
     if result.shapes_rendering_mode == "points":

@@ -171,7 +171,6 @@ def test_build_styled_labels_card_spec_reports_instance_coloring() -> None:
 
 
 def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> None:
-    request = SimpleNamespace(shapes_name="blobs_circles")
     result = SimpleNamespace(
         created=True,
         value_kind=None,
@@ -181,7 +180,7 @@ def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> N
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_primary_shapes_loaded_card_spec(request, result)
+    spec = build_primary_shapes_loaded_card_spec("blobs_circles", result)
 
     assert spec.title == "Shapes Layer Created With Warning"
     assert spec.kind == "warning"
@@ -192,10 +191,6 @@ def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> N
 
 
 def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_shape_column_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=False,
         value_kind="categorical",
@@ -205,7 +200,7 @@ def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _shape_column_source("cell_type"), result)
 
     assert spec.title == "Styled Shapes Updated With Warning"
     assert spec.kind == "warning"
@@ -217,10 +212,6 @@ def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() 
 
 
 def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -232,7 +223,7 @@ def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
     assert spec.title == "Styled Shapes Created"
     assert spec.kind == "success"
@@ -247,10 +238,6 @@ def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
     [(None, "vars (X): GeneA"), ("counts", "vars (counts): GeneA")],
 )
 def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str | None, expected_source: str) -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_var_source("GeneA", var_layer=var_layer),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="continuous",
@@ -262,7 +249,7 @@ def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str |
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _var_source("GeneA", var_layer=var_layer), result)
 
     assert spec.title == "Styled Shapes Created"
     assert spec.kind == "success"
@@ -270,10 +257,6 @@ def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str |
 
 
 def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("instance_id"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="instance",
@@ -285,7 +268,7 @@ def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("instance_id"), result)
 
     assert spec.title == "Styled Shapes Created"
     assert spec.kind == "success"
@@ -296,10 +279,6 @@ def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() 
 
 
 def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -311,7 +290,7 @@ def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
     assert spec.title == "Styled Shapes Created"
     assert spec.kind == "info"
@@ -324,10 +303,6 @@ def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() 
 
 def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> None:
     shapes_name = "shapes_" + "x" * 80
-    request = SimpleNamespace(
-        shapes_name=shapes_name,
-        selected_color_source=_shape_column_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="continuous",
@@ -337,27 +312,10 @@ def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> Non
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec(shapes_name, _shape_column_source("cell_type"), result)
 
     assert shapes_name not in spec.lines[0]
     assert spec.tooltip_message == f'Created styled shapes layer "column: cell_type" on shapes element "{shapes_name}".'
-
-
-def test_build_styled_shapes_card_spec_rejects_missing_color_source() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=None,
-    )
-    result = SimpleNamespace(
-        created=True,
-        value_kind="categorical",
-        palette_source="stored",
-        coercion_applied=False,
-        skipped_geometry_count=0,
-    )
-
-    with pytest.raises(ValueError, match="Styled shapes status requires a selected color source"):
-        build_styled_shapes_card_spec(request, result)
 
 
 def test_build_image_loaded_card_spec_reports_overlay_channels() -> None:

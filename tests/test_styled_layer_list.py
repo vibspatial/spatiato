@@ -4,23 +4,36 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from napari.layers import Labels
+from napari.layers import Labels, Shapes
 
-from spatiato.core._color_source import TableColorSourceSpec
-from spatiato.viewer.adapter import LabelsLayerBinding
+from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
+from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.labels_widget import _LabelsCardWidget
+from spatiato.widgets.viewer.shapes_widget import _ShapesCardWidget
 from spatiato.widgets.viewer.styled_layer_list import _StyledLayerList
 
 CELL_TYPE = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="cell_type")
 GENE_A = TableColorSourceSpec(table_name="table", source_kind="var", value_key="GeneA")
 OTHER_CELL_TYPE = TableColorSourceSpec(table_name="other_table", source_kind="obs_column", value_key="cell_type")
+AREA_COLUMN = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="area")
 
 
 def _styled_binding(style_spec: TableColorSourceSpec, *, labels_name: str = "cells") -> LabelsLayerBinding:
     return LabelsLayerBinding(
         layer=Labels(np.zeros((4, 4), dtype=np.int32)),
         element_name=labels_name,
+        coordinate_system="global",
+        sdata_id=1,
+        role="styled",
+        style_spec=style_spec,
+    )
+
+
+def _styled_shapes_binding(style_spec: TableColorSourceSpec | ShapeColumnColorSourceSpec) -> ShapesLayerBinding:
+    return ShapesLayerBinding(
+        layer=Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon"),
+        element_name="cells",
         coordinate_system="global",
         sdata_id=1,
         role="styled",
@@ -209,5 +222,41 @@ def test_labels_card_rejects_bindings_of_another_element_before_changing_rows(qt
             primary_binding=None,
             styled_bindings=[_styled_binding(GENE_A, labels_name="nuclei")],
         )
+
+    assert card.styled_rows == [row]
+
+
+def test_shapes_card_lists_shapes_column_first_and_accepts_either_spec_type(qtbot) -> None:
+    card = _ShapesCardWidget(
+        shapes_name="cells",
+        shape_column_color_sources=[AREA_COLUMN],
+        linked_tables={"table": _linked_table("table")},
+    )
+    qtbot.addWidget(card)
+
+    assert [card.color_source_kind_combo.itemText(index) for index in range(card.color_source_kind_combo.count())] == [
+        "Shapes column",
+        "Observations",
+    ]
+    assert card.available_source_names == ("area",)
+
+    card.set_loaded_bindings(
+        primary_binding=None,
+        styled_bindings=[_styled_shapes_binding(AREA_COLUMN), _styled_shapes_binding(CELL_TYPE)],
+    )
+
+    assert [row.display_label for row in card.styled_rows] == ["area · column", "cell_type · obs"]
+    assert card.loaded_styled_specs == (AREA_COLUMN, CELL_TYPE)
+    assert card.available_source_names == ()
+
+
+def test_shapes_card_rejects_a_labels_binding_before_changing_rows(qtbot) -> None:
+    card = _ShapesCardWidget(shapes_name="cells", shape_column_color_sources=[AREA_COLUMN], linked_tables={})
+    qtbot.addWidget(card)
+    card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_shapes_binding(AREA_COLUMN)])
+    row = card.styled_rows[0]
+
+    with pytest.raises(ValueError, match="is not a shapes binding"):
+        card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
 
     assert card.styled_rows == [row]
