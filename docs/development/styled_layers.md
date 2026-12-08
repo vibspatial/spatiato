@@ -159,7 +159,7 @@ the viewer, for example with `get_loaded_labels_layers` or
 and styled, in viewer order: after a removal the binding is already gone when
 the signal fires, so a payload would be out of date. `get_loaded_shapes_layers`
 includes the `Points` layers of point-radius shapes. The Viewer widget's labels
-cards are such listeners (see "The labels card").
+and shapes cards are such listeners (see "The labels and shapes cards").
 
 They are emitted:
 
@@ -215,45 +215,54 @@ so the membership signal fires.
 remove styled layers together with every other layer of a SpatialData object
 or of the other coordinate systems.
 
-## The labels card
+## The labels and shapes cards
 
-The labels card of the Viewer widget (`_LabelsCardWidget`) is where a user
-loads, hides and removes the layers of one labels element. It follows the
-image card's pattern:
+The labels and shapes cards of the Viewer widget (`_LabelsCardWidget` and
+`_ShapesCardWidget`) are where a user loads, hides and removes the layers of
+one labels or shapes element. Both follow the image card's pattern:
 
 - **Loading on pick.** Accepting a source in the card's search field, by
   picking a completion or pressing Enter on an exact name, loads its styled
-  layer at once through `ensure_styled_labels_loaded`. There is no apply
-  button. The search field offers only sources that are not loaded, so the
-  card never restyles a loaded layer. A failed first load leaves no layer
-  (see "Loading and restyling"), so no row appears and the source stays
-  offered.
+  layer at once through `ensure_styled_labels_loaded` or
+  `ensure_styled_shapes_loaded`. There is no apply button. The search field
+  offers only sources that are not loaded, so the card never restyles a
+  loaded layer. A failed first load leaves no layer (see "Loading and
+  restyling"), so no row appears and the source stays offered. A new styled
+  shapes layer starts unfilled.
+- **Shapes columns come first.** Besides the sources of its linked tables,
+  the shapes card offers the element's own columns. When the element has
+  columns that can color it, "Shapes column" is the first **Color source**
+  entry, whichever table is selected and also when the element has no linked
+  table.
 - **The primary layer has its own row.** It is loaded only with the card's
   **Load in viewer** button, never as a side effect of picking a source, and
   is kept out of the list of styled layers and out of "Remove all".
-- **Rows come from live state.** The card keeps no list of loaded layers of
-  its own. On every `labels_layers_changed`, the Viewer widget reads the
-  element's layers with `get_loaded_labels_layers`, splits them into the
-  primary binding and the styled bindings, and passes both to
-  `set_loaded_bindings`. A row is kept while its binding object is
-  unchanged, and built again when it changes. The styled rows are in napari
-  layer order.
+- **Rows come from live state.** A card keeps no list of loaded layers of its
+  own. On every `labels_layers_changed` or `shapes_layers_changed`, the Viewer
+  widget reads the element's layers with `get_loaded_labels_layers` or
+  `get_loaded_shapes_layers`, splits them into the primary binding and the
+  styled bindings, and passes both to `set_loaded_bindings`. A row is kept
+  while its binding object is unchanged, and built again when it changes. The
+  styled rows are in napari layer order. The `Points` layers of point-radius
+  shapes get rows like any other.
 - **Row labels start with the picked value.** A styled row reads
-  `leiden · obs` or `CD3 · vars (counts)`, because a label is elided from
-  the right. When the element has more than one linked table, the table name
-  comes last, as in `leiden · obs · table_multi`, and a kept row is relabelled
-  with `set_display_label` when that is switched on or off. As in the image
-  card's rows, a label that is elided shows its full text, table included, on
-  hover. `source_label` (`vars (counts): CD3`) is unchanged: status cards,
-  errors and napari layer names use it.
+  `leiden · obs`, `CD3 · vars (counts)` or `area · column`, because a label is
+  elided from the right. When the element has more than one linked table, the
+  table name comes last, as in `leiden · obs · table_multi`, and a kept row is
+  relabelled with `set_display_label` when that is switched on or off. As in
+  the image card's rows, a label that is elided shows its full text, table
+  included, on hover. `source_label` (`vars (counts): CD3`) is unchanged:
+  status cards, errors and napari layer names use it.
 - **Rows only emit intent.** A row's eye and × buttons emit intent with the
   binding the row was built for. The Viewer widget resolves the live binding
-  and then sets `layer.visible`, or calls `remove_labels_layer` or
-  `remove_styled_labels_layer`. The rows follow visibility through napari's
+  and then sets `layer.visible`, or calls `remove_labels_layer`,
+  `remove_styled_labels_layer`, `remove_shapes_layer` or
+  `remove_styled_shapes_layer`. The rows follow visibility through napari's
   own `visible` event.
-- **Rows are disposed.** Before the labels cards are rebuilt or cleared, the
-  Viewer widget disposes them, so no deleted row stays connected to a layer
-  event.
+- **Rows are disposed.** Before the labels or shapes cards are rebuilt or
+  cleared, the Viewer widget disposes them, so no deleted row stays connected
+  to a layer event. A save or reload of a shapes element in Shapes Annotation
+  rebuilds only the shapes cards.
 
 ## Refresh after table changes
 
@@ -274,7 +283,9 @@ table:
   warning on its row; a success shows nothing and clears the warning.
 - **Annotation clicks together.** Object Classification recolors the clicked
   label in its own layer at once. Styled layers only follow the annotations,
-  so its events are restyled once, shortly after the last click.
+  so its events are restyled once, shortly after the last click. A save or
+  reload of a shapes element in that time rebuilds the shapes cards, and keeps
+  the pending restyle.
 
 After a table change, the cards also refresh the sources they offer in their
 search, for the changed table only.
@@ -311,9 +322,13 @@ search, for the changed table only.
   `_remove_styled_labels_source`, `_remove_all_styled_labels_sources`,
   `_change_styled_labels_visibility`, `_load_primary_labels_layer`,
   `_remove_primary_labels_layer`, `_change_primary_labels_visibility`,
-  `_on_labels_layers_changed`, `_refresh_labels_card_membership` and
-  `_get_live_labels_bindings`; for shapes, `_add_or_update_styled_shapes_layer`;
-  after table changes, `_on_table_state_changed`,
+  `_on_labels_layers_changed` and `_get_live_labels_bindings`; for shapes,
+  `_add_styled_shapes_source`, `_remove_styled_shapes_source`,
+  `_remove_all_styled_shapes_sources`, `_change_styled_shapes_visibility`,
+  `_load_primary_shapes_layer`, `_remove_primary_shapes_layer`,
+  `_change_primary_shapes_visibility`, `_on_shapes_layers_changed` and
+  `_get_live_shapes_bindings`; for both, `_refresh_card_membership` and
+  `_split_live_bindings`; after table changes, `_on_table_state_changed`,
   `_restyle_styled_labels_layers_for_table_event`,
   `_restyle_styled_labels_layer`, `_restyle_pending_annotation_layers`,
   `_table_event_changes_styled_layer`, `_paths_read_by`,
@@ -324,6 +339,8 @@ search, for the changed table only.
   [`src/spatiato/widgets/viewer/element_card.py`](../../src/spatiato/widgets/viewer/element_card.py),
   `_LabelsCardWidget` in
   [`src/spatiato/widgets/viewer/labels_widget.py`](../../src/spatiato/widgets/viewer/labels_widget.py),
+  `_ShapesCardWidget` in
+  [`src/spatiato/widgets/viewer/shapes_widget.py`](../../src/spatiato/widgets/viewer/shapes_widget.py),
   `_StyledLayerList` in
   [`src/spatiato/widgets/viewer/styled_layer_list.py`](../../src/spatiato/widgets/viewer/styled_layer_list.py),
   and the row `_LayerRow` in
