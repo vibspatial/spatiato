@@ -3049,6 +3049,39 @@ def test_viewer_widget_reports_duplicate_styled_labels_membership_without_replac
     assert card.color_source_value_input.isEnabled()
 
 
+def test_viewer_widget_primary_labels_removal_removes_neither_of_two_live_primary_layers(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    duplicate_layer = Labels(np.zeros((8, 8), dtype=np.int32), name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_labels_layer(
+        duplicate_layer,
+        sdata=sdata_blobs,
+        labels_name="blobs_labels",
+        coordinate_system="global",
+    )
+
+    # The membership error disables the primary row, so send the intent as a
+    # row clicked just before the duplicate appeared would.
+    card.primary_remove_requested.emit("blobs_labels")
+
+    assert list(viewer.layers) == [primary_layer, duplicate_layer]
+    _assert_action_feedback_card(widget, title="Labels Layer Error", kind="error")
+    assert "multiple live primary layers" in widget.global_action_feedback_label.text()
+
+
 _CELL_TYPE_PATH = TableComponentPath("obs", ("cell_type",))
 
 
@@ -5101,6 +5134,28 @@ def test_viewer_widget_reports_duplicate_primary_shapes_membership_without_repla
     assert card.membership_warning_label.isHidden()
     assert card.primary_container.isEnabled()
     assert card.color_source_value_input.isEnabled()
+
+
+def test_viewer_widget_primary_shapes_removal_removes_neither_of_two_live_primary_layers(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    duplicate_layer = Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon", name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_shapes_layer(
+        duplicate_layer,
+        sdata=widget.app_state.sdata,
+        shapes_name="cells",
+        coordinate_system="global",
+    )
+
+    # The membership error disables the primary row, so send the intent as a
+    # row clicked just before the duplicate appeared would.
+    card.primary_remove_requested.emit("cells")
+
+    assert list(viewer.layers) == [primary_layer, duplicate_layer]
+    _assert_action_feedback_card(widget, title="Shapes Layer Error", kind="error")
+    assert "multiple live primary layers" in widget.global_action_feedback_label.text()
 
 
 def test_viewer_widget_rebuilds_and_clear_dispose_shapes_rows(qtbot) -> None:
