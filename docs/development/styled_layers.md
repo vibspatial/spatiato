@@ -444,5 +444,7 @@ search, for the changed table only.
 - Tests: [`tests/test_viewer_adapter.py`](../../tests/test_viewer_adapter.py),
   [`tests/test_labels_styling.py`](../../tests/test_labels_styling.py),
   [`tests/test_shapes_styling.py`](../../tests/test_shapes_styling.py),
-  [`tests/test_styled_layer_list.py`](../../tests/test_styled_layer_list.py) and
-  [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py).
+  [`tests/test_styled_layer_list.py`](../../tests/test_styled_layer_list.py),
+  [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py) and, for
+  the Viewer widget together with Shapes Annotation,
+  [`tests/test_multi_widget_backed_zarr.py`](../../tests/test_multi_widget_backed_zarr.py).

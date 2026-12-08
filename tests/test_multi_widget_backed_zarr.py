@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
-from napari.layers import Labels
+from napari.layers import Labels, Shapes
 from qtpy.QtCore import QObject, Qt, Signal
 from qtpy.QtWidgets import QCheckBox
 from spatialdata import SpatialData, read_zarr
@@ -32,6 +32,7 @@ from spatiato.core.spatial_query.canonical_centers import (
 from spatiato.core.table_matrix import read_matrix
 from spatiato.viewer._styling import MISSING_CATEGORICAL_COLOR
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.annotation.widget import AnnotationWidget
 from spatiato.widgets.feature_extraction.controller import FeatureExtractionResult
 from spatiato.widgets.feature_extraction.widget import FeatureExtractionWidget
 from spatiato.widgets.object_classification.controller import CLASSIFIER_CONFIG_KEY
@@ -87,6 +88,46 @@ class _Viewer:
     def add_layer(self, layer: object) -> object:
         self.layers.append(layer)
         self.layers.events.inserted.emit(layer)
+        return layer
+
+
+class _ActiveLayerSelection:
+    """A selection that reports a change of the active layer, as napari's does."""
+
+    def __init__(self) -> None:
+        self.events = SimpleNamespace(active=_EventEmitter())
+        self._active: object | None = None
+
+    @property
+    def active(self) -> object | None:
+        return self._active
+
+    @active.setter
+    def active(self, layer: object | None) -> None:
+        # napari reports only a change: making the active layer active again sends nothing.
+        if layer is self._active:
+            return
+        self._active = layer
+        self.events.active.emit(layer)
+
+    def select_only(self, layer: object) -> None:
+        self.active = layer
+
+
+class _NapariLikeViewer(_Viewer):
+    """A viewer that, as napari does, makes a newly added layer active and reports active-layer changes.
+
+    Shapes Annotation learns which layer is active only from
+    `layers.selection.events.active`.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.layers.selection = _ActiveLayerSelection()
+
+    def add_layer(self, layer: object) -> object:
+        super().add_layer(layer)
+        self.layers.selection.active = layer
         return layer
 
 
@@ -660,3 +701,128 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
     assert classifier_module.PRED_CLASS_COLUMN not in replacement.tables["table"].obs
     assert classifier_module.PRED_CONFIDENCE_COLUMN not in replacement.tables["table"].obs
     assert "late_features" in read_zarr(backed_sdata_blobs.path).tables["table"].obsm
+
+
+def _show_viewer_and_annotation(
+    qtbot,
+    sdata: SpatialData,
+) -> tuple[_NapariLikeViewer, ViewerWidget, AnnotationWidget]:
+    """Show `sdata` in a Viewer widget and an Annotation widget that share one napari-like viewer."""
+    viewer = _NapariLikeViewer()
+    get_or_create_app_state(viewer).set_sdata(sdata)
+    viewer_widget = ViewerWidget(viewer)
+    qtbot.addWidget(viewer_widget)
+    annotation_widget = AnnotationWidget(viewer)
+    qtbot.addWidget(annotation_widget)
+    return viewer, viewer_widget, annotation_widget
+
+
+def _edit_shapes_in_annotation(annotation_widget: AnnotationWidget, shapes_name: str) -> Shapes:
+    """Pick `shapes_name` in Shapes Annotation, which loads its primary layer, and return that layer."""
+    combo = annotation_widget.shapes_combo
+    combo.setCurrentIndex(combo.findText(shapes_name))
+    layer = annotation_widget.shapes_annotation._annotation_layer
+    assert isinstance(layer, Shapes)
+    return layer
+
+
+def _shapes_card(viewer_widget: ViewerWidget, shapes_name: str):
+    return next(card for card in viewer_widget.shape_cards if card.shapes_name == shapes_name)
+
+
+def test_shapes_annotation_reload_shows_no_membership_error_in_the_viewer(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+) -> None:
+    """A reload swaps the primary layer; the Viewer must never see the old and the new layer at once."""
+    _viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    previous_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    assert _shapes_card(viewer_widget, "blobs_polygons").primary_row.binding.layer is previous_layer
+    # A membership error from two primary layers would be cleared again by the
+    # next valid snapshot, and the reload rebuilds the cards, so record every
+    # status card the Viewer widget shows during the reload.
+    feedback_titles: list[str | None] = []
+    set_action_feedback = viewer_widget._set_action_feedback
+
+    def record_feedback(*args: object, **kwargs: object) -> None:
+        feedback_titles.append(kwargs.get("title"))
+        set_action_feedback(*args, **kwargs)
+
+    monkeypatch.setattr(viewer_widget, "_set_action_feedback", record_feedback)
+
+    shapes_annotation.reload_shapes_button.click()
+
+    reloaded_layer = shapes_annotation._annotation_layer
+    assert isinstance(reloaded_layer, Shapes)
+    assert reloaded_layer is not previous_layer
+    assert "Shapes Membership Error" not in feedback_titles
+    card = _shapes_card(viewer_widget, "blobs_polygons")
+    assert card.membership_warning_label.isHidden()
+    assert card.primary_row.binding.layer is reloaded_layer
+
+
+@pytest.mark.parametrize("accept", [False, True], ids=["cancel", "accept"])
+def test_load_in_viewer_asks_shapes_annotation_before_switching_from_unsaved_edits(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+    accept: bool,
+) -> None:
+    """The Viewer's "Load in viewer" asks Shapes Annotation before it discards unsaved edits of another element.
+
+    The situation:
+
+    1. Shapes Annotation edits one shapes element and has unsaved changes.
+    2. In the Viewer widget, "Load in viewer" on the card of a different shapes
+       element loads that element's primary layer.
+    3. napari makes the newly loaded layer the active one.
+    4. Shapes Annotation follows the active primary shapes layer: it switches its
+       target to that element (`_maybe_adopt_active_shapes_layer(...)`), which
+       discards the current session and its unsaved edits.
+
+    So Shapes Annotation must ask before it switches. The test checks that:
+
+    - it asks exactly once, although the Viewer widget then activates the layer
+      that napari already made active;
+    - cancelling keeps the unsaved edits, the target and the active layer;
+    - accepting switches the target to the loaded element.
+    """
+    # Shapes Annotation adopts only primary layers rendered as `Shapes`, so the
+    # point-radius `blobs_circles` would not ask: load a copy of the polygons.
+    backed_sdata_blobs.shapes["other_polygons"] = backed_sdata_blobs.shapes["blobs_polygons"].copy()
+    viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    edited_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    edited_layer.add_polygons(np.asarray([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]]))
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
+    discard_reasons: list[str] = []
+
+    def answer_discard(*, reason: str) -> bool:
+        discard_reasons.append(reason)
+        return accept
+
+    monkeypatch.setattr(shapes_annotation, "_confirm_discard_annotation_layer", answer_discard)
+
+    _shapes_card(viewer_widget, "other_polygons").primary_load_button.click()
+    # After a cancel, Shapes Annotation makes its own layer active again on the
+    # next event-loop turn.
+    qtbot.wait(10)
+
+    assert discard_reasons == ["shapes_target"]
+    other_layer = _shapes_card(viewer_widget, "other_polygons").primary_row.binding.layer
+    assert other_layer in viewer.layers
+    if accept:
+        assert shapes_annotation._annotation_layer is other_layer
+        assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.edit_existing(
+            "other_polygons"
+        )
+        assert annotation_widget.annotation_context.has_unsaved_shapes_changes is False
+    else:
+        assert shapes_annotation._annotation_layer is edited_layer
+        assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.edit_existing(
+            "blobs_polygons"
+        )
+        assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
+        assert viewer.layers.selection.active is edited_layer
