@@ -387,6 +387,25 @@ def test_styled_layer_list_moves_focus_to_the_fill_checkbox_of_a_rebuilt_row(qtb
     qtbot.waitUntil(lambda: styled_list.window().focusWidget() is new_checkbox)
 
 
+def test_styled_layer_list_and_card_return_their_warnings_as_a_copy(qtbot) -> None:
+    card = _ShapesCardWidget(shapes_name="cells", shape_column_color_sources=[AREA_COLUMN], linked_tables={})
+    qtbot.addWidget(card)
+    card.set_loaded_bindings(
+        primary_binding=None,
+        styled_bindings=[_styled_shapes_binding(AREA_COLUMN), _styled_shapes_binding(CELL_TYPE)],
+    )
+    card.set_styled_source_warning(AREA_COLUMN, "Gone.")
+
+    assert card.styled_layer_list.warnings == {AREA_COLUMN: "Gone."}
+    assert card.styled_source_warnings == {AREA_COLUMN: "Gone."}
+
+    card.styled_source_warnings[CELL_TYPE] = "Changed outside the card."
+    card.styled_layer_list.warnings.clear()
+
+    assert card.styled_source_warnings == {AREA_COLUMN: "Gone."}
+    assert card.styled_rows[1].warning_message is None
+
+
 def test_shapes_card_forwards_the_fill_intent_with_its_name(qtbot) -> None:
     card = _ShapesCardWidget(shapes_name="cells", shape_column_color_sources=[AREA_COLUMN], linked_tables={})
     qtbot.addWidget(card)

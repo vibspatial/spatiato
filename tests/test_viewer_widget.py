@@ -5281,6 +5281,67 @@ def test_viewer_widget_fill_intent_for_the_current_state_restyles_nothing(qtbot,
     assert not card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
 
 
+def _fail_a_fill_change(card: object, sdata: SimpleNamespace, shapes_name: str) -> None:
+    """Give the loaded `score` row of `shapes_name` a warning, through a Fill change that fails."""
+    sdata.shapes[shapes_name]["score"] = np.nan
+    card.styled_layer_list.fill_checkbox_for(_shape_column("score")).click()
+    assert card.styled_source_warnings
+
+
+@pytest.mark.parametrize(
+    ("event_type", "emitter_name"),
+    [
+        (ShapesElementWrittenEvent, "emit_shapes_element_written"),
+        (ShapesElementReloadedEvent, "emit_shapes_element_reloaded"),
+    ],
+)
+def test_viewer_widget_shapes_save_or_reload_keeps_the_row_warnings_of_loaded_layers(
+    qtbot,
+    event_type,
+    emitter_name,
+) -> None:
+    cells = _make_colorable_shapes_sdata(shapes_name="cells", cell_type_colors=["red", "blue"])
+    nuclei = _make_colorable_shapes_sdata(shapes_name="nuclei", cell_type_colors=["red", "blue"])
+    sdata = SimpleNamespace(shapes={**cells.shapes, **nuclei.shapes}, tables={})
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    cards = {card.shapes_name: card for card in widget.shape_cards}
+    for shapes_name, card in cards.items():
+        _add_shape_column(card, "score")
+        _fail_a_fill_change(card, sdata, shapes_name)
+    warnings = {shapes_name: card.styled_source_warnings for shapes_name, card in cards.items()}
+
+    # Saving or reloading `cells` rebuilds every shapes card.
+    getattr(widget.app_state, emitter_name)(event_type(sdata=sdata, shapes_name="cells", coordinate_system="global"))
+
+    new_cards = {card.shapes_name: card for card in widget.shape_cards}
+    assert all(new_cards[shapes_name] is not card for shapes_name, card in cards.items())
+    # The other element's warnings are kept, and, until its layers are
+    # rebuilt after a write, those of the saved element too.
+    assert {shapes_name: card.styled_source_warnings for shapes_name, card in new_cards.items()} == warnings
+    assert new_cards["nuclei"].styled_rows[0].warning_message == warnings["nuclei"][_shape_column("score")]
+
+
+def test_viewer_widget_full_refresh_drops_the_shapes_row_warnings(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    _fail_a_fill_change(card, sdata, "cells")
+
+    # The full refresh, as after a coordinate-system change or a new SpatialData
+    # object. Those also remove the layers; here the layer stays, which shows
+    # that the full refresh itself carries no warning over.
+    widget._refresh_coordinate_system_content()
+
+    new_card = widget.shape_cards[0]
+    assert new_card is not card
+    assert len(new_card.styled_rows) == 1
+    assert new_card.styled_source_warnings == {}
+
+
 def test_viewer_widget_shares_app_state_for_same_viewer(qtbot) -> None:
     viewer = DummyViewer()
     first = ViewerWidget(viewer)

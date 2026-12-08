@@ -168,6 +168,11 @@ class _StyledLayerList(QWidget):
         """Return the warning of `style_spec`, or `None` when it has none."""
         return self._warnings_by_spec.get(style_spec)
 
+    @property
+    def warnings(self) -> dict[StyleSpec, str]:
+        """Return the warnings of the loaded sources, by spec; a copy."""
+        return dict(self._warnings_by_spec)
+
     def validate_styled_bindings(self, bindings: Sequence[StyledLayerBinding]) -> None:
         """Raise `ValueError` unless every binding has a spec and no two have the same one."""
         seen_specs: set[StyleSpec] = set()

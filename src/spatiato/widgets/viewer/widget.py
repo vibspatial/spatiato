@@ -675,10 +675,24 @@ class ViewerWidget(QWidget):
         self._update_section_empty_states(image_names, labels_names, shapes_names, points_names)
 
     def _refresh_shapes_section(self) -> None:
+        """Rebuild only the shapes cards, after a save or reload of a shapes element in Shapes Annotation.
+
+        The loaded layers stay, so the warnings on their rows are carried over
+        to the new cards, by shapes name and spec. A warning whose layer is no
+        longer loaded is dropped. The full refresh, after a coordinate-system
+        change or a new SpatialData object, drops every warning instead.
+
+        Nothing rebuilds only the labels cards: the full refresh is the only
+        thing that rebuilds them, so they need no carry-over. Their other
+        refreshes, of their rows or their linked tables, keep the existing
+        cards and with them the warnings.
+        """
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
         if sdata is None or not coordinate_system:
             return
+
+        warnings_by_shapes_name = {card.shapes_name: card.styled_source_warnings for card in self._shape_cards}
 
         image_names = _get_images_in_coordinate_system(sdata, coordinate_system)
         labels_names = _get_labels_in_coordinate_system(sdata, coordinate_system)
@@ -693,6 +707,11 @@ class ViewerWidget(QWidget):
             points_names=points_names,
         )
         self._rebuild_shapes_cards(sdata, shapes_names, discovered_tables={})
+        # Each new card was refreshed while it was built, so its rows exist; a
+        # card ignores a warning for a source without a row.
+        for card in self._shape_cards:
+            for style_spec, message in warnings_by_shapes_name.get(card.shapes_name, {}).items():
+                card.set_styled_source_warning(style_spec, message)
         self.shapes_group.set_count(len(shapes_names))
         self.shapes_empty_label.setVisible(not shapes_names)
         self.shapes_section.setVisible(bool(shapes_names))

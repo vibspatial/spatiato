@@ -361,6 +361,11 @@ class _ElementCardWidget(QFrame):
         self.styled_layer_list.setEnabled(message is None)
         self._refresh_value_input_enabled()
 
+    @property
+    def styled_source_warnings(self) -> dict[StyleSpec, str]:
+        """Return the warnings on the rows of the loaded styled layers, by spec; a copy."""
+        return self.styled_layer_list.warnings
+
     def set_styled_source_warning(self, style_spec: StyleSpec, message: str | None) -> None:
         """Show `message` on the row of `style_spec`, or clear its warning for `None`."""
         self.styled_layer_list.set_styled_source_warning(style_spec, message)

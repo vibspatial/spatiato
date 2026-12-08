@@ -274,6 +274,11 @@ one labels or shapes element. Both follow the image card's pattern:
   cleared, the Viewer widget disposes them, so no deleted row stays connected
   to a layer event. A save or reload of a shapes element in Shapes Annotation
   rebuilds only the shapes cards.
+- **Warnings survive a partial rebuild.** Row warnings live on the cards.
+  Code that replaces cards while their layers stay loaded carries the warnings
+  over, by element name and spec, as the shapes-only rebuild after a save or
+  reload in Shapes Annotation does. The full refresh after a coordinate-system
+  change or a new SpatialData object drops them, together with the layers.
 
 ### How a row's intent reaches its napari layer
 
@@ -418,7 +423,8 @@ search, for the changed table only.
   `_refresh_card_membership`, `_get_live_card_bindings`,
   `_get_live_labels_bindings`, `_get_live_shapes_bindings`,
   `_split_live_bindings`, `_resolve_live_primary_binding` and
-  `_resolve_live_styled_binding`; disposing rows, `_dispose_cards`; after
+  `_resolve_live_styled_binding`; disposing rows, `_dispose_cards`; the
+  shapes-only refresh after a save or reload, `_refresh_shapes_section`; after
   table changes, `_on_table_state_changed`,
   `_restyle_styled_labels_layers_for_table_event`,
   `_restyle_styled_labels_layer`, `_restyle_pending_annotation_layers`,
