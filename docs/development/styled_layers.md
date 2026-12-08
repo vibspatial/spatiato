@@ -253,16 +253,104 @@ one labels or shapes element. Both follow the image card's pattern:
   the image card's rows, a label that is elided shows its full text, table
   included, on hover. `source_label` (`vars (counts): CD3`) is unchanged:
   status cards, errors and napari layer names use it.
-- **Rows only emit intent.** A row's eye and × buttons emit intent with the
-  binding the row was built for. The Viewer widget resolves the live binding
-  and then sets `layer.visible`, or calls `remove_labels_layer`,
-  `remove_styled_labels_layer`, `remove_shapes_layer` or
-  `remove_styled_shapes_layer`. The rows follow visibility through napari's
-  own `visible` event.
+- **Rows only emit intent.** A row's eye and × buttons, and its Fill
+  checkbox, emit intent with the binding the row was built for. The Viewer
+  widget resolves the live binding and then sets `layer.visible`, or calls
+  `remove_labels_layer`, `remove_styled_labels_layer`, `remove_shapes_layer`,
+  `remove_styled_shapes_layer` or `ensure_styled_shapes_loaded`. The rows
+  follow visibility through napari's own `visible` event. See "How a row's
+  intent reaches its napari layer".
+- **Fill on shapes rows.** The row of a styled shapes layer rendered as
+  `Shapes` has a **Fill** checkbox; a layer rendered as `Points` is always
+  filled, and labels rows have none. The checkbox shows the binding's `fill`
+  (see "State on the binding"), and the loaded list sets it from the binding
+  again whenever it keeps a row, so a click that changed no binding does not
+  leave it flipped. Toggling it restyles the layer from the current data,
+  with `ensure_styled_shapes_loaded(..., fill=...)`. A change that succeeds
+  replaces the binding, which rebuilds the row, and shows no status card; a
+  failed one keeps the layer and shows the error as the row's warning. When
+  the old checkbox had keyboard focus, the rebuilt row's checkbox gets it.
 - **Rows are disposed.** Before the labels or shapes cards are rebuilt or
   cleared, the Viewer widget disposes them, so no deleted row stays connected
   to a layer event. A save or reload of a shapes element in Shapes Annotation
   rebuilds only the shapes cards.
+
+### How a row's intent reaches its napari layer
+
+Every control on a styled row, the eye, the × and the Fill checkbox, reaches
+the napari layer the row shows in the same three steps, and its result
+returns by another path:
+
+1. The loaded list (`_StyledLayerList`) checks that the row still holds the
+   binding it was built for, and drops the intent otherwise: the click may
+   come from a row that a reconcile has just replaced. It then sends the
+   intent with the row's spec, as `visibility_requested`, `remove_requested`
+   or `fill_requested`.
+2. The card adds the element name and sends the intent on, as
+   `styled_source_visibility_requested`, `styled_source_remove_requested` or,
+   on a shapes card only, `styled_source_fill_requested`. The Viewer widget
+   finds the card by that name.
+3. The Viewer widget resolves the live binding again, from the viewer and the
+   binding registry, and changes the layer through the adapter. It never
+   changes a row itself.
+4. The row shows the result once the layer has changed: a visibility change
+   through napari's own `visible` event, which each row follows directly,
+   without the adapter, the Viewer widget or the card; a removal or a Fill
+   change through the membership signal and the card's reconcile.
+
+A visibility change takes the short way back: the row follows its layer's
+`visible` event itself. A change made in napari's layer list takes only the
+last arrow.
+
+```mermaid
+sequenceDiagram
+    participant Row as Row (_LayerRow)
+    participant List as _StyledLayerList
+    participant Card as Labels or shapes card
+    participant Viewer as ViewerWidget
+    participant Adapter as ViewerAdapter
+    participant Layer as napari layer
+    Row->>List: visibility_change_requested(visible)
+    Note over List: drop the intent if the row no longer holds its binding
+    List->>Card: visibility_requested(spec, visible)
+    Card->>Viewer: styled_source_visibility_requested(element name, spec, visible)
+    Viewer->>Adapter: look up the element's loaded layers and their bindings
+    Adapter-->>Viewer: the live binding of the source
+    Viewer->>Layer: layer.visible = visible
+    Layer->>Row: events.visible
+    Note over Row: update the eye button, without a reconcile of the card
+```
+
+A Fill change takes the long way back, through the adapter and the membership
+signal, because it replaces the binding and so rebuilds the row:
+
+```mermaid
+sequenceDiagram
+    participant Checkbox as Fill checkbox, in the row (_LayerRow)
+    participant List as _StyledLayerList
+    participant Card as _ShapesCardWidget
+    participant Viewer as ViewerWidget
+    participant Adapter as ViewerAdapter
+    participant Layer as napari layer
+    Checkbox->>List: toggled(fill)
+    Note over List: drop the intent if the row no longer holds its binding
+    List->>Card: fill_requested(spec, fill)
+    Card->>Viewer: styled_source_fill_requested(shapes name, spec, fill)
+    Viewer->>Adapter: look up the element's loaded layers and their bindings
+    Adapter-->>Viewer: the live binding of the source
+    Viewer->>Adapter: ensure_styled_shapes_loaded(..., fill=fill)
+    Adapter->>Layer: recolor in place from the current data, with the new fill
+    Note over Layer: no event that the rows follow
+    Note over Adapter: only when that succeeds, replace the binding,<br/>which records the new fill
+    Adapter->>Viewer: shapes_layers_changed
+    Viewer->>Card: set_loaded_bindings(...)
+    Card->>List: rebuild the row, and move focus to its new checkbox
+    Viewer->>Card: clear the row's warning, or set it when the restyle failed
+    Note over List: on any outcome that keeps the row, set the checkbox from binding.fill
+```
+
+The whole round trip runs inside the click: Qt runs a signal's listeners
+inside `emit()`, so the row is rebuilt before the click returns.
 
 ## Refresh after table changes
 
@@ -322,7 +410,8 @@ search, for the changed table only.
   `_remove_styled_source`, `_remove_all_styled_sources`,
   `_change_styled_visibility`, `_load_primary_layer`, `_remove_primary_layer`
   and `_change_primary_visibility`, connected by `_connect_card` and finding
-  their card with `_find_card`; the adapter calls for a card's kind,
+  their card with `_find_card`; for shapes only, `_change_styled_shapes_fill`
+  and `_restyle_styled_shapes_layer`; the adapter calls for a card's kind,
   `_ensure_card_primary_loaded`, `_ensure_card_styled_loaded`,
   `_remove_card_primary_layer` and `_remove_card_styled_layer`; the live
   bindings, `_on_labels_layers_changed`, `_on_shapes_layers_changed`,
