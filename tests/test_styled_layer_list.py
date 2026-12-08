@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from html import unescape
 
 import numpy as np
 import pytest
-from napari.layers import Labels, Shapes
+from napari.layers import Labels, Points, Shapes
 
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
-from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
+from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding, ShapesRenderingMode
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.labels_widget import _LabelsCardWidget
 from spatiato.widgets.viewer.shapes_widget import _ShapesCardWidget
@@ -17,6 +18,7 @@ CELL_TYPE = TableColorSourceSpec(table_name="table", source_kind="obs_column", v
 GENE_A = TableColorSourceSpec(table_name="table", source_kind="var", value_key="GeneA")
 OTHER_CELL_TYPE = TableColorSourceSpec(table_name="other_table", source_kind="obs_column", value_key="cell_type")
 AREA_COLUMN = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="area")
+RADIUS_COLUMN = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="radius")
 
 
 def _styled_binding(style_spec: TableColorSourceSpec, *, labels_name: str = "cells") -> LabelsLayerBinding:
@@ -30,15 +32,31 @@ def _styled_binding(style_spec: TableColorSourceSpec, *, labels_name: str = "cel
     )
 
 
-def _styled_shapes_binding(style_spec: TableColorSourceSpec | ShapeColumnColorSourceSpec) -> ShapesLayerBinding:
+def _styled_shapes_binding(
+    style_spec: TableColorSourceSpec | ShapeColumnColorSourceSpec,
+    *,
+    fill: bool = False,
+    shapes_rendering_mode: ShapesRenderingMode = "shapes",
+) -> ShapesLayerBinding:
+    layer = (
+        Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon")
+        if shapes_rendering_mode == "shapes"
+        else Points(np.array([[0.0, 0.0], [2.0, 2.0]]))
+    )
     return ShapesLayerBinding(
-        layer=Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon"),
+        layer=layer,
         element_name="cells",
         coordinate_system="global",
         sdata_id=1,
         role="styled",
         style_spec=style_spec,
+        shapes_rendering_mode=shapes_rendering_mode,
+        fill=fill,
     )
+
+
+def _tooltip_text(widget) -> str:
+    return unescape(widget.toolTip()).replace("​", "")
 
 
 def _linked_table(table_name: str) -> LinkedTableColorSources:
@@ -260,3 +278,128 @@ def test_shapes_card_rejects_a_labels_binding_before_changing_rows(qtbot) -> Non
         card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_binding(CELL_TYPE)])
 
     assert card.styled_rows == [row]
+
+
+def test_styled_layer_list_adds_a_fill_checkbox_only_to_rows_rendered_as_shapes(qtbot) -> None:
+    shapes_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(shapes_list)
+    labels_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(labels_list)
+
+    shapes_list.set_styled_bindings(
+        [
+            _styled_shapes_binding(AREA_COLUMN, fill=True),
+            _styled_shapes_binding(RADIUS_COLUMN, shapes_rendering_mode="points"),
+        ]
+    )
+    labels_list.set_styled_bindings([_styled_binding(CELL_TYPE)])
+
+    fill_checkbox = shapes_list.fill_checkbox_for(AREA_COLUMN)
+    assert fill_checkbox is not None
+    assert fill_checkbox.text() == "Fill"
+    assert fill_checkbox.objectName() == "styled_layer_fill_checkbox"
+    assert fill_checkbox.isChecked()
+    assert fill_checkbox.parent() is shapes_list.row_for(AREA_COLUMN)
+    # A layer rendered as `Points` is always filled, and a labels layer has no Fill.
+    assert shapes_list.fill_checkbox_for(RADIUS_COLUMN) is None
+    assert labels_list.fill_checkbox_for(CELL_TYPE) is None
+
+
+def test_styled_layer_list_names_the_fill_checkbox_after_its_row(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    styled_list.set_styled_bindings([_styled_shapes_binding(CELL_TYPE)])
+    fill_checkbox = styled_list.fill_checkbox_for(CELL_TYPE)
+
+    assert fill_checkbox.accessibleName() == "Fill shapes of colored layer cell_type · obs"
+    assert "Fill shapes of colored layer cell_type · obs" in _tooltip_text(fill_checkbox)
+
+    # A kept row that is relabelled renames its checkbox.
+    styled_list.set_show_table_names(True)
+
+    assert styled_list.fill_checkbox_for(CELL_TYPE) is fill_checkbox
+    assert fill_checkbox.accessibleName() == "Fill shapes of colored layer cell_type · obs · table"
+    assert "Fill shapes of colored layer cell_type · obs · table" in _tooltip_text(fill_checkbox)
+
+
+def test_styled_layer_list_forwards_fill_intent_only_from_the_current_row(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    fill_requests: list[tuple[object, bool]] = []
+    styled_list.fill_requested.connect(lambda spec, fill: fill_requests.append((spec, fill)))
+    binding = _styled_shapes_binding(AREA_COLUMN)
+    styled_list.set_styled_bindings([binding])
+    stale_checkbox = styled_list.fill_checkbox_for(AREA_COLUMN)
+
+    stale_checkbox.click()
+
+    assert fill_requests == [(AREA_COLUMN, True)]
+    # Nothing replaced the binding, so the checkbox shows its state again.
+    assert not stale_checkbox.isChecked()
+
+    styled_list.set_styled_bindings([replace(binding)])
+    stale_checkbox.click()
+
+    assert fill_requests == [(AREA_COLUMN, True)]
+
+
+def test_styled_layer_list_sets_the_fill_checkbox_of_a_kept_row_from_its_binding(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    binding = _styled_shapes_binding(AREA_COLUMN)
+    styled_list.set_styled_bindings([binding])
+    fill_checkbox = styled_list.fill_checkbox_for(AREA_COLUMN)
+
+    # A click that changed no binding leaves the checkbox flipped until the list sets it again.
+    fill_checkbox.blockSignals(True)
+    fill_checkbox.setChecked(True)
+    fill_checkbox.blockSignals(False)
+    styled_list.set_styled_bindings([binding])
+
+    assert styled_list.fill_checkbox_for(AREA_COLUMN) is fill_checkbox
+    assert not fill_checkbox.isChecked()
+
+    fill_checkbox.blockSignals(True)
+    fill_checkbox.setChecked(True)
+    fill_checkbox.blockSignals(False)
+    styled_list.refresh_row_presentation(AREA_COLUMN, binding)
+
+    assert not fill_checkbox.isChecked()
+
+
+def test_styled_layer_list_moves_focus_to_the_fill_checkbox_of_a_rebuilt_row(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    binding = _styled_shapes_binding(AREA_COLUMN)
+    styled_list.set_styled_bindings([binding])
+    styled_list.show()
+    qtbot.waitExposed(styled_list)
+    old_checkbox = styled_list.fill_checkbox_for(AREA_COLUMN)
+    old_checkbox.setFocus()
+    qtbot.waitUntil(lambda: styled_list.window().focusWidget() is old_checkbox)
+
+    # A successful Fill change replaces the binding, which rebuilds the row.
+    styled_list.set_styled_bindings([replace(binding, fill=True)])
+
+    new_checkbox = styled_list.fill_checkbox_for(AREA_COLUMN)
+    assert new_checkbox is not old_checkbox
+    assert new_checkbox.isChecked()
+    qtbot.waitUntil(lambda: styled_list.window().focusWidget() is new_checkbox)
+
+
+def test_shapes_card_forwards_the_fill_intent_with_its_name(qtbot) -> None:
+    card = _ShapesCardWidget(shapes_name="cells", shape_column_color_sources=[AREA_COLUMN], linked_tables={})
+    qtbot.addWidget(card)
+    fill_requests: list[tuple[str, object, bool]] = []
+    card.styled_source_fill_requested.connect(
+        lambda shapes_name, spec, fill: fill_requests.append((shapes_name, spec, fill))
+    )
+    card.set_loaded_bindings(primary_binding=None, styled_bindings=[_styled_shapes_binding(AREA_COLUMN)])
+
+    card.styled_layer_list.fill_checkbox_for(AREA_COLUMN).click()
+
+    assert fill_requests == [("cells", AREA_COLUMN, True)]
+    # Only the shapes card has Fill.
+    labels_card = _LabelsCardWidget(labels_name="blobs_labels", linked_tables={})
+    qtbot.addWidget(labels_card)
+    assert not hasattr(labels_card, "styled_source_fill_requested")

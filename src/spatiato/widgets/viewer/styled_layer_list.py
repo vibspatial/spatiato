@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from functools import partial
 
-from qtpy.QtCore import Qt, Signal
-from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from qtpy.QtCore import QSignalBlocker, Qt, Signal
+from qtpy.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec, format_var_matrix_label
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.layer_row import _LayerRow
-from spatiato.widgets.shared_styles import format_tooltip
+from spatiato.widgets.shared_styles import CHECKBOX_STYLESHEET, format_tooltip
 from spatiato.widgets.viewer.styles import (
     EMPTY_STATE_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
@@ -26,6 +26,16 @@ _MAX_VISIBLE_STYLED_LAYER_ROWS = 10
 
 def _row_accessibility_label(display_label: str) -> str:
     return f"colored layer {display_label}"
+
+
+def _fill_checkbox_name(display_label: str) -> str:
+    """Return the accessible name and tooltip of the Fill checkbox of the row labelled `display_label`."""
+    return f"Fill shapes of {_row_accessibility_label(display_label)}"
+
+
+def _has_fill_checkbox(binding: StyledLayerBinding) -> bool:
+    """Return whether the row of `binding` gets a Fill checkbox: only a layer rendered as `Shapes` can fill."""
+    return isinstance(binding, ShapesLayerBinding) and binding.shapes_rendering_mode == "shapes"
 
 
 def _source_kind_label(style_spec: StyleSpec) -> str:
@@ -55,8 +65,15 @@ class _StyledLayerList(QWidget):
     names are switched on or off; a row whose binding changed is disposed and
     built again. The list never loads, removes or changes napari layers.
     Its rows emit intent, which the list forwards with the row's spec as
-    `remove_requested` and `visibility_requested` once it has checked that the
-    row still holds the binding it was built for.
+    `remove_requested`, `visibility_requested` and `fill_requested` once it
+    has checked that the row still holds the binding it was built for.
+
+    The row of a shapes layer rendered as `Shapes` also has a Fill checkbox.
+    It shows the binding's `fill`: whenever the list keeps a row, it sets the
+    checkbox from the binding again, so a click that changed no binding, for
+    example a failed restyle, does not leave the checkbox flipped. A Fill
+    change that succeeds replaces the binding and so rebuilds the row; when
+    the old checkbox had keyboard focus, the new one gets it.
 
     The list also keeps the "source no longer available" warnings, by spec. A
     row is rebuilt whenever its binding object changes, so the warning is
@@ -67,11 +84,13 @@ class _StyledLayerList(QWidget):
     remove_requested = Signal(object)
     remove_all_requested = Signal()
     visibility_requested = Signal(object, bool)
+    fill_requested = Signal(object, bool)
 
     def __init__(self, *, element_name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.element_name = element_name
         self._rows_by_spec: dict[StyleSpec, _LayerRow] = {}
+        self._fill_checkboxes_by_spec: dict[StyleSpec, QCheckBox] = {}
         self._spec_order: list[StyleSpec] = []
         self._bindings: tuple[StyledLayerBinding, ...] = ()
         self._show_table_names = False
@@ -141,6 +160,10 @@ class _StyledLayerList(QWidget):
         """Return the row of `style_spec`, or `None` when its layer is not loaded."""
         return self._rows_by_spec.get(style_spec)
 
+    def fill_checkbox_for(self, style_spec: StyleSpec) -> QCheckBox | None:
+        """Return the Fill checkbox of the row of `style_spec`, or `None` for a row without one."""
+        return self._fill_checkboxes_by_spec.get(style_spec)
+
     def warning_for(self, style_spec: StyleSpec) -> str | None:
         """Return the warning of `style_spec`, or `None` when it has none."""
         return self._warnings_by_spec.get(style_spec)
@@ -196,6 +219,7 @@ class _StyledLayerList(QWidget):
         row = self._rows_by_spec.get(style_spec)
         if row is not None and row.binding is binding:
             row.refresh_presentation()
+            self._sync_fill_checkbox(style_spec, binding)
 
     def dispose(self) -> None:
         """Disconnect every row from its napari layer."""
@@ -218,10 +242,17 @@ class _StyledLayerList(QWidget):
             bindings_by_spec[style_spec] = binding
             next_specs.append(style_spec)
 
+        # The specs of replaced rows whose Fill checkbox had keyboard focus.
+        refocus_specs: set[StyleSpec] = set()
         for style_spec in tuple(self._rows_by_spec):
             row = self._rows_by_spec[style_spec]
             if bindings_by_spec.get(style_spec) is row.binding:
                 continue
+            fill_checkbox = self._fill_checkboxes_by_spec.pop(style_spec, None)
+            # `focusWidget()` names the window's focused widget also while the
+            # window is inactive.
+            if fill_checkbox is not None and fill_checkbox.window().focusWidget() is fill_checkbox:
+                refocus_specs.add(style_spec)
             self._rows_by_spec.pop(style_spec)
             row.dispose()
             self.list_layout.removeWidget(row)
@@ -240,11 +271,15 @@ class _StyledLayerList(QWidget):
                 )
                 row.remove_requested.connect(partial(self._emit_remove_requested, binding))
                 row.visibility_change_requested.connect(partial(self._emit_visibility_requested, binding))
+                if _has_fill_checkbox(binding):
+                    self._add_fill_checkbox(row, style_spec, binding, display_label)
                 self._rows_by_spec[style_spec] = row
             else:
                 if row.display_label != display_label:
                     row.set_display_label(display_label, accessibility_label=_row_accessibility_label(display_label))
+                    self._name_fill_checkbox(style_spec, display_label)
                 row.refresh_presentation()
+                self._sync_fill_checkbox(style_spec, binding)
 
         for style_spec in tuple(self._warnings_by_spec):
             if style_spec not in bindings_by_spec:
@@ -260,6 +295,51 @@ class _StyledLayerList(QWidget):
         self._spec_order = next_specs
         self._refresh_presentation()
 
+        for style_spec in refocus_specs:
+            fill_checkbox = self._fill_checkboxes_by_spec.get(style_spec)
+            if fill_checkbox is None:
+                # The rebuilt row has no checkbox, for example a layer now
+                # rendered as `Points`: Qt moves the focus.
+                continue
+            # The layout shows a newly added row only later; a hidden widget
+            # cannot take focus.
+            self._rows_by_spec[style_spec].show()
+            fill_checkbox.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _add_fill_checkbox(
+        self,
+        row: _LayerRow,
+        style_spec: StyleSpec,
+        binding: StyledLayerBinding,
+        display_label: str,
+    ) -> None:
+        """Add a Fill checkbox to `row`, checked from `binding.fill`, that sends `fill_requested` for `binding`."""
+        fill_checkbox = QCheckBox("Fill")
+        fill_checkbox.setObjectName("styled_layer_fill_checkbox")
+        fill_checkbox.setStyleSheet(CHECKBOX_STYLESHEET)
+        row.add_control(fill_checkbox)
+        self._fill_checkboxes_by_spec[style_spec] = fill_checkbox
+        self._name_fill_checkbox(style_spec, display_label)
+        self._sync_fill_checkbox(style_spec, binding)
+        fill_checkbox.toggled.connect(partial(self._emit_fill_requested, binding))
+
+    def _name_fill_checkbox(self, style_spec: StyleSpec, display_label: str) -> None:
+        """Name the Fill checkbox of `style_spec` after its row, which is labelled `display_label`."""
+        fill_checkbox = self._fill_checkboxes_by_spec.get(style_spec)
+        if fill_checkbox is None:
+            return
+        name = _fill_checkbox_name(display_label)
+        fill_checkbox.setAccessibleName(name)
+        fill_checkbox.setToolTip(format_tooltip(name))
+
+    def _sync_fill_checkbox(self, style_spec: StyleSpec, binding: StyledLayerBinding) -> None:
+        """Set the Fill checkbox of `style_spec` from `binding.fill`, without sending an intent."""
+        fill_checkbox = self._fill_checkboxes_by_spec.get(style_spec)
+        if fill_checkbox is None or not isinstance(binding, ShapesLayerBinding):
+            return
+        with QSignalBlocker(fill_checkbox):
+            fill_checkbox.setChecked(binding.fill)
+
     def _emit_remove_requested(self, expected_binding: StyledLayerBinding) -> None:
         style_spec = expected_binding.style_spec
         row = self._rows_by_spec.get(style_spec) if style_spec is not None else None
@@ -273,6 +353,19 @@ class _StyledLayerList(QWidget):
         if row is None or row.binding is not expected_binding:
             return
         self.visibility_requested.emit(style_spec, visible)
+
+    def _emit_fill_requested(self, expected_binding: StyledLayerBinding, fill: bool) -> None:
+        style_spec = expected_binding.style_spec
+        row = self._rows_by_spec.get(style_spec) if style_spec is not None else None
+        if row is None or row.binding is not expected_binding:
+            return
+        assert style_spec is not None
+        self.fill_requested.emit(style_spec, fill)
+        # A Fill change that succeeds replaces the binding, and so the row,
+        # before `emit()` returns. Any other outcome keeps this row and its
+        # binding, so the checkbox shows the binding's state again.
+        if self._rows_by_spec.get(style_spec) is row:
+            self._sync_fill_checkbox(style_spec, expected_binding)
 
     def _emit_remove_all_requested(self, _checked: bool = False) -> None:
         if not self._spec_order:

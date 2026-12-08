@@ -520,6 +520,38 @@ class ViewerWidget(QWidget):
             return
         card.set_styled_source_warning(style_spec, None)
 
+    def _restyle_styled_shapes_layer(self, shapes_name: str, style_spec: StyleSpec, *, fill: bool) -> None:
+        """Restyle the live styled shapes layer of one source from the current data, and set its row warning.
+
+        As in `_restyle_styled_labels_layer(...)`, a layer that is no longer
+        live is skipped, a successful restyle shows no feedback and clears the
+        row's warning, and a failed one keeps the layer and its last colors and
+        shows the error as the row's warning. `fill` is recorded on the
+        binding: a restyle with another `fill` replaces the binding, which
+        rebuilds the layer's row.
+        """
+        card = self._find_card(shapes_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if not isinstance(card, _ShapesCardWidget) or sdata is None or not coordinate_system:
+            return
+        try:
+            binding = self._resolve_live_styled_binding(card, style_spec)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+        if binding is None:
+            return
+
+        try:
+            self._app_state.viewer_adapter.ensure_styled_shapes_loaded(
+                sdata, shapes_name, coordinate_system, style_spec, fill=fill
+            )
+        except ValueError as error:
+            card.set_styled_source_warning(style_spec, str(error))
+            return
+        card.set_styled_source_warning(style_spec, None)
+
     def _on_shapes_element_written(self, event: object) -> None:
         """Refresh the shapes section after same-session annotation writes."""
         if not isinstance(event, ShapesElementWrittenEvent):
@@ -813,7 +845,11 @@ class ViewerWidget(QWidget):
             )
 
     def _connect_card(self, card: _LabelsCardWidget | _ShapesCardWidget) -> None:
-        """Connect the intent signals of a labels or shapes card to the handlers that serve both."""
+        """Connect the intent signals of a labels or shapes card to their handlers.
+
+        The handlers serve both card types, except the Fill handler, which only
+        a shapes card has a signal for.
+        """
         card.primary_load_requested.connect(self._load_primary_layer)
         card.primary_remove_requested.connect(self._remove_primary_layer)
         card.primary_visibility_requested.connect(self._change_primary_visibility)
@@ -821,6 +857,8 @@ class ViewerWidget(QWidget):
         card.styled_source_remove_requested.connect(self._remove_styled_source)
         card.styled_sources_remove_all_requested.connect(self._remove_all_styled_sources)
         card.styled_source_visibility_requested.connect(self._change_styled_visibility)
+        if isinstance(card, _ShapesCardWidget):
+            card.styled_source_fill_requested.connect(self._change_styled_shapes_fill)
 
     def _rebuild_shapes_cards(
         self,
@@ -1440,6 +1478,34 @@ class ViewerWidget(QWidget):
                 lines=[f"Could not update colored layer visibility: {error}"],
                 kind="error",
             )
+
+    def _change_styled_shapes_fill(self, shapes_name: str, style_spec: StyleSpec, fill: bool) -> None:
+        """Fill the shapes of one colored layer with their colors, or only color their edges.
+
+        The change restyles the layer from the current data. A successful one
+        replaces the binding, which rebuilds the row with its new state, and
+        shows no status card; a failed one shows the error as the row's
+        warning. The loaded list sets the Fill checkbox back from the binding
+        on every other outcome.
+        """
+        card = self._find_card(shapes_name)
+        if not isinstance(card, _ShapesCardWidget):
+            return
+
+        try:
+            binding = self._resolve_live_styled_binding(card, style_spec)
+        except ValueError as error:
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
+            return
+        if binding is None:
+            self._refresh_card_membership(card)
+            return
+        if not isinstance(binding, ShapesLayerBinding) or binding.shapes_rendering_mode != "shapes":
+            return
+        if binding.fill == fill:
+            return
+
+        self._restyle_styled_shapes_layer(shapes_name, style_spec, fill=fill)
 
     def _on_shapes_layers_changed(self) -> None:
         """Re-query the live shapes layers of every card after the adapter reports a change."""

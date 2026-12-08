@@ -37,6 +37,7 @@ from spatiato._points_value_index import PointsValueSelection, PointsValueTable
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
 from spatiato.core.persistence import TableComponentPath
 from spatiato.viewer.adapter import ImageLayerBinding, PointsLayerIdentity
+from spatiato.viewer.shapes_styling import SHAPES_FACE_ALPHA
 from spatiato.widgets.overlay_color_button import OverlayColorButton
 from spatiato.widgets.shared_styles import (
     STATUS_CARD_PALETTE,
@@ -5104,6 +5105,9 @@ def test_viewer_widget_shapes_card_shows_rows_of_point_radius_layers(qtbot) -> N
     assert card.primary_row.binding.layer is primary_layer
     assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
     assert _row_labels(card.styled_rows) == ["cell_type · column"]
+    # A layer rendered as `Points` is always filled, so its row has no Fill checkbox.
+    spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    assert card.styled_layer_list.fill_checkbox_for(spec) is None
 
 
 def test_viewer_widget_reports_duplicate_primary_shapes_membership_without_replacing_rows(qtbot) -> None:
@@ -5196,6 +5200,85 @@ def test_viewer_widget_rebuilds_and_clear_dispose_shapes_rows(qtbot) -> None:
     styled_layer.visible = False
 
     assert all(row.visibility_button.isChecked() for row in stale_rows)
+
+
+def _shape_column(value_key: str) -> ShapeColumnColorSourceSpec:
+    return ShapeColumnColorSourceSpec(source_kind="shape_column", value_key=value_key)
+
+
+def test_viewer_widget_fill_checkbox_fills_only_its_layer_and_keeps_it(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"]))
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "cell_type")
+    _add_shape_column(card, "score")
+    cell_type_layer, score_layer = viewer.layers
+    # A restyle keeps a name the user gave the layer in napari.
+    cell_type_layer.name = "renamed in napari"
+    feedback = widget.global_action_feedback_label.text()
+
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+
+    assert list(viewer.layers) == [cell_type_layer, score_layer]
+    assert cell_type_layer.name == "renamed in napari"
+    assert adapter.layer_bindings.get_binding(cell_type_layer).fill is True
+    np.testing.assert_allclose(cell_type_layer.face_color[:, 3], np.full(len(cell_type_layer.data), SHAPES_FACE_ALPHA))
+    np.testing.assert_allclose(score_layer.face_color[:, 3], np.zeros(len(score_layer.data)))
+    # The binding was replaced, so the row was rebuilt with its new state.
+    assert card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("score")).isChecked()
+    # A Fill change shows no status card.
+    assert widget.global_action_feedback_label.text() == feedback
+
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+
+    assert adapter.layer_bindings.get_binding(cell_type_layer).fill is False
+    np.testing.assert_allclose(cell_type_layer.face_color[:, 3], np.zeros(len(cell_type_layer.data)))
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+
+
+def test_viewer_widget_failed_fill_change_keeps_the_layer_and_shows_the_row_warning(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "score")
+    layer = viewer.layers[0]
+    binding = adapter.layer_bindings.get_binding(layer)
+    feedback = widget.global_action_feedback_label.text()
+    # The column changes after it was loaded, and can no longer color a layer.
+    sdata.shapes["cells"]["score"] = np.nan
+    fill_checkbox = card.styled_layer_list.fill_checkbox_for(_shape_column("score"))
+
+    fill_checkbox.click()
+
+    assert list(viewer.layers) == [layer]
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert card.styled_layer_list.fill_checkbox_for(_shape_column("score")) is fill_checkbox
+    assert not fill_checkbox.isChecked()
+    assert card.styled_rows[0].warning_message is not None
+    assert widget.global_action_feedback_label.text() == feedback
+
+    # A later Fill change that succeeds clears the warning.
+    sdata.shapes["cells"]["score"] = [0.0, 1.0]
+    fill_checkbox.click()
+
+    assert adapter.layer_bindings.get_binding(layer).fill is True
+    assert card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_fill_intent_for_the_current_state_restyles_nothing(qtbot, monkeypatch) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"]))
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "cell_type")
+    layer = viewer.layers[0]
+    binding = adapter.layer_bindings.get_binding(layer)
+    restyles: list[object] = []
+    monkeypatch.setattr(adapter, "ensure_styled_shapes_loaded", lambda *args, **kwargs: restyles.append(args))
+
+    card.styled_source_fill_requested.emit("cells", _shape_column("cell_type"), False)
+
+    assert restyles == []
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
 
 
 def test_viewer_widget_shares_app_state_for_same_viewer(qtbot) -> None:
