@@ -361,24 +361,34 @@ inside `emit()`, so the row is rebuilt before the click returns.
 
 Widgets that change a table send a `TableStateChangedEvent`: the table, the
 changed paths, the elements whose rows changed (`regions`), and the sender.
-On each event, the Viewer widget restyles the styled labels layers that read
-the changed data (`_on_table_state_changed`), so their colors follow the
-table:
+On each event, the Viewer widget restyles the styled labels and shapes layers
+that read the changed data (`_on_table_state_changed`), so their colors follow
+the table:
 
 - **Only the layers that read the changed data.** A layer is restyled when the
   event names its table and lists its `obs` column, for the layer's element,
   or the column's stored palette in `uns`. Other changes restyle nothing, and
-  deciding reads no data. A var source never matches: table events cannot
-  report changes to `X` or `layers`.
+  deciding reads no data. So a palette change restyles every layer of the
+  column, also when its element's colors stay the same, for example after a
+  new class that only rows of another element have. A var source never
+  matches: table events cannot report changes to `X` or `layers`. A
+  shapes-column source never matches either: a shapes column is not table
+  data.
 - **With the spec on the binding.** The restyle calls
-  `ensure_styled_labels_loaded`, which reads the current data. A failure, for
-  example a column that is gone, keeps the layer and shows the error as a
-  warning on its row; a success shows nothing and clears the warning.
+  `ensure_styled_labels_loaded` or `ensure_styled_shapes_loaded`, which reads
+  the current data. A failure, for example a column that is gone, keeps the
+  layer and shows the error as a warning on its row; a success shows nothing
+  and clears the warning.
+- **A shapes layer keeps its Fill.** The restyle passes the `fill` of the
+  layer's binding, read when the restyle runs, so a table change never
+  changes Fill.
 - **Annotation clicks together.** Object Classification recolors the clicked
   label in its own layer at once. Styled layers only follow the annotations,
-  so its events are restyled once, shortly after the last click. A save or
-  reload of a shapes element in that time rebuilds the shapes cards, and keeps
-  the pending restyle.
+  so its events are restyled once, shortly after the last click. A Fill
+  change, or a save or reload of a shapes element, in that time keeps the
+  pending restyles. Only the full refresh of the cards, after a SpatialData
+  load or a coordinate-system change, drops them: it usually removes their
+  layers.
 
 After a table change, the cards also refresh the sources they offer in their
 search, for the changed table only.
@@ -424,10 +434,11 @@ search, for the changed table only.
   `_get_live_labels_bindings`, `_get_live_shapes_bindings`,
   `_split_live_bindings`, `_resolve_live_primary_binding` and
   `_resolve_live_styled_binding`; disposing rows, `_dispose_cards`; the
-  shapes-only refresh after a save or reload, `_refresh_shapes_section`; after
-  table changes, `_on_table_state_changed`,
-  `_restyle_styled_labels_layers_for_table_event`,
-  `_restyle_styled_labels_layer`, `_restyle_pending_annotation_layers`,
+  shapes-only refresh after a save or reload, `_refresh_shapes_section`; the
+  full refresh, `_refresh_coordinate_system_content`; after table changes,
+  `_on_table_state_changed`, `_restyle_styled_layers_for_table_event`,
+  `_restyle_styled_layer`, `_restyle_styled_labels_layer`,
+  `_restyle_pending_annotation_layers`, `_cancel_pending_annotation_restyles`,
   `_table_event_changes_styled_layer`, `_paths_read_by`,
   `_refresh_cards_linked_tables` and `_get_linked_tables_after_table_change`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
