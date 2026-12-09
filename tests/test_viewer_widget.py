@@ -5,6 +5,7 @@ from dataclasses import replace
 from html import unescape
 from types import SimpleNamespace
 
+import anndata as ad
 import dask
 import dask.array as da
 import dask.dataframe as dd
@@ -19,7 +20,7 @@ from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QCheckBox, QComboBox, QCompleter, QLabel
 from shapely.geometry import LineString, Point, Polygon
 from spatialdata import SpatialData
-from spatialdata.models import ShapesModel
+from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity
 
 import spatiato._app_state as app_state_module
@@ -3201,6 +3202,33 @@ def test_viewer_widget_restyles_a_styled_labels_layer_when_the_palette_of_its_co
     assert np.allclose(layer.colormap.map(odd_instance), to_rgba("#ffff00"))
 
 
+def test_viewer_widget_restyles_a_styled_labels_layer_when_the_palette_changes_with_rows_of_another_element(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs)
+    _viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    # As an annotation of another element with an existing class: no row of
+    # `blobs_labels` changed.
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("other_labels",)))
+    assert restyles == []
+
+    # As an annotation of another element with a new class: no row of
+    # `blobs_labels` changed either, but the palette they share did.
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            TableComponentPath("uns", ("cell_type_colors",)),
+            regions=("other_labels",),
+        )
+    )
+    assert restyles == ["cell_type"]
+
+
 def test_viewer_widget_restyles_a_styled_labels_layer_in_place_when_its_column_changes_kind(
     qtbot,
     sdata_blobs,
@@ -3373,44 +3401,258 @@ def test_viewer_widget_shapes_save_keeps_a_pending_labels_restyle(
     qtbot.waitUntil(lambda: restyles == ["cell_type"])
 
 
-def test_viewer_widget_table_changes_do_not_restyle_styled_shapes_layers_yet(qtbot, monkeypatch) -> None:
-    """Phase 7 adds the restyle of styled shapes layers, with the shapes card's row warnings."""
-    viewer = DummyViewer()
-    widget = ViewerWidget(viewer)
-    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
-    table_source = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="cell_type")
-    monkeypatch.setattr(
-        viewer_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, element_name: ["table"] if element_name == "cells" else [],
+def test_viewer_widget_full_refresh_drops_a_pending_labels_restyle(qtbot, monkeypatch, sdata_blobs) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    _add_cell_type_column(sdata_blobs)
+    viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+            regions=("blobs_labels",),
+        )
     )
-    _patch_linked_tables(monkeypatch, lambda table_name: [table_source])
-    qtbot.addWidget(widget)
+    # The full refresh, as after a coordinate-system change or a new SpatialData
+    # object. Those usually also remove the layer; here it stays, so a restyle
+    # that was not dropped would still find it.
+    widget._refresh_coordinate_system_content()
 
-    with qtbot.waitSignal(widget.app_state.sdata_changed):
-        widget.app_state.set_sdata(sdata)
+    assert len(viewer.layers) == 1
+    qtbot.wait(20)
+    assert restyles == []
 
+
+class _SpatialDataWithTables(SimpleNamespace):
+    """A fake SpatialData object that reads a table by name, as `sdata[table_name]`."""
+
+    def __getitem__(self, key: str) -> object:
+        return self.tables[key]
+
+
+_TABLE_CELL_TYPE = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="cell_type")
+
+
+def _make_table_backed_shapes_sdata(shapes_name: str = "cells") -> _SpatialDataWithTables:
+    """Return a fake SpatialData object whose table `table` annotates the two polygons of `shapes_name`.
+
+    The table's `obs["cell_type"]` puts them in `T` and `B`, with the stored
+    palette `uns["cell_type_colors"]`: red and green. The polygons have a
+    `score` column of their own.
+    """
+    geodataframe = gpd.GeoDataFrame(
+        {"instance_id": ["cell_1", "cell_2"], "score": [0.0, 1.0]},
+        geometry=[
+            Polygon([(0, 0), (4, 0), (4, 4), (0, 4), (0, 0)]),
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+        ],
+        index=["cell_1", "cell_2"],
+    )
+    geodataframe.index.name = "instance_id"
+    table = TableModel.parse(
+        ad.AnnData(
+            obs=pd.DataFrame(
+                {
+                    "region": pd.Categorical([shapes_name, shapes_name]),
+                    "instance_id": ["cell_1", "cell_2"],
+                    "cell_type": pd.Categorical(["T", "B"], categories=["T", "B"]),
+                },
+                index=["obs_1", "obs_2"],
+            )
+        ),
+        region=shapes_name,
+        region_key="region",
+        instance_key="instance_id",
+    )
+    table.uns["cell_type_colors"] = ["#ff0000", "#00ff00"]
+    return _SpatialDataWithTables(
+        shapes={shapes_name: ShapesModel.parse(geodataframe, transformations={"global": Identity()})},
+        tables={"table": table},
+    )
+
+
+def _record_styled_shapes_restyles(monkeypatch, widget: ViewerWidget) -> list[bool]:
+    """Record the `fill` of each `ensure_styled_shapes_loaded(...)` call of the widget's adapter."""
+    calls: list[bool] = []
     adapter = widget.app_state.viewer_adapter
-    shapes_layer = Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon")
-    viewer.layers.append(shapes_layer)
-    adapter.register_shapes_layer(
-        shapes_layer,
-        shapes_name="cells",
-        coordinate_system="global",
-        sdata=sdata,
-        role="styled",
-        style_spec=table_source,
-    )
-    shapes_restyles: list[object] = []
-    monkeypatch.setattr(
-        adapter,
-        "ensure_styled_shapes_loaded",
-        lambda *args, **kwargs: shapes_restyles.append(args),
-    )
+    ensure_styled_shapes_loaded = adapter.ensure_styled_shapes_loaded
+
+    def record(sdata, shapes_name, coordinate_system, style_spec, *, fill=False):
+        calls.append(fill)
+        return ensure_styled_shapes_loaded(sdata, shapes_name, coordinate_system, style_spec, fill=fill)
+
+    monkeypatch.setattr(adapter, "ensure_styled_shapes_loaded", record)
+    return calls
+
+
+def _annotation_event(sdata: object, regions: tuple[str, ...]) -> TableStateChangedEvent:
+    """Return the event of an annotation click in Object Classification, which changes `obs/cell_type` here."""
+    return _table_event(sdata, _CELL_TYPE_PATH, source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE, regions=regions)
+
+
+def test_viewer_widget_restyles_a_styled_shapes_layer_when_its_obs_column_changes_and_keeps_its_fill(qtbot) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).click()
+    binding = adapter.layer_bindings.get_binding(layer)
+    assert binding.fill is True
+    rows = card.styled_rows
+    face_color = layer.face_color.copy()
+    feedback = widget.global_action_feedback_label.text()
+
+    # Both cells become `B`, green.
+    sdata.tables["table"].obs["cell_type"] = pd.Categorical(["B", "B"], categories=["T", "B"])
+    # An event for the rows of another element leaves the layer alone.
+    widget.app_state.record_table_mutation(_table_event(sdata, _CELL_TYPE_PATH, regions=("nuclei",)))
+
+    np.testing.assert_allclose(layer.face_color, face_color)
 
     widget.app_state.record_table_mutation(_table_event(sdata, _CELL_TYPE_PATH, regions=("cells",)))
 
-    assert shapes_restyles == []
+    assert list(viewer.layers) == [layer]
+    np.testing.assert_allclose(layer.face_color[:, :3], np.tile(to_rgba("#00ff00")[:3], (2, 1)))
+    # The layer keeps its Fill, and with it its binding and its row.
+    np.testing.assert_allclose(layer.face_color[:, 3], np.full(len(layer.data), SHAPES_FACE_ALPHA))
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert card.styled_rows == rows
+    # A successful restyle shows no feedback.
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_table_events_leave_shapes_column_layers_alone(qtbot, monkeypatch) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    linked_table = card.linked_tables["table"]
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    # Even an event for paths named like the shapes column: a shapes column is not table data.
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata,
+            TableComponentPath("obs", ("score",)),
+            TableComponentPath("uns", ("score_colors",)),
+            regions=("cells",),
+        )
+    )
+
+    assert restyles == []
+    # The linked tables of the card are still refreshed after the restyle.
+    assert card.linked_tables["table"] is not linked_table
+
+
+def test_viewer_widget_warns_on_a_shapes_row_when_a_table_restyle_fails_and_clears_it_after_a_restyle(
+    qtbot,
+) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    face_color = layer.face_color.copy()
+    feedback = widget.global_action_feedback_label.text()
+    table = sdata.tables["table"]
+    cell_types = table.obs["cell_type"].copy()
+    event = _table_event(sdata, _CELL_TYPE_PATH, regions=("cells",))
+
+    # A column that holds only missing values can no longer color a layer.
+    table.obs["cell_type"] = np.nan
+    widget.app_state.record_table_mutation(event)
+
+    assert list(viewer.layers) == [layer]
+    np.testing.assert_allclose(layer.face_color, face_color)
+    warning = card.styled_layer_list.warning_for(_TABLE_CELL_TYPE)
+    assert warning is not None
+    assert card.styled_rows[0].warning_message == warning
+    # A failed restyle shows no feedback card either: the row warning is enough.
+    assert widget.global_action_feedback_label.text() == feedback
+
+    table.obs["cell_type"] = cell_types
+    widget.app_state.record_table_mutation(event)
+
+    assert card.styled_layer_list.warning_for(_TABLE_CELL_TYPE) is None
+    assert card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_shapes_save_keeps_a_pending_shapes_restyle(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # A save in Shapes Annotation before the delay ends rebuilds the shapes cards.
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    assert widget.shape_cards[0] is not card
+    assert restyles == []
+    # The pending restyle finds the layer through the rebuilt card.
+    qtbot.waitUntil(lambda: restyles == [False])
+
+
+def test_viewer_widget_pending_annotation_restyle_keeps_a_fill_change_made_during_the_delay(
+    qtbot,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # The user fills the layer before the delay ends.
+    card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).click()
+
+    assert restyles == [True]
+    qtbot.waitUntil(lambda: len(restyles) == 2)
+    # The pending restyle reads `fill` from the binding when it runs.
+    assert restyles == [True, True]
+    assert adapter.layer_bindings.get_binding(layer).fill is True
+    np.testing.assert_allclose(layer.face_color[:, 3], np.full(len(layer.data), SHAPES_FACE_ALPHA))
+    assert card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).isChecked()
+
+
+def test_viewer_widget_skips_a_pending_annotation_restyle_of_a_removed_shapes_layer(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    card.styled_rows[0].remove_button.click()
+
+    assert len(viewer.layers) == 0
+    qtbot.wait(20)
+    # Restyling the removed layer would load a new one.
+    assert restyles == []
+    assert len(viewer.layers) == 0
+
+
+def test_viewer_widget_full_refresh_drops_a_pending_shapes_restyle(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # As in the labels test: the layer stays, so a restyle that was not dropped would still find it.
+    widget._refresh_coordinate_system_content()
+
+    assert len(viewer.layers) == 1
+    qtbot.wait(20)
+    assert restyles == []
 
 
 def test_viewer_widget_refreshes_only_the_cards_linked_to_the_changed_table(qtbot, monkeypatch) -> None:
