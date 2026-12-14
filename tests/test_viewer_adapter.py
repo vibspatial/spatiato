@@ -72,6 +72,13 @@ class DummyLayers(list):
     def _select_only(self, layer: object) -> None:
         self.selection.active = layer
 
+    def insert(self, index: int, layer: object) -> None:
+        # As napari's layer list, emit `inserted` and make the inserted layer
+        # active; `list.insert` does neither.
+        super().insert(index, layer)
+        self.events.inserted.emit(layer)
+        self.selection.active = layer
+
     def remove(self, layer: object) -> None:
         super().remove(layer)
         self.events.removed.emit(layer)
@@ -4223,6 +4230,247 @@ def test_viewer_adapter_remove_styled_shapes_layer_rejects_two_layers_for_one_so
         adapter.remove_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
 
     assert list(viewer.layers) == layers
+
+
+def make_edited_colorable_shapes_element() -> gpd.GeoDataFrame:
+    """Return the element of `make_colorable_shapes_sdata()` after a write that deleted `cell_1` and added two shapes."""
+    geodataframe = gpd.GeoDataFrame(
+        {
+            "cell_type": pd.Categorical(["B", "T", "B"], categories=["T", "B"]),
+            "cell_type_colors": ["#00ff00", "#ff0000", "#00ff00"],
+            "score": [1.0, 0.5, 0.0],
+        },
+        geometry=[
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+            Polygon([(10, 0), (14, 0), (14, 4), (10, 4), (10, 0)]),
+            Polygon([(15, 0), (19, 0), (19, 4), (15, 4), (15, 0)]),
+        ],
+        index=["cell_2", "cell_3", "cell_4"],
+    )
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_replaces_the_layer_in_its_place_and_keeps_its_state() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    previous_layer = adapter.ensure_styled_shapes_loaded(
+        sdata, "cell_boundaries", "global", cell_type_spec, fill=True
+    ).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    previous_layer.visible = False
+    previous_layer.opacity = 0.4
+    # A name the user gave the layer in napari.
+    previous_layer.name = "my cell types"
+    sdata.shapes["cell_boundaries"] = make_edited_colorable_shapes_element()
+    events = record_membership_signals(adapter)
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+
+    result = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec)
+
+    replacement_layer = result.layer
+    assert result.created is True
+    assert replacement_layer is not previous_layer
+    assert list(viewer.layers) == [primary_layer, replacement_layer, score_layer]
+    # Built from the current geometry: one shape deleted and two added.
+    assert len(replacement_layer.data) == 3
+    assert replacement_layer.visible is False
+    assert replacement_layer.opacity == pytest.approx(0.4)
+    assert replacement_layer.name == "my cell types"
+    binding = get_shapes_binding(adapter, replacement_layer)
+    assert binding.role == "styled"
+    assert binding.style_spec == cell_type_spec
+    assert binding.fill is True
+    np.testing.assert_allclose(replacement_layer.face_color[:, 3], np.full(3, SHAPES_FACE_ALPHA))
+    assert adapter.layer_bindings.get_binding(previous_layer) is None
+    # Announced once, after the old layer is removed.
+    assert events == ["shapes"]
+    assert layers_seen_on_signal == [[primary_layer, replacement_layer, score_layer]]
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer() -> (
+    None
+):
+    sdata = make_colorable_shapes_sdata()
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    cell_type_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", cell_type_spec).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    layer_name = cell_type_layer.name
+    reorders: list[object] = []
+    viewer.layers.events.reordered.connect(reorders.append)
+    viewer.layers.selection.active = primary_layer
+
+    # Napari makes the inserted replacement active; the layer that was active before is active again.
+    first = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec).layer
+
+    assert list(viewer.layers) == [primary_layer, first, score_layer]
+    # Napari suffixed the name while both layers were loaded; it is set back.
+    assert first.name == layer_name
+    assert viewer.layers.selection.active is primary_layer
+    assert reorders == []
+
+    # When the rebuilt layer itself was active, its replacement becomes active.
+    viewer.layers.selection.active = first
+    second = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec).layer
+
+    assert list(viewer.layers) == [primary_layer, second, score_layer]
+    assert viewer.layers.selection.active is second
+    assert reorders == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_follows_a_change_to_points_and_records_no_fill() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec, fill=True)
+    # Only point-radius shapes are left. Shapes Annotation never writes that, but another writer could.
+    sdata.shapes["cell_boundaries"] = make_colorable_point_radius_shapes_sdata("cell_boundaries").shapes[
+        "cell_boundaries"
+    ]
+
+    result = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert isinstance(result.layer, Points)
+    assert list(viewer.layers) == [result.layer]
+    binding = get_shapes_binding(adapter, result.layer)
+    assert binding.shapes_rendering_mode == "points"
+    assert binding.fill is False
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_rejects_no_layer_or_two_layers_for_one_source() -> None:
+    sdata = make_colorable_shapes_sdata()
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+
+    with pytest.raises(ValueError, match="no live styled layer"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    layers = [make_shapes_layer(), make_shapes_layer()]
+    for layer in layers:
+        viewer.layers.append(layer)
+        adapter.register_shapes_layer(
+            layer,
+            sdata=sdata,
+            shapes_name="cell_boundaries",
+            coordinate_system="global",
+            role="styled",
+            style_spec=style_spec,
+        )
+
+    with pytest.raises(ValueError, match="multiple live styled layers"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == layers
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_adds_nothing_when_the_build_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    events = record_membership_signals(adapter)
+
+    def fail_build(*args, **kwargs):
+        del args, kwargs
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(adapter_module, "_build_shapes_layer", fail_build)
+
+    with pytest.raises(ValueError, match="build failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_adds_nothing_when_the_coloring_fails() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    sdata.shapes["cell_boundaries"]["score"] = [None, None]
+    events = record_membership_signals(adapter)
+
+    with pytest.raises(ValueError, match="cannot color a layer"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_removes_the_replacement_when_the_registration_fails(
+    monkeypatch,
+) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    viewer.layers.selection.active = primary_layer
+    events = record_membership_signals(adapter)
+
+    def fail_register(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(adapter, "register_shapes_layer", fail_register)
+
+    with pytest.raises(RuntimeError, match="registration failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [primary_layer, previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    # The insertion made the replacement active; the layer that was active is active again.
+    assert viewer.layers.selection.active is primary_layer
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_removes_the_replacement_when_removing_the_old_layer_fails(
+    monkeypatch,
+) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    events = record_membership_signals(adapter)
+    remove_layer = adapter._remove_layer_from_viewer_and_registry
+
+    def fail_to_remove_previous_layer(layer):
+        if layer is previous_layer:
+            raise RuntimeError("removal failed")
+        remove_layer(layer)
+
+    monkeypatch.setattr(adapter, "_remove_layer_from_viewer_and_registry", fail_to_remove_previous_layer)
+
+    with pytest.raises(RuntimeError, match="removal failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    # The replacement was registered and removed again: announced once, after it is gone.
+    assert events == ["shapes"]
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
 
 
 def test_viewer_adapter_ensure_styled_shapes_loaded_records_fill_for_a_layer_rendered_as_shapes() -> None:

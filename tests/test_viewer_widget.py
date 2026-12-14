@@ -102,6 +102,11 @@ class DummyLayers(list):
     def _select_only(self, layer: object) -> None:
         self.selection.active = layer
 
+    def insert(self, index: int, layer: object) -> None:
+        # Napari's layer list emits `inserted`; `list.insert` emits nothing.
+        super().insert(index, layer)
+        self.events.inserted.emit(layer)
+
 
 class DummyViewer:
     def __init__(self) -> None:
@@ -3582,20 +3587,26 @@ def test_viewer_widget_warns_on_a_shapes_row_when_a_table_restyle_fails_and_clea
 def test_viewer_widget_shapes_save_keeps_a_pending_shapes_restyle(qtbot, monkeypatch) -> None:
     monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
     sdata = _make_table_backed_shapes_sdata()
-    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
     _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
     restyles = _record_styled_shapes_restyles(monkeypatch, widget)
 
     widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
-    # A save in Shapes Annotation before the delay ends rebuilds the shapes cards.
+    # A save in Shapes Annotation before the delay ends rebuilds the shapes cards,
+    # and the styled layer.
     widget.app_state.emit_shapes_element_written(
         ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
     )
 
     assert widget.shape_cards[0] is not card
     assert restyles == []
-    # The pending restyle finds the layer through the rebuilt card.
+    rebuilt_layer = viewer.layers[0]
+    assert rebuilt_layer is not layer
+    # The pending restyle finds the rebuilt layer through the rebuilt card, and
+    # restyles it rather than loading another one.
     qtbot.waitUntil(lambda: restyles == [False])
+    assert list(viewer.layers) == [rebuilt_layer]
 
 
 def test_viewer_widget_pending_annotation_restyle_keeps_a_fill_change_made_during_the_delay(
@@ -5536,6 +5547,10 @@ def test_viewer_widget_rebuilds_and_clear_dispose_shapes_rows(qtbot) -> None:
         ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
     )
     written_card = widget.shape_cards[0]
+    # The save also replaces the styled layer with one rebuilt in its place.
+    assert viewer.layers[0] is primary_layer
+    assert viewer.layers[1] is not styled_layer
+    styled_layer = viewer.layers[1]
     primary_layer.visible = True
     styled_layer.visible = True
 
@@ -5669,8 +5684,9 @@ def test_viewer_widget_shapes_save_or_reload_keeps_the_row_warnings_of_loaded_la
 
     new_cards = {card.shapes_name: card for card in widget.shape_cards}
     assert all(new_cards[shapes_name] is not card for shapes_name, card in cards.items())
-    # The other element's warnings are kept, and, until its layers are
-    # rebuilt after a write, those of the saved element too.
+    # The other element's warnings are carried over. The saved element's layer
+    # is rebuilt, and the rebuild fails as the Fill change did: its column still
+    # holds only missing values. So its warning is set again, with the same message.
     assert {shapes_name: card.styled_source_warnings for shapes_name, card in new_cards.items()} == warnings
     assert new_cards["nuclei"].styled_rows[0].warning_message == warnings["nuclei"][_shape_column("score")]
 
@@ -5690,6 +5706,194 @@ def test_viewer_widget_full_refresh_drops_the_shapes_row_warnings(qtbot) -> None
     assert new_card is not card
     assert len(new_card.styled_rows) == 1
     assert new_card.styled_source_warnings == {}
+
+
+def _make_edited_colorable_shapes_element() -> gpd.GeoDataFrame:
+    """Return the `cells` element of `_make_colorable_shapes_sdata()` after a save that deleted `cell_1` and added two shapes."""
+    geodataframe = gpd.GeoDataFrame(
+        {
+            "cell_type": pd.Categorical(["B", "T", "B"], categories=["T", "B"]),
+            "score": [1.0, 0.5, 0.0],
+            "free_text": ["beta", "gamma", "delta"],
+            "cell_type_colors": ["blue", "red", "blue"],
+        },
+        geometry=[
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+            Polygon([(10, 0), (14, 0), (14, 4), (10, 4), (10, 0)]),
+            Polygon([(15, 0), (19, 0), (19, 4), (15, 4), (15, 0)]),
+        ],
+        index=["cell_2", "cell_3", "cell_4"],
+    )
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def _make_table_backed_shapes_element(instance_ids: list[str]) -> gpd.GeoDataFrame:
+    """Return the `cells` element of `_make_table_backed_shapes_sdata()` with one square per instance, as after a save."""
+    geodataframe = gpd.GeoDataFrame(
+        {"instance_id": instance_ids, "score": [float(position) for position in range(len(instance_ids))]},
+        geometry=[
+            Polygon([(5 * position, 0), (5 * position + 4, 0), (5 * position + 4, 4), (5 * position, 4)])
+            for position in range(len(instance_ids))
+        ],
+        index=instance_ids,
+    )
+    geodataframe.index.name = "instance_id"
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def _emit_cells_written(widget: ViewerWidget, sdata: object) -> None:
+    """Report a save of the `cells` element in Shapes Annotation."""
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "emitter_name"),
+    [
+        (ShapesElementWrittenEvent, "emit_shapes_element_written"),
+        (ShapesElementReloadedEvent, "emit_shapes_element_reloaded"),
+    ],
+)
+def test_viewer_widget_shapes_save_or_reload_rebuilds_the_styled_layers_of_the_element_in_their_place(
+    qtbot,
+    event_type,
+    emitter_name,
+) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    card.primary_load_button.click()
+    _add_shape_column(card, "cell_type")
+    _add_shape_column(card, "score")
+    primary_layer, cell_type_layer, score_layer = viewer.layers
+    primary_binding = adapter.layer_bindings.get_binding(primary_layer)
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+    # A name the user gave the layer in napari.
+    cell_type_layer.name = "my cell types"
+    feedback = widget.global_action_feedback_label.text()
+    sdata.shapes["cells"] = _make_edited_colorable_shapes_element()
+
+    getattr(widget.app_state, emitter_name)(event_type(sdata=sdata, shapes_name="cells", coordinate_system="global"))
+
+    new_card = widget.shape_cards[0]
+    rebuilt_cell_type_layer, rebuilt_score_layer = viewer.layers[1:]
+    assert rebuilt_cell_type_layer is not cell_type_layer
+    assert rebuilt_score_layer is not score_layer
+    # Built from the current geometry: one shape deleted and two added.
+    assert len(rebuilt_cell_type_layer.data) == 3
+    assert len(rebuilt_score_layer.data) == 3
+    assert rebuilt_cell_type_layer.name == "my cell types"
+    # The rows show the rebuilt layers, and the filled one keeps its Fill.
+    assert [row.binding.layer for row in new_card.styled_rows] == [rebuilt_cell_type_layer, rebuilt_score_layer]
+    assert adapter.layer_bindings.get_binding(rebuilt_cell_type_layer).fill is True
+    assert new_card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+    assert not new_card.styled_layer_list.fill_checkbox_for(_shape_column("score")).isChecked()
+    # The Viewer leaves the primary layer to Shapes Annotation.
+    assert viewer.layers[0] is primary_layer
+    assert adapter.layer_bindings.get_binding(primary_layer) is primary_binding
+    # A rebuild that succeeds shows no status card.
+    assert new_card.styled_source_warnings == {}
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_unless_the_table_has_rows_of_deleted_shapes(
+    qtbot,
+) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    _add_shape_column(card, "score")
+    table_layer, score_layer = viewer.layers
+    feedback = widget.global_action_feedback_label.text()
+
+    # A save that adds a shape, which has no table row.
+    sdata.shapes["cells"] = _make_table_backed_shapes_element(["cell_1", "cell_2", "cell_3"])
+    _emit_cells_written(widget, sdata)
+
+    rebuilt_table_layer, rebuilt_score_layer = viewer.layers
+    assert rebuilt_table_layer is not table_layer
+    assert len(rebuilt_table_layer.data) == 3
+    assert widget.shape_cards[0].styled_source_warnings == {}
+
+    # A save that deletes `cell_1`. Shapes Annotation does not update the table,
+    # which still has a row for it, so the table no longer matches the shapes.
+    sdata.shapes["cells"] = _make_table_backed_shapes_element(["cell_2", "cell_3"])
+    _emit_cells_written(widget, sdata)
+
+    new_card = widget.shape_cards[0]
+    # The table-backed layer keeps its old geometry, and its row shows the table's error.
+    assert viewer.layers[0] is rebuilt_table_layer
+    assert len(rebuilt_table_layer.data) == 3
+    assert "not present" in new_card.styled_source_warnings[_TABLE_CELL_TYPE]
+    assert new_card.styled_rows[0].warning_message == new_card.styled_source_warnings[_TABLE_CELL_TYPE]
+    # The failure does not stop the element's shapes-column layer from being rebuilt.
+    assert viewer.layers[1] is not rebuilt_score_layer
+    assert len(viewer.layers[1].data) == 2
+    assert _shape_column("score") not in new_card.styled_source_warnings
+    # A failed rebuild shows only the row warning.
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_shapes_reload_without_the_colored_column_keeps_the_layer_and_shows_the_row_warning(
+    qtbot,
+) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    layer = viewer.layers[0]
+    feedback = widget.global_action_feedback_label.text()
+    # A save in Shapes Annotation keeps every column, but a reload can lose one
+    # when the store changed on disk. `drop` keeps the element's transformations.
+    sdata.shapes["cells"] = sdata.shapes["cells"].drop(columns=["score"])
+
+    widget.app_state.emit_shapes_element_reloaded(
+        ShapesElementReloadedEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    new_card = widget.shape_cards[0]
+    assert list(viewer.layers) == [layer]
+    assert "score" in new_card.styled_source_warnings[_shape_column("score")]
+    assert new_card.styled_rows[0].warning_message == new_card.styled_source_warnings[_shape_column("score")]
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_shapes_save_clears_the_warning_of_a_layer_it_rebuilds(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    _fail_a_fill_change(card, sdata, "cells")
+    layer = viewer.layers[0]
+    # The saved element's column has values again.
+    sdata.shapes["cells"]["score"] = [0.0, 1.0]
+
+    _emit_cells_written(widget, sdata)
+
+    new_card = widget.shape_cards[0]
+    assert viewer.layers[0] is not layer
+    # The carried-over warning is cleared by the rebuild.
+    assert new_card.styled_source_warnings == {}
+    assert new_card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_shapes_save_leaves_the_styled_layers_of_other_elements_alone(qtbot) -> None:
+    cells = _make_colorable_shapes_sdata(shapes_name="cells", cell_type_colors=["red", "blue"])
+    nuclei = _make_colorable_shapes_sdata(shapes_name="nuclei", cell_type_colors=["red", "blue"])
+    sdata = SimpleNamespace(shapes={**cells.shapes, **nuclei.shapes}, tables={})
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    cards = {card.shapes_name: card for card in widget.shape_cards}
+    _add_shape_column(cards["cells"], "score")
+    _add_shape_column(cards["nuclei"], "score")
+    cells_layer, nuclei_layer = viewer.layers
+
+    _emit_cells_written(widget, sdata)
+
+    assert viewer.layers[0] is not cells_layer
+    assert viewer.layers[1] is nuclei_layer
 
 
 def test_viewer_widget_shares_app_state_for_same_viewer(qtbot) -> None:

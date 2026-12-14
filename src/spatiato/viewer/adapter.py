@@ -2178,6 +2178,142 @@ class ViewerAdapter(QObject):
             shapes_rendering_mode=binding.shapes_rendering_mode,
         )
 
+    def rebuild_styled_shapes_layer(
+        self,
+        sdata: SpatialData,
+        shapes_name: str,
+        coordinate_system: str,
+        *,
+        style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec,
+    ) -> ShapesLoadResult:
+        """Replace the styled shapes layer of one source with a layer built from the element's current geometry.
+
+        A styled shapes layer copies the element's geometry, and records which
+        source row each rendered row comes from, when it is built. After the
+        element is written, a restyle cannot fix that copy, and the rendering
+        mode may have changed, so a new layer replaces it. The replacement
+        takes the old layer's place in the layer list, its `visible`,
+        `opacity` and current name, which the user may have changed, and the
+        `fill` of its binding, normalized to `False` when the replacement is
+        rendered as `Points`. The layer that was active stays active; when that
+        was the old layer, the replacement becomes active.
+
+        Unlike removing the layer and loading the source again, a failure
+        keeps the old layer, and the layer list and the card never see the
+        source missing.
+
+        A failure keeps the old layer and its binding. A failed build or
+        coloring adds nothing to the viewer. A failed insertion, registration
+        or removal of the old layer removes the replacement again.
+
+        As in `replace_primary_shapes_layer()`, `shapes_layers_changed` is
+        emitted at most once, after the old layer is removed, so a consumer
+        never sees both layers.
+
+        Raises
+        ------
+        ValueError
+            If no live layer, or more than one, is styled by `style_spec`, or
+            if the replacement cannot be built or colored.
+        """
+        previous_layers = self.get_loaded_styled_shapes_layers(
+            sdata, shapes_name, coordinate_system, style_spec=style_spec
+        )
+        if not previous_layers:
+            raise ValueError(
+                f"Found no live styled layer for shapes `{shapes_name}`, "
+                f"coordinate system `{coordinate_system}`, and source `{style_spec.source_label}`."
+            )
+        if len(previous_layers) > 1:
+            raise ValueError(
+                f"Found multiple live styled layers for shapes `{shapes_name}`, "
+                f"coordinate system `{coordinate_system}`, and source `{style_spec.source_label}`."
+            )
+        previous_layer = previous_layers[0]
+        previous_binding = self._layer_bindings.get_binding(previous_layer)
+        if not isinstance(previous_binding, ShapesLayerBinding):
+            raise ValueError("Styled shapes layer is missing its Spatiato shapes binding.")
+
+        layer_name = previous_layer.name
+        built_layer = _build_shapes_layer(
+            sdata,
+            shapes_name,
+            coordinate_system,
+            name=layer_name,
+            sync_current_colors=False,
+        )
+        replacement_layer = built_layer.layer
+        binding_fill = previous_binding.fill and built_layer.shapes_rendering_mode == "shapes"
+        # Colored before it is added, as in `ensure_styled_shapes_loaded()`, so a
+        # coloring failure leaves nothing in the viewer.
+        style_result = _apply_styled_shapes_color_source(
+            replacement_layer,
+            sdata=sdata,
+            shapes_name=shapes_name,
+            style_spec=style_spec,
+            source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+            source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+            fill=binding_fill,
+        )
+        replacement_layer.visible = previous_layer.visible
+        replacement_layer.opacity = previous_layer.opacity
+
+        # Napari makes an inserted layer active. Put back the layer that was
+        # active, so a save or reload does not move the user's focus to this layer.
+        active_layer = self._get_active_layer()
+        index = self._get_layer_index_in_viewer(previous_layer)
+        try:
+            #   insert new layer    → no signal: the layer has no binding yet. Inserting at the index,
+            #                         rather than appending and moving, emits no `reordered`
+            #   register new layer  → "shapes_layers_changed" recorded, no emit
+            #   remove old layer    → asked again: same entry, no emit
+            #   restore the name    → napari suffixed the new layer's name while the old one was loaded
+            #   leave the block     → emitted once; a listener re-queries and sees only the new layer
+            with self._deferred_membership_signals():
+                try:
+                    _insert_layer_into_viewer(self._viewer, index, replacement_layer)
+                    self.register_shapes_layer(
+                        replacement_layer,
+                        sdata=sdata,
+                        shapes_name=shapes_name,
+                        coordinate_system=coordinate_system,
+                        role="styled",
+                        shapes_rendering_mode=built_layer.shapes_rendering_mode,
+                        style_spec=style_spec,
+                        source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+                        source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+                        skipped_geometry_count=built_layer.skipped_geometry_count,
+                        fill=binding_fill,
+                    )
+                except Exception:
+                    # An unbound Shapes layer would be adopted by the Annotation
+                    # widget's native-layer listener on the next event-loop turn.
+                    _remove_layer_after_failed_registration(self._viewer, replacement_layer)
+                    raise
+
+                try:
+                    self._remove_layer_from_viewer_and_registry(previous_layer)
+                except Exception:
+                    self._remove_layer_from_viewer_and_registry(replacement_layer)
+                    raise
+                replacement_layer.name = layer_name
+            if active_layer is previous_layer:
+                active_layer = replacement_layer
+        finally:
+            self._reactivate_layer(active_layer)
+
+        return ShapesLoadResult(
+            layer=replacement_layer,
+            created=True,
+            value_kind=style_result.value_kind,
+            palette_source=style_result.palette_source,
+            coercion_applied=style_result.coercion_applied,
+            unannotated_source_shape_count=style_result.unannotated_source_shape_count,
+            unannotated_rendered_shape_count=style_result.unannotated_rendered_shape_count,
+            skipped_geometry_count=built_layer.skipped_geometry_count,
+            shapes_rendering_mode=built_layer.shapes_rendering_mode,
+        )
+
     def remove_labels_layer(self, sdata: SpatialData, labels_name: str, coordinate_system: str) -> Labels | None:
         """Remove the loaded labels layer for one labels element in one coordinate system."""
         layer = self._get_loaded_labels_layer_for_coordinate_system(sdata, labels_name, coordinate_system)
@@ -2377,6 +2513,26 @@ class ViewerAdapter(QObject):
     def _is_layer_loaded_in_viewer(self, layer: Layer) -> bool:
         return any(candidate is layer for candidate in self._iter_candidate_layers())
 
+    def _get_layer_index_in_viewer(self, layer: Layer) -> int:
+        """Return the index of `layer` in the viewer's layer list, comparing by identity."""
+        for index, candidate in enumerate(self._iter_candidate_layers()):
+            if candidate is layer:
+                return index
+        raise ValueError(f"Layer `{getattr(layer, 'name', layer)}` is not loaded in the viewer.")
+
+    def _get_active_layer(self) -> Layer | None:
+        """Return the viewer's active layer, or `None` when it has none or reports none."""
+        layers = getattr(self._viewer, "layers", None)
+        selection = getattr(layers, "selection", None)
+        active_layer = getattr(selection, "active", None)
+        return active_layer if isinstance(active_layer, Layer) else None
+
+    def _reactivate_layer(self, layer: Layer | None) -> None:
+        """Make `layer` active again, unless it is already active or no longer in the viewer."""
+        if layer is None or self._get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
+            return
+        self.activate_layer(layer)
+
     def _remove_layer_from_viewer_and_registry(self, layer: Layer) -> None:
         """Remove a layer from the viewer and keep the registry synchronized."""
         _remove_layer_from_viewer(self._viewer, layer)
@@ -2567,6 +2723,26 @@ def _add_layer_to_viewer(viewer: Any | None, layer: Layer) -> None:
         return
 
     raise ValueError("The provided viewer does not support adding layers.")
+
+
+def _insert_layer_into_viewer(viewer: Any | None, index: int, layer: Layer) -> None:
+    """Insert `layer` at `index` in the viewer's layer list.
+
+    Napari emits only `inserted` for it, where appending and then moving the
+    layer would also emit `reordered`. Napari's `add_layer` only appends, so
+    inserting directly loses nothing.
+    """
+    if viewer is None:
+        raise ValueError("A napari viewer is required to load layers into the viewer.")
+
+    layers = getattr(viewer, "layers", None)
+    if layers is None:
+        raise ValueError("The provided viewer does not expose napari-compatible layer APIs.")
+
+    insert = getattr(layers, "insert", None)
+    if not callable(insert):
+        raise ValueError("The provided viewer does not support inserting layers.")
+    insert(index, layer)
 
 
 def _remove_layer_from_viewer(viewer: Any | None, layer: Layer) -> None:

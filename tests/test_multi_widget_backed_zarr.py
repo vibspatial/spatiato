@@ -76,6 +76,11 @@ class _Layers(list):
             reordered=_EventEmitter(),
         )
 
+    def insert(self, index: int, layer: object) -> None:
+        # Napari's layer list emits `inserted`; `list.insert` emits nothing.
+        super().insert(index, layer)
+        self.events.inserted.emit(layer)
+
     def remove(self, layer: object) -> None:
         super().remove(layer)
         self.events.removed.emit(layer)
@@ -114,6 +119,18 @@ class _ActiveLayerSelection:
         self.active = layer
 
 
+class _NapariLikeLayers(_Layers):
+    """A layer list that, as napari's, makes an inserted layer active and reports active-layer changes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.selection = _ActiveLayerSelection()
+
+    def insert(self, index: int, layer: object) -> None:
+        super().insert(index, layer)
+        self.selection.active = layer
+
+
 class _NapariLikeViewer(_Viewer):
     """A viewer that, as napari does, makes a newly added layer active and reports active-layer changes.
 
@@ -123,7 +140,7 @@ class _NapariLikeViewer(_Viewer):
 
     def __init__(self) -> None:
         super().__init__()
-        self.layers.selection = _ActiveLayerSelection()
+        self.layers = _NapariLikeLayers()
 
     def add_layer(self, layer: object) -> object:
         super().add_layer(layer)
@@ -954,3 +971,70 @@ def test_removing_another_primary_shapes_layer_keeps_unsaved_edits_without_askin
     assert circles_card.primary_row is None
     assert shapes_annotation._annotation_layer is edited_layer
     assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
+
+
+def test_shapes_annotation_save_and_reload_rebuild_a_styled_shapes_layer_in_the_viewer(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+) -> None:
+    """A save or reload in Shapes Annotation rebuilds the Viewer's styled layers of the element.
+
+    The test checks that each rebuild:
+
+    - replaces the styled layer with one built from the written geometry, in
+      the same place;
+    - leaves Shapes Annotation's edit session alone, and its layer the active
+      one, although napari makes every inserted layer active;
+    - shows no membership error and no error card.
+    """
+    # A column to color the styled layer with. It is added before the edit session
+    # opens, so the save writes it to the store, and the reload reads it back.
+    polygons = backed_sdata_blobs.shapes["blobs_polygons"]
+    polygons["score"] = np.linspace(0.0, 1.0, len(polygons))
+    viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    edited_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    card = _shapes_card(viewer_widget, "blobs_polygons")
+    # "Shapes column" is the first color source entry of an element with colorable columns.
+    card.color_source_value_input.setText("score")
+    card.color_source_value_input.returnPressed.emit()
+    styled_layer = card.styled_rows[0].binding.layer
+    assert list(viewer.layers) == [edited_layer, styled_layer]
+    # Loading the styled layer made it active; the user goes back to the edited layer.
+    viewer.layers.selection.active = edited_layer
+    edited_layer.add_polygons(np.asarray([[0.0, 0.0], [0.0, 20.0], [20.0, 20.0], [20.0, 0.0]]))
+    feedback_titles: list[str | None] = []
+    set_action_feedback = viewer_widget._set_action_feedback
+
+    def record_feedback(*args: object, **kwargs: object) -> None:
+        feedback_titles.append(kwargs.get("title"))
+        set_action_feedback(*args, **kwargs)
+
+    monkeypatch.setattr(viewer_widget, "_set_action_feedback", record_feedback)
+
+    shapes_annotation.save_shapes_button.click()
+
+    saved_styled_layer = _shapes_card(viewer_widget, "blobs_polygons").styled_rows[0].binding.layer
+    assert saved_styled_layer is not styled_layer
+    assert list(viewer.layers) == [edited_layer, saved_styled_layer]
+    assert len(saved_styled_layer.data) == len(polygons) + 1
+    assert shapes_annotation._annotation_layer is edited_layer
+    assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.edit_existing("blobs_polygons")
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is False
+    assert viewer.layers.selection.active is edited_layer
+
+    shapes_annotation.reload_shapes_button.click()
+
+    reloaded_layer = shapes_annotation._annotation_layer
+    assert isinstance(reloaded_layer, Shapes)
+    assert reloaded_layer is not edited_layer
+    reloaded_styled_layer = _shapes_card(viewer_widget, "blobs_polygons").styled_rows[0].binding.layer
+    assert reloaded_styled_layer is not saved_styled_layer
+    assert set(viewer.layers) == {reloaded_layer, reloaded_styled_layer}
+    assert len(reloaded_styled_layer.data) == len(polygons) + 1
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is False
+    assert viewer.layers.selection.active is reloaded_layer
+
+    assert not any(title is not None and "Error" in title for title in feedback_titles)
+    assert _shapes_card(viewer_widget, "blobs_polygons").styled_source_warnings == {}

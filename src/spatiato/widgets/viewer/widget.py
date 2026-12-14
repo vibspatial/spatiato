@@ -577,13 +577,13 @@ class ViewerWidget(QWidget):
         card.set_styled_source_warning(style_spec, None)
 
     def _on_shapes_element_written(self, event: object) -> None:
-        """Refresh the shapes section after same-session annotation writes."""
+        """Refresh the shapes cards, and rebuild the element's styled layers, after a save in Shapes Annotation."""
         if not isinstance(event, ShapesElementWrittenEvent):
             return
         self._refresh_shapes_section_for_shared_event(event)
 
     def _on_shapes_element_reloaded(self, event: object) -> None:
-        """Refresh the shapes section after persisted geometry is adopted."""
+        """Refresh the shapes cards, and rebuild the element's styled layers, after a reload in Shapes Annotation."""
         if not isinstance(event, ShapesElementReloadedEvent):
             return
         self._refresh_shapes_section_for_shared_event(event)
@@ -592,12 +592,62 @@ class ViewerWidget(QWidget):
         self,
         event: ShapesElementWrittenEvent | ShapesElementReloadedEvent,
     ) -> None:
+        """Rebuild the shapes cards, then the styled layers of the written element, for an event in the active state.
+
+        The event is ignored unless it is for the active SpatialData object
+        and coordinate system. The cards are rebuilt first, so the warnings
+        that the layer rebuild sets are not dropped by a card rebuild.
+        """
         if event.sdata is not self._app_state.sdata:
             return
         if event.coordinate_system != self._app_state.coordinate_system:
             return
 
         self._refresh_shapes_section()
+        self._rebuild_styled_shapes_layers(event.shapes_name)
+
+    def _rebuild_styled_shapes_layers(self, shapes_name: str) -> None:
+        """Rebuild every live styled layer of one shapes element from its current geometry, and set its row warning.
+
+        A styled shapes layer holds the element's geometry as it was when the
+        layer was built. A save or reload event does not say what changed, so
+        every styled layer of the element is replaced by a new one in its
+        place, with `ViewerAdapter.rebuild_styled_shapes_layer()`. The primary
+        layer is left alone: Shapes Annotation keeps it in sync.
+
+        As for a restyle after a table change, a rebuild that succeeds clears
+        the row's warning and shows no status card, and a failed one keeps the
+        old layer and shows the error as the row's warning. A failure does not
+        stop the rebuild of the element's other styled layers. A card with a
+        membership error is skipped: it shows that error already.
+        """
+        card = self._find_card(shapes_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if not isinstance(card, _ShapesCardWidget) or sdata is None or not coordinate_system:
+            return
+        try:
+            _, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+
+        # The specs are read before the first rebuild, which replaces a binding and
+        # rebuilds its row; the adapter looks each layer up again by spec.
+        style_specs: list[StyleSpec] = []
+        for binding in styled_bindings:
+            # A styled binding always has a spec: `_split_live_bindings(...)` checks it.
+            if binding.style_spec is not None:
+                style_specs.append(binding.style_spec)
+
+        adapter = self._app_state.viewer_adapter
+        for style_spec in style_specs:
+            try:
+                adapter.rebuild_styled_shapes_layer(sdata, shapes_name, coordinate_system, style_spec=style_spec)
+            except ValueError as error:
+                card.set_styled_source_warning(style_spec, str(error))
+                continue
+            card.set_styled_source_warning(style_spec, None)
 
     def _open_spatialdata(self, _checked: bool = False) -> None:
         selected_path = QFileDialog.getExistingDirectory(
@@ -710,10 +760,13 @@ class ViewerWidget(QWidget):
     def _refresh_shapes_section(self) -> None:
         """Rebuild only the shapes cards, after a save or reload of a shapes element in Shapes Annotation.
 
-        The loaded layers stay, so the warnings on their rows are carried over
-        to the new cards, by shapes name and spec. A warning whose layer is no
-        longer loaded is dropped. The full refresh, after a coordinate-system
-        change or a new SpatialData object, drops every warning instead.
+        The loaded layers stay while the cards are rebuilt, so the warnings on
+        their rows are carried over to the new cards, by shapes name and spec.
+        A warning whose layer is no longer loaded is dropped. Afterwards,
+        `_rebuild_styled_shapes_layers(...)` replaces the styled layers of the
+        written element, and sets or clears their warnings. The full refresh,
+        after a coordinate-system change or a new SpatialData object, drops
+        every warning instead.
 
         Nothing rebuilds only the labels cards: the full refresh is the only
         thing that rebuilds them, so they need no carry-over. Their other
