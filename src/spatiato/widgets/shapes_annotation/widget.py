@@ -126,7 +126,7 @@ _CREATE_HOLES_RESTORED_ERROR = "Holes could not be created. The original annotat
 _SAVE_SHAPES_TOOLTIP = "Save the current annotation layer back to the selected SpatialData shapes element."
 _RELOAD_SHAPES_TOOLTIP = "Reload the selected Shapes element from its backing zarr store."
 _ShapesAnnotationContextChangeReason = Literal["coordinate_system", "shapes_target"]
-_ShapesAnnotationDiscardReason = Literal["coordinate_system", "shapes_target", "reload"]
+_ShapesAnnotationDiscardReason = Literal["coordinate_system", "shapes_target", "reload", "remove_layer"]
 _PRE_MUTATION_DATA_ACTIONS = frozenset(
     {
         ActionType.ADDING,
@@ -252,6 +252,12 @@ class ShapesAnnotation(QWidget):
     target or coordinate system that does not describe that session, the parent
     must close it through ``try_close_edit_session()``. If the session is dirty,
     the user may cancel that transition.
+
+    Before the Viewer removes a primary shapes layer itself, the parent asks
+    ``confirm_primary_shapes_layer_removal()``. It only asks the user and
+    changes no state; when the Viewer then removes the layer this widget
+    edits, ``_on_viewer_layer_removed()`` ends the session, as for a removal
+    from napari's layer list.
     """
 
     edit_session_dirty_changed = Signal(bool)
@@ -1247,7 +1253,10 @@ class ShapesAnnotation(QWidget):
         # Coordinate-system and shapes-target changes can remove the annotation
         # layer programmatically through `_discard_annotation_layer(...)` or
         # `_close_clean_annotation_session(...)`; those paths own cleanup, so
-        # ignore the layer-removal event they emit.
+        # ignore the layer-removal event they emit. A removal from napari's
+        # layer list, and the Viewer's removal of a primary shapes layer after
+        # `confirm_primary_shapes_layer_removal(...)`, rely on this handler for
+        # the cleanup.
         if self._is_handling_widget_owned_layer_transition:
             return
 
@@ -1588,6 +1597,10 @@ class ShapesAnnotation(QWidget):
             shapes_name = self._annotation_shapes_name or "the selected Shapes element"
             message = f'Reloading "{shapes_name}" from disk will discard the current unsaved shape annotations.'
             discard_button_text = "Discard annotations and reload"
+        elif reason == "remove_layer":
+            shapes_name = self._annotation_shapes_name or "the selected Shapes element"
+            message = f'Removing "{shapes_name}" from the viewer will discard the current unsaved shape annotations.'
+            discard_button_text = "Discard annotations and remove"
         else:
             raise ValueError(f"Unknown annotation discard reason: {reason!r}.")
 
@@ -1670,6 +1683,23 @@ class ShapesAnnotation(QWidget):
 
         self._close_clean_annotation_session()
         return True
+
+    def confirm_primary_shapes_layer_removal(self, layer: napari.layers.Layer) -> bool:
+        """Return whether the Viewer may remove a primary shapes layer.
+
+        Ask the user only when ``layer`` is the layer this widget edits and it
+        has unsaved edits, and return the answer; otherwise return ``True``
+        without asking.
+
+        Unlike ``try_close_edit_session()``, this changes no state, also when
+        the user accepts: the Viewer removes the layer afterwards, and
+        ``_on_viewer_layer_removed()`` then ends the session. Closing the
+        session here first would make that handler ignore the removal and
+        leave the removed element as the target.
+        """
+        if layer is not self._annotation_layer or not self._annotation_layer_has_unsaved_changes():
+            return True
+        return self._confirm_discard_annotation_layer(reason="remove_layer")
 
     def _discard_annotation_layer(self) -> None:
         """Discard the active annotation session, reloading saved layers when needed."""

@@ -39,6 +39,7 @@ import spatiato.widgets.shapes_annotation._identity_feature_defaults as shapes_a
 import spatiato.widgets.shapes_annotation._layer_state as shapes_annotation_layer_state_module
 import spatiato.widgets.shapes_annotation.widget as shapes_annotation_widget_module
 from spatiato._app_state import (
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementReloadedEvent,
     ShapesElementWrittenEvent,
     get_or_create_app_state,
@@ -513,6 +514,7 @@ def test_shapes_annotation_child_constructs_without_shared_selectors_or_transiti
     assert not hasattr(widget, "coordinate_system_combo")
     assert not hasattr(widget, "shapes_combo")
     assert widget.app_state._coordinate_system_change_participant is None
+    assert widget.app_state._primary_shapes_layer_removal_participant is None
 
 
 def test_shapes_annotation_reload_is_disabled_without_an_existing_shapes_selection(
@@ -1021,6 +1023,70 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_co
     assert "_drag_modes" in vars(other_layer)
     assert widget.save_shapes_button.isEnabled() is False
     assert widget.create_holes_button.isEnabled() is True
+
+
+def test_shapes_annotation_widget_asks_before_the_viewer_removes_its_layer_with_unsaved_edits(
+    qtbot,
+    monkeypatch,
+    sdata_blobs: SpatialData,
+) -> None:
+    sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
+    viewer = DummyViewer()
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    parent = widget._test_parent
+    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_polygons"))
+    layer = widget._annotation_layer
+    assert isinstance(layer, Shapes)
+    other_layer = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global").layer
+    discard_reasons: list[str] = []
+    answers: list[bool] = []
+
+    def answer_discard(*, reason: str) -> bool:
+        discard_reasons.append(reason)
+        return answers.pop(0)
+
+    monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", answer_discard)
+
+    def request_removal(removed_layer: object) -> bool:
+        # Through the app state, which asks the parent, which asks this child.
+        return app_state.request_primary_shapes_layer_removal(
+            PrimaryShapesLayerRemovalRequest(
+                sdata=sdata_blobs,
+                shapes_name="blobs_polygons",
+                coordinate_system="global",
+                layer=removed_layer,
+            )
+        )
+
+    # Without unsaved edits, nothing asks.
+    assert request_removal(layer) is True
+    assert discard_reasons == []
+
+    _add_polygon(layer, offset=100)
+    assert widget.has_unsaved_changes is True
+    context = parent.annotation_context
+    dirty_states: list[bool] = []
+    widget.edit_session_dirty_changed.connect(dirty_states.append)
+
+    # Another layer never asks.
+    assert request_removal(other_layer) is True
+    assert discard_reasons == []
+
+    answers.extend([False, True])
+    assert request_removal(layer) is False
+    assert request_removal(layer) is True
+    assert discard_reasons == ["remove_layer", "remove_layer"]
+
+    # Asking changes nothing, also after a yes: the Viewer removes the layer afterwards.
+    assert layer in viewer.layers
+    assert widget._annotation_layer is layer
+    assert widget._annotation_session is not None
+    assert widget._annotation_session.shapes_name == "blobs_polygons"
+    assert widget.has_unsaved_changes is True
+    assert parent.annotation_context is context
+    assert dirty_states == []
 
 
 def test_annotation_identity_feature_default_guard_reentrant_event_is_ignored() -> None:

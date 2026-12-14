@@ -24,6 +24,7 @@ from spatiato._app_state import (
     OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
     SET_SDATA_COORDINATE_SYSTEM_SOURCE,
     CoordinateSystemChangedEvent,
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementReloadedEvent,
     ShapesElementWrittenEvent,
     SpatiatoAppState,
@@ -1300,7 +1301,9 @@ class ViewerWidget(QWidget):
 
         The live primary layer is resolved first, so that it is known before
         anything is removed, and two live primary layers show an error
-        instead of one of them being removed.
+        instead of one of them being removed. A primary shapes layer may hold
+        unsaved edits of Shapes Annotation, so the user may be asked first;
+        see `_confirm_primary_shapes_layer_removal(...)`.
         """
         card = self._find_card(element_name)
         if card is None:
@@ -1324,6 +1327,10 @@ class ViewerWidget(QWidget):
         if binding is None:
             self._refresh_card_membership(card)
             return
+        if isinstance(card, _ShapesCardWidget) and not self._confirm_primary_shapes_layer_removal(
+            card, binding.layer, sdata, coordinate_system
+        ):
+            return
 
         try:
             removed_layer = self._remove_card_primary_layer(card, sdata, coordinate_system)
@@ -1344,6 +1351,48 @@ class ViewerWidget(QWidget):
             lines=[f'Removed {kind} layer for "{display_name}" from the viewer.'],
             kind="success",
         )
+
+    def _confirm_primary_shapes_layer_removal(
+        self,
+        card: _ShapesCardWidget,
+        layer: napari.layers.Layer,
+        sdata: SpatialData,
+        coordinate_system: str,
+    ) -> bool:
+        """Return whether `layer`, the live primary layer of the card's element, may be removed now.
+
+        Shapes Annotation may have unsaved edits in the layer, so the app
+        state's removal participant is asked first. A no keeps the layer and
+        shows nothing: the user chose to keep the edits. A yes counts only
+        while `layer` is still the element's live primary layer, because the
+        question may show a modal dialog, whose event loop still runs timers
+        and worker callbacks. When it no longer is, the card is refreshed
+        instead.
+        """
+        request = PrimaryShapesLayerRemovalRequest(
+            sdata=sdata,
+            shapes_name=card.shapes_name,
+            coordinate_system=coordinate_system,
+            layer=layer,
+        )
+        if not self._app_state.request_primary_shapes_layer_removal(request):
+            return False
+
+        if self._app_state.sdata is not sdata or self._app_state.coordinate_system != coordinate_system:
+            # The full refresh has rebuilt the cards for the new state already.
+            return False
+        live_card = self._find_card(card.shapes_name)
+        if live_card is None:
+            return False
+        try:
+            live_binding = self._resolve_live_primary_binding(live_card)
+        except ValueError:
+            # Refreshing the card shows the membership error.
+            live_binding = None
+        if live_binding is None or live_binding.layer is not layer:
+            self._refresh_card_membership(live_card)
+            return False
+        return True
 
     def _change_primary_visibility(self, element_name: str, visible: bool) -> None:
         """Apply primary-row intent; napari's ``visible`` event renders it."""

@@ -29,6 +29,7 @@ import spatiato.widgets.viewer.widget as viewer_widget_module
 from spatiato._app_state import (
     OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
     SPATIAL_QUERY_ANNOTATION_SOURCE,
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementReloadedEvent,
     ShapesElementWrittenEvent,
     TableChangeKind,
@@ -5217,6 +5218,28 @@ def _show_shapes_card(qtbot, sdata: object) -> tuple[DummyViewer, ViewerWidget, 
     return viewer, widget, widget.shape_cards[0]
 
 
+class _RecordingRemovalParticipant:
+    """A primary shapes layer removal participant that records each request and answers with `answer(request)`."""
+
+    def __init__(self, answer: Callable[[PrimaryShapesLayerRemovalRequest], bool]) -> None:
+        self.requests: list[PrimaryShapesLayerRemovalRequest] = []
+        self._answer = answer
+
+    def prepare_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
+        self.requests.append(request)
+        return self._answer(request)
+
+
+def _register_removal_participant(
+    widget: ViewerWidget,
+    answer: Callable[[PrimaryShapesLayerRemovalRequest], bool],
+) -> _RecordingRemovalParticipant:
+    """Register a recording removal participant on the widget's app state, in place of the Annotation widget."""
+    participant = _RecordingRemovalParticipant(answer)
+    widget.app_state.register_primary_shapes_layer_removal_participant(participant)
+    return participant
+
+
 def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qtbot) -> None:
     viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
     card.primary_load_button.click()
@@ -5395,6 +5418,8 @@ def test_viewer_widget_primary_shapes_removal_removes_neither_of_two_live_primar
         coordinate_system="global",
     )
 
+    participant = _register_removal_participant(widget, lambda _request: True)
+
     # The membership error disables the primary row, so send the intent as a
     # row clicked just before the duplicate appeared would.
     card.primary_remove_requested.emit("cells")
@@ -5402,6 +5427,89 @@ def test_viewer_widget_primary_shapes_removal_removes_neither_of_two_live_primar
     assert list(viewer.layers) == [primary_layer, duplicate_layer]
     _assert_action_feedback_card(widget, title="Shapes Layer Error", kind="error")
     assert "multiple live primary layers" in widget.global_action_feedback_label.text()
+    # The error comes before the question: nobody is asked about a layer that is not removed.
+    assert participant.requests == []
+
+
+def test_viewer_widget_primary_shapes_removal_asks_the_removal_participant_first(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    row = card.primary_row
+    answers = [False, True]
+    participant = _register_removal_participant(widget, lambda _request: answers.pop(0))
+    feedback = widget.global_action_feedback_label.text()
+
+    row.remove_button.click()
+
+    (request,) = participant.requests
+    assert request.sdata is widget.app_state.sdata
+    assert request.shapes_name == "cells"
+    assert request.coordinate_system == "global"
+    assert request.layer is layer
+    # A no keeps the layer and the row, and shows nothing.
+    assert list(viewer.layers) == [layer]
+    assert card.primary_row is row
+    assert widget.global_action_feedback_label.text() == feedback
+
+    row.remove_button.click()
+
+    assert len(participant.requests) == 2
+    assert len(viewer.layers) == 0
+    assert card.primary_row is None
+    _assert_action_feedback_card(widget, title="Shapes Layer Removed", kind="success")
+
+
+def test_viewer_widget_primary_shapes_removal_removes_nothing_when_the_layer_changes_during_the_question(
+    qtbot,
+) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    adapter = widget.app_state.viewer_adapter
+    feedback = widget.global_action_feedback_label.text()
+    replacements: list[object] = []
+
+    def replace_layer_and_accept(request: PrimaryShapesLayerRemovalRequest) -> bool:
+        # The question's dialog runs an event loop, in which the primary layer can
+        # be replaced, as a reload does. The user then accepts removing the old one.
+        adapter.remove_shapes_layer(request.sdata, request.shapes_name, request.coordinate_system)
+        result = adapter.ensure_shapes_loaded(request.sdata, request.shapes_name, request.coordinate_system)
+        replacements.append(result.layer)
+        return True
+
+    _register_removal_participant(widget, replace_layer_and_accept)
+
+    card.primary_row.remove_button.click()
+
+    (replacement,) = replacements
+    assert replacement is not layer
+    assert list(viewer.layers) == [replacement]
+    assert card.primary_row.binding.layer is replacement
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_primary_shapes_removal_asks_nothing_without_a_live_primary_layer(qtbot) -> None:
+    _viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    participant = _register_removal_participant(widget, lambda _request: True)
+
+    # As a row clicked just before its layer was removed in napari.
+    card.primary_remove_requested.emit("cells")
+
+    assert participant.requests == []
+    assert card.primary_row is None
+
+
+def test_viewer_widget_primary_labels_removal_never_asks_the_removal_participant(qtbot, sdata_blobs) -> None:
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs)
+    card.primary_load_button.click()
+    participant = _register_removal_participant(widget, lambda _request: False)
+
+    card.primary_row.remove_button.click()
+
+    assert participant.requests == []
+    assert len(viewer.layers) == 0
+    _assert_action_feedback_card(widget, title="Labels Layer Removed", kind="success")
 
 
 def test_viewer_widget_rebuilds_and_clear_dispose_shapes_rows(qtbot) -> None:

@@ -12,6 +12,7 @@ from spatialdata.transformations import get_transformation
 from spatiato._app_state import (
     CoordinateSystemChangedEvent,
     CoordinateSystemChangeRequest,
+    PrimaryShapesLayerRemovalRequest,
     SpatiatoAppState,
     get_or_create_app_state,
 )
@@ -83,6 +84,8 @@ class AnnotationWidget(QWidget):
           before committing an incompatible coordinate system or Shapes target
         → ShapesAnnotation.apply_annotation_context(context)
           after the parent has accepted the selection and built its AnnotationContext
+        → ShapesAnnotation.confirm_primary_shapes_layer_removal(layer)
+          before the Viewer removes a primary shapes layer
 
     Parent → other child widgets and observers
     ------------------------------------------
@@ -193,13 +196,15 @@ class AnnotationWidget(QWidget):
         self.refresh_from_sdata(self._app_state.sdata)
 
         self._app_state.register_coordinate_system_change_participant(self)
+        self._app_state.register_primary_shapes_layer_removal_participant(self)
         app_state = self._app_state
         participant = self
-        self.destroyed.connect(
-            lambda *_args, app_state=app_state, participant=participant: (
-                app_state.unregister_coordinate_system_change_participant(participant)
-            )
-        )
+
+        def unregister_participants(*_args: object) -> None:
+            app_state.unregister_coordinate_system_change_participant(participant)
+            app_state.unregister_primary_shapes_layer_removal_participant(participant)
+
+        self.destroyed.connect(unregister_participants)
 
     @property
     def app_state(self) -> SpatiatoAppState:
@@ -277,6 +282,18 @@ class AnnotationWidget(QWidget):
         # the parent still retains the old selection.
         with QSignalBlocker(self.shapes_annotation):
             return self.shapes_annotation.try_close_edit_session(reason="coordinate_system")
+
+    def prepare_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
+        """Ask the Shapes child whether the Viewer may remove a primary shapes layer.
+
+        The child asks the user only when the layer is the one it edits and it
+        has unsaved edits. It changes no state, so, unlike
+        ``prepare_coordinate_system_change()``, this needs no
+        ``QSignalBlocker``: the child reports its clean state later, when the
+        Viewer has removed the layer and the child's removal handler has ended
+        the session.
+        """
+        return self.shapes_annotation.confirm_primary_shapes_layer_removal(request.layer)
 
     def _on_shapes_target_changed(self, index: int) -> None:
         next_target = self._shapes_target_from_combo_index(index)

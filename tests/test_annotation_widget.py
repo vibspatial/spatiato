@@ -210,16 +210,22 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert "No SpatialData Loaded" in _status_text(widget)
 
 
-def test_annotation_widget_destruction_unregisters_coordinate_change_participant(qtbot) -> None:
+def test_annotation_widget_destruction_unregisters_its_participants(qtbot) -> None:
     """Ensure Qt destruction cannot leave a stale parent-owned participant."""
     viewer = DummyViewer()
     app_state = get_or_create_app_state(viewer)
     widget = AnnotationWidget(viewer)
 
     assert app_state._coordinate_system_change_participant is widget
+    assert app_state._primary_shapes_layer_removal_participant is widget
 
     widget.deleteLater()
-    qtbot.waitUntil(lambda: app_state._coordinate_system_change_participant is None)
+    qtbot.waitUntil(
+        lambda: (
+            app_state._coordinate_system_change_participant is None
+            and app_state._primary_shapes_layer_removal_participant is None
+        )
+    )
 
 
 def test_annotation_widget_refreshes_when_shared_sdata_changes(

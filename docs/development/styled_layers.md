@@ -237,6 +237,12 @@ one labels or shapes element. Both follow the image card's pattern:
 - **The primary layer has its own row.** It is loaded only with the card's
   **Load in viewer** button, never as a side effect of picking a source, and
   is kept out of the list of styled layers and out of "Remove all".
+- **Removing a primary shapes layer asks first.** The primary shapes layer
+  may be the layer Shapes Annotation edits, and removing it ends that edit
+  session, with any unsaved edits. So the × of a primary shapes row asks
+  Shapes Annotation first, through the app state and the Annotation widget.
+  The primary labels row never asks. See "How removing a primary shapes
+  layer asks first".
 - **Rows come from live state.** A card keeps no list of loaded layers of its
   own. On every `labels_layers_changed` or `shapes_layers_changed`, the Viewer
   widget reads the element's layers with `get_loaded_labels_layers` or
@@ -257,9 +263,10 @@ one labels or shapes element. Both follow the image card's pattern:
   checkbox, emit intent with the binding the row was built for. The Viewer
   widget resolves the live binding and then sets `layer.visible`, or calls
   `remove_labels_layer`, `remove_styled_labels_layer`, `remove_shapes_layer`,
-  `remove_styled_shapes_layer` or `ensure_styled_shapes_loaded`. The rows
-  follow visibility through napari's own `visible` event. See "How a row's
-  intent reaches its napari layer".
+  `remove_styled_shapes_layer` or `ensure_styled_shapes_loaded`. For the ×
+  of a primary shapes row, it asks first (see "How removing a primary shapes
+  layer asks first"). The rows follow visibility through napari's own
+  `visible` event. See "How a row's intent reaches its napari layer".
 - **Fill on shapes rows.** The row of a styled shapes layer rendered as
   `Shapes` has a **Fill** checkbox; a layer rendered as `Points` is always
   filled, and labels rows have none. The checkbox shows the binding's `fill`
@@ -357,6 +364,64 @@ sequenceDiagram
 The whole round trip runs inside the click: Qt runs a signal's listeners
 inside `emit()`, so the row is rebuilt before the click returns.
 
+### How removing a primary shapes layer asks first
+
+The × of a primary shapes row reaches the Viewer widget like any other row
+intent. The Viewer widget first looks for the element's live primary layer:
+with none it refreshes the card, and with two it shows the error. Only with
+exactly one does it ask before removing it:
+
+- **One participant.** The app state holds at most one removal participant,
+  the Annotation widget, which registers itself when it is built. A second
+  one is rejected, so no widget can silently switch off another widget's
+  protection of unsaved edits. Without a participant, the layer is removed
+  without asking.
+- **Only the edited layer with unsaved edits asks.** The Annotation widget
+  passes the question on to Shapes Annotation, which shows its discard dialog
+  only for the layer it edits, and only when that layer has unsaved edits.
+  Only an explicit yes lets the removal go on.
+- **Asking changes nothing.** A cancel keeps the layer, its row and the edit
+  session, and shows no status card. After a yes, Shapes Annotation still
+  changes nothing: the Viewer widget removes the layer, and Shapes Annotation
+  ends its session from the layer-removed event, as it does for a removal
+  from napari's layer list, which asks nobody. So the session ends the same
+  way whether the layer is removed with the row's × or from napari's layer
+  list.
+- **A yes counts only for the same layer.** The dialog runs its own event
+  loop, so timers and worker callbacks can change the viewer while it is
+  open. After a True answer, the Viewer widget removes the layer only while
+  the SpatialData object and coordinate system are unchanged and the layer
+  is still the element's live primary layer. Otherwise it removes nothing,
+  and the card shows the live state.
+
+```mermaid
+sequenceDiagram
+    participant Viewer as ViewerWidget
+    participant AppState as SpatiatoAppState
+    participant Annotation as AnnotationWidget (removal participant)
+    participant Shapes as ShapesAnnotation
+    participant Layers as napari layer list
+    Note over AppState,Annotation: when it is built, AnnotationWidget registers itself<br/>as the one removal participant
+    Note right of Viewer: × of a primary shapes row:<br/>resolve the live primary layer
+    Viewer->>AppState: request_primary_shapes_layer_removal(request)
+    Note over AppState: no participant registered: answer True at once
+    AppState->>Annotation: prepare_primary_shapes_layer_removal(request)
+    Annotation->>Shapes: confirm_primary_shapes_layer_removal(request.layer)
+    Note over Shapes: ask only for the layer it edits, when it has unsaved edits,<br/>otherwise answer True. Change no state.
+    Shapes-->>Annotation: True or False
+    Annotation-->>AppState: True or False
+    AppState-->>Viewer: True only for an explicit True
+    alt False: the user cancels, or the participant answers anything but True
+        Note right of Viewer: keep the layer and its row, show no status card
+    else True: the layer is still the live primary layer
+        Viewer->>Layers: remove the layer, through the adapter
+        Layers->>Shapes: layer removed event
+        Note over Shapes: end the session as for a removal from napari's layer list:<br/>unregister, clear, target back to create-new
+    else True: the layer changed while the dialog was open
+        Note right of Viewer: remove nothing, the card shows the live state
+    end
+```
+
 ## Refresh after table changes
 
 Widgets that change a table send a `TableStateChangedEvent`: the table, the
@@ -425,8 +490,10 @@ search, for the changed table only.
   `_remove_styled_source`, `_remove_all_styled_sources`,
   `_change_styled_visibility`, `_load_primary_layer`, `_remove_primary_layer`
   and `_change_primary_visibility`, connected by `_connect_card` and finding
-  their card with `_find_card`; for shapes only, `_change_styled_shapes_fill`
-  and `_restyle_styled_shapes_layer`; the adapter calls for a card's kind,
+  their card with `_find_card`; for shapes only, `_change_styled_shapes_fill`,
+  `_restyle_styled_shapes_layer` and the question before a primary shapes
+  layer is removed, `_confirm_primary_shapes_layer_removal`; the adapter calls
+  for a card's kind,
   `_ensure_card_primary_loaded`, `_ensure_card_styled_loaded`,
   `_remove_card_primary_layer` and `_remove_card_styled_layer`; the live
   bindings, `_on_labels_layers_changed`, `_on_shapes_layers_changed`,
@@ -442,6 +509,17 @@ search, for the changed table only.
   `_table_event_changes_styled_layer`, `_paths_read_by`,
   `_refresh_cards_linked_tables` and `_get_linked_tables_after_table_change`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
+- Removing a primary shapes layer: `PrimaryShapesLayerRemovalRequest`,
+  `PrimaryShapesLayerRemovalParticipant`,
+  `request_primary_shapes_layer_removal`,
+  `register_primary_shapes_layer_removal_participant` and
+  `unregister_primary_shapes_layer_removal_participant` in
+  [`src/spatiato/_app_state.py`](../../src/spatiato/_app_state.py);
+  `AnnotationWidget.prepare_primary_shapes_layer_removal` in
+  [`src/spatiato/widgets/annotation/widget.py`](../../src/spatiato/widgets/annotation/widget.py);
+  `ShapesAnnotation.confirm_primary_shapes_layer_removal` and
+  `ShapesAnnotation._on_viewer_layer_removed` in
+  [`src/spatiato/widgets/shapes_annotation/widget.py`](../../src/spatiato/widgets/shapes_annotation/widget.py).
 - Cards: `_ElementCardWidget` in
   [`src/spatiato/widgets/viewer/element_card.py`](../../src/spatiato/widgets/viewer/element_card.py),
   `_LabelsCardWidget` in
@@ -459,3 +537,7 @@ search, for the changed table only.
   [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py) and, for
   the Viewer widget together with Shapes Annotation,
   [`tests/test_multi_widget_backed_zarr.py`](../../tests/test_multi_widget_backed_zarr.py).
+  The removal participant is tested in
+  [`tests/test_app_state.py`](../../tests/test_app_state.py),
+  [`tests/test_annotation_widget.py`](../../tests/test_annotation_widget.py) and
+  [`tests/test_shapes_annotation_widget.py`](../../tests/test_shapes_annotation_widget.py).

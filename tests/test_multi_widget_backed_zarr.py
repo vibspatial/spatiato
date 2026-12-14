@@ -826,3 +826,131 @@ def test_load_in_viewer_asks_shapes_annotation_before_switching_from_unsaved_edi
         )
         assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
         assert viewer.layers.selection.active is edited_layer
+
+
+def _record_discard_questions(
+    monkeypatch: pytest.MonkeyPatch,
+    annotation_widget: AnnotationWidget,
+    *,
+    accept: bool,
+) -> list[str]:
+    """Answer Shapes Annotation's discard questions with `accept`, and return the reason of each one."""
+    discard_reasons: list[str] = []
+
+    def answer_discard(*, reason: str) -> bool:
+        discard_reasons.append(reason)
+        return accept
+
+    monkeypatch.setattr(annotation_widget.shapes_annotation, "_confirm_discard_annotation_layer", answer_discard)
+    return discard_reasons
+
+
+@pytest.mark.parametrize("accept", [False, True], ids=["cancel", "accept"])
+def test_removing_the_edited_primary_shapes_layer_asks_before_discarding_unsaved_edits(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+    accept: bool,
+) -> None:
+    """The primary row's remove button asks Shapes Annotation before it removes a layer with unsaved edits.
+
+    Removing the layer that Shapes Annotation edits ends its edit session, and
+    unsaved edits are lost. The test checks that:
+
+    - the remove button asks exactly once, with the "remove_layer" reason;
+    - cancelling keeps the layer, its row, the edits and the target, and the
+      Viewer shows nothing;
+    - accepting removes the layer, after which Shapes Annotation has no unsaved
+      edits, its target is create-new, and loading the element again opens a
+      new edit session.
+
+    Those last checks also hold without the question, since a removal from
+    napari's layer list cleans up the same way: the recorded question is what
+    guards it.
+    """
+    viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    edited_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    edited_layer.add_polygons(np.asarray([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]]))
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
+    discard_reasons = _record_discard_questions(monkeypatch, annotation_widget, accept=accept)
+    row = _shapes_card(viewer_widget, "blobs_polygons").primary_row
+    feedback = viewer_widget.global_action_feedback_label.text()
+
+    row.remove_button.click()
+
+    assert discard_reasons == ["remove_layer"]
+    card = _shapes_card(viewer_widget, "blobs_polygons")
+    if not accept:
+        assert edited_layer in viewer.layers
+        assert card.primary_row is row
+        assert shapes_annotation._annotation_layer is edited_layer
+        assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.edit_existing(
+            "blobs_polygons"
+        )
+        assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
+        assert viewer_widget.global_action_feedback_label.text() == feedback
+        return
+
+    assert edited_layer not in viewer.layers
+    assert card.primary_row is None
+    assert "Shapes Layer Removed" in viewer_widget.global_action_feedback_label.text()
+    assert shapes_annotation._annotation_layer is None
+    assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.create_new()
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is False
+
+    # Loading the element again opens a new edit session on its new layer.
+    card.primary_load_button.click()
+
+    loaded_layer = card.primary_row.binding.layer
+    assert loaded_layer is not edited_layer
+    assert shapes_annotation._annotation_layer is loaded_layer
+    assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.edit_existing("blobs_polygons")
+    assert discard_reasons == ["remove_layer"]
+
+
+def test_removing_the_edited_primary_shapes_layer_without_unsaved_edits_asks_nothing(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+) -> None:
+    viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    edited_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is False
+    # A question would be cancelled, and the layer kept.
+    discard_reasons = _record_discard_questions(monkeypatch, annotation_widget, accept=False)
+
+    _shapes_card(viewer_widget, "blobs_polygons").primary_row.remove_button.click()
+
+    assert discard_reasons == []
+    assert edited_layer not in viewer.layers
+    assert shapes_annotation._annotation_layer is None
+    assert annotation_widget.annotation_context.shapes_target == ShapesAnnotationTarget.create_new()
+
+
+def test_removing_another_primary_shapes_layer_keeps_unsaved_edits_without_asking(
+    qtbot,
+    monkeypatch: pytest.MonkeyPatch,
+    backed_sdata_blobs: SpatialData,
+) -> None:
+    viewer, viewer_widget, annotation_widget = _show_viewer_and_annotation(qtbot, backed_sdata_blobs)
+    shapes_annotation = annotation_widget.shapes_annotation
+    edited_layer = _edit_shapes_in_annotation(annotation_widget, "blobs_polygons")
+    edited_layer.add_polygons(np.asarray([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]]))
+    discard_reasons = _record_discard_questions(monkeypatch, annotation_widget, accept=False)
+    # The point-radius `blobs_circles` is loaded as a `Points` layer, which Shapes
+    # Annotation does not adopt, so loading it while edits are unsaved asks
+    # nothing either. An element rendered as `Shapes` would ask to switch first.
+    circles_card = _shapes_card(viewer_widget, "blobs_circles")
+    circles_card.primary_load_button.click()
+    circles_layer = circles_card.primary_row.binding.layer
+    assert discard_reasons == []
+
+    circles_card.primary_row.remove_button.click()
+
+    assert discard_reasons == []
+    assert circles_layer not in viewer.layers
+    assert circles_card.primary_row is None
+    assert shapes_annotation._annotation_layer is edited_layer
+    assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
