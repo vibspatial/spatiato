@@ -84,7 +84,7 @@ Today the plugin supports:
 Example spatiato session:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/vibspatial/spatiato/main/docs/_static/viewer.png" alt="spatiato viewer example screenshot" width="900">
+  <img src="https://raw.githubusercontent.com/vibspatial/spatiato_docs/main/static/spatiato_demo.gif" alt="spatiato viewer demo: toggling channels, zooming, and coloring labels by group and gene expression" width="900">
 </p>
 
 <p align="center">
