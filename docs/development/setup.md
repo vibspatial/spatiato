@@ -10,7 +10,7 @@ Create the development environment in `.venv` with
 [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv sync --python 3.13 --locked --extra dev
+uv sync --python 3.14 --locked --extra dev
 ```
 
 `--locked` installs the exact versions from `uv.lock`, and stops with an error
@@ -59,6 +59,26 @@ renderer unit tests still run. Run it explicitly with:
 SPATIATO_RUN_REAL_GL_TESTS=1 \
 .venv/bin/pytest -q tests/viewer/tiled_points/vispy/test_real_canvas.py
 ```
+
+### Continuous integration
+
+[`.github/workflows/test.yaml`](../../.github/workflows/test.yaml) runs the
+test suite on pull requests into `main`, on every push to `main`, and on the
+1st and 15th of each month. It runs on Ubuntu with Python 3.14 and two sets of
+dependencies:
+
+- **locked**: the versions in `uv.lock`. The job fails if `uv.lock` no longer
+  matches `pyproject.toml`.
+- **stable**: the newest versions that `pyproject.toml` allows, as a fresh
+  `pip install` gets them.
+
+A stable job that fails while its locked job passes points at a new upstream
+release rather than a change in spatiato. The scheduled runs catch such
+releases even when nothing is pushed.
+
+Each job installs the `test` extra, runs pytest under a virtual display so Qt
+and VisPy work without a screen, and uploads coverage to Codecov. CI does not
+set `SPATIATO_RUN_REAL_GL_TESTS`, so the real-OpenGL test is skipped there.
 
 ## Design notes
 
