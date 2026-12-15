@@ -197,6 +197,10 @@ def _assert_layer_data_unchanged(layer: Shapes, expected_data: list[np.ndarray])
         np.testing.assert_allclose(np.asarray(actual_vertices, dtype=float), expected_vertices)
 
 
+def _missing_as_none(frame: pd.DataFrame) -> pd.DataFrame:
+    return frame.astype(object).where(frame.notna(), None)
+
+
 def _assert_shapes_layer_matches_baseline(
     layer: Shapes,
     baseline: shapes_annotation_layer_state_module._ShapesLayerBaseline,
@@ -206,7 +210,14 @@ def _assert_shapes_layer_matches_baseline(
         np.testing.assert_array_equal(actual_vertices, expected_vertices)
     assert tuple(layer.shape_type) == baseline.shape_types
     pd.testing.assert_frame_equal(layer.features, baseline.features)
-    pd.testing.assert_frame_equal(layer.feature_defaults, baseline.feature_defaults)
+    # Napari's `feature_defaults` setter casts each default to its features
+    # column dtype, so a missing identity default written as object `None` comes
+    # back as `nan` once the features column uses pandas' `str` dtype.
+    pd.testing.assert_series_equal(layer.feature_defaults.dtypes, layer.features.dtypes)
+    pd.testing.assert_frame_equal(
+        _missing_as_none(layer.feature_defaults),
+        _missing_as_none(baseline.feature_defaults),
+    )
     np.testing.assert_allclose(layer.edge_color, baseline.style.edge_color)
     np.testing.assert_allclose(layer.face_color, baseline.style.face_color)
     assert tuple(layer.edge_width) == baseline.style.edge_width
