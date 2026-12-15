@@ -40,7 +40,7 @@ This feature adds an interactive colorbar for continuous styled layers. The user
 
 Whether a source is colored continuously is decided when it is colored, not stored on the source:
 
-- `TableColorSourceSpec` and `ShapeColumnColorSourceSpec` only name the data: the table, source kind, key and matrix, or the shapes column. They carry no value kind (see `Roadmap/auto_load_table_coloring/auto_color.md`, "Matching a loaded source").
+- `TableColorSourceSpec` and `ShapeColumnColorSourceSpec` only name the data: the table, source kind, key and matrix, or the shapes column. They carry no value kind (see `docs/development/styled_layers.md`, "One layer per source").
 - The coloring code classifies a column from its current values with `classify_color_values(...)` in `src/spatiato/core/color_value_classification.py`. Vars are always colored as continuous.
 - The style result records the kind the coloring applied: `LabelsStyleResult.value_kind` and `ShapesStyleResult.value_kind` are `"continuous"` for a continuous layer. It is returned by `ensure_styled_labels_loaded(...)` / `ensure_styled_shapes_loaded(...)` and is not stored on the layer binding.
 
