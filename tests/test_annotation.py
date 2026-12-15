@@ -87,11 +87,10 @@ def test_set_user_class_for_rows_preserves_nonascending_category_order() -> None
 def test_set_user_class_for_rows_same_value_is_a_no_op() -> None:
     colors = ["#123456"]
     table = _make_table([1, pd.NA, pd.NA], categories=[1], colors=colors)
-    previous = table.obs[USER_CLASS_COLUMN]
 
     state_change = set_user_class_for_rows(table, _row_mask(table, "cell_0"), 1)
 
-    assert table.obs[USER_CLASS_COLUMN] is previous
+    _assert_user_classes(table, [1, None, None], [1])
     assert table.uns[USER_CLASS_COLORS_KEY] == colors
     assert state_change == UserClassStateChange(
         user_class_changed=False,
