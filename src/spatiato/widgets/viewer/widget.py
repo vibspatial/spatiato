@@ -77,6 +77,7 @@ from spatiato.widgets.viewer.status_card import (
     build_primary_shapes_loaded_card_spec,
     build_styled_labels_card_spec,
     build_styled_shapes_card_spec,
+    build_styled_shapes_removed_card_spec,
     build_viewer_feedback_card_spec,
 )
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec
@@ -595,8 +596,8 @@ class ViewerWidget(QWidget):
         """Rebuild the shapes cards, then the styled layers of the written element, for an event in the active state.
 
         The event is ignored unless it is for the active SpatialData object
-        and coordinate system. The cards are rebuilt first, so the warnings
-        that the layer rebuild sets are not dropped by a card rebuild.
+        and coordinate system. The cards are rebuilt first, so the layer
+        rebuild clears the warnings carried over to the new cards.
         """
         if event.sdata is not self._app_state.sdata:
             return
@@ -607,7 +608,7 @@ class ViewerWidget(QWidget):
         self._rebuild_styled_shapes_layers(event.shapes_name)
 
     def _rebuild_styled_shapes_layers(self, shapes_name: str) -> None:
-        """Rebuild every live styled layer of one shapes element from its current geometry, and set its row warning.
+        """Rebuild every live styled layer of one shapes element from its current geometry, or remove it.
 
         A styled shapes layer holds the element's geometry as it was when the
         layer was built. A save or reload event does not say what changed, so
@@ -615,11 +616,13 @@ class ViewerWidget(QWidget):
         place, with `ViewerAdapter.rebuild_styled_shapes_layer()`. The primary
         layer is left alone: Shapes Annotation keeps it in sync.
 
-        As for a restyle after a table change, a rebuild that succeeds clears
-        the row's warning and shows no status card, and a failed one keeps the
-        old layer and shows the error as the row's warning. A failure does not
-        stop the rebuild of the element's other styled layers. A card with a
-        membership error is skipped: it shows that error already.
+        A rebuild that succeeds clears the row's warning and shows no status
+        card. A layer whose rebuild fails is removed: it would keep the
+        geometry from before the write, and a later restyle would color that
+        geometry with the rows of the new element. One status card names the
+        removed layers and their errors. A failure does not stop the rebuild
+        of the element's other styled layers. A card with a membership error
+        is skipped: it shows that error already.
         """
         card = self._find_card(shapes_name)
         sdata = self._app_state.sdata
@@ -641,13 +644,20 @@ class ViewerWidget(QWidget):
                 style_specs.append(binding.style_spec)
 
         adapter = self._app_state.viewer_adapter
+        failures: list[tuple[StyleSpec, str]] = []
         for style_spec in style_specs:
             try:
                 adapter.rebuild_styled_shapes_layer(sdata, shapes_name, coordinate_system, style_spec=style_spec)
             except ValueError as error:
-                card.set_styled_source_warning(style_spec, str(error))
+                adapter.remove_styled_shapes_layer(sdata, shapes_name, coordinate_system, style_spec=style_spec)
+                failures.append((style_spec, str(error)))
                 continue
             card.set_styled_source_warning(style_spec, None)
+        if failures:
+            self._apply_status_card_spec(
+                self.global_action_feedback_label,
+                build_styled_shapes_removed_card_spec(shapes_name, failures),
+            )
 
     def _open_spatialdata(self, _checked: bool = False) -> None:
         selected_path = QFileDialog.getExistingDirectory(
@@ -764,7 +774,8 @@ class ViewerWidget(QWidget):
         their rows are carried over to the new cards, by shapes name and spec.
         A warning whose layer is no longer loaded is dropped. Afterwards,
         `_rebuild_styled_shapes_layers(...)` replaces the styled layers of the
-        written element, and sets or clears their warnings. The full refresh,
+        written element and clears their warnings, or removes the layers it
+        cannot rebuild. The full refresh,
         after a coordinate-system change or a new SpatialData object, drops
         every warning instead.
 

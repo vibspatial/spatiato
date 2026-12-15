@@ -2198,13 +2198,16 @@ class ViewerAdapter(QObject):
         rendered as `Points`. The layer that was active stays active; when that
         was the old layer, the replacement becomes active.
 
-        Unlike removing the layer and loading the source again, a failure
-        keeps the old layer, and the layer list and the card never see the
-        source missing.
+        Unlike removing the layer and loading the source again, the layer list
+        and the card never see the source missing.
 
-        A failure keeps the old layer and its binding. A failed build or
-        coloring adds nothing to the viewer. A failed insertion, registration
-        or removal of the old layer removes the replacement again.
+        A failure leaves the viewer as it was, with the old layer and its
+        binding. A failed build or coloring adds nothing to the viewer, and a
+        failed insertion, registration or removal of the old layer removes the
+        replacement again. The old layer still shows the geometry from before
+        the write, and its binding maps rendered rows to the rows of that
+        geometry, so a later restyle would color it with the values of other
+        rows. The caller should remove it, as the Viewer widget does.
 
         As in `replace_primary_shapes_layer()`, `shapes_layers_changed` is
         emitted at most once, after the old layer is removed, so a consumer

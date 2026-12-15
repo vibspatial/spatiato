@@ -211,6 +211,28 @@ def build_styled_shapes_card_spec(
     )
 
 
+def build_styled_shapes_removed_card_spec(
+    shapes_name: str,
+    failures: Sequence[tuple[ShapeColumnColorSourceSpec | TableColorSourceSpec, str]],
+) -> _ViewerStatusCardSpec:
+    """Report the colored layers of one shapes element that a save or reload could not rebuild, and removed.
+
+    `failures` holds the spec of each removed layer with the error of its rebuild.
+    """
+    display_name, was_shortened = format_feedback_identifier(shapes_name)
+    summary = 'Could not rebuild {count} colored layer(s) of shapes element "{name}" after it was saved or reloaded.'
+    lines = [summary.format(count=len(failures), name=display_name)]
+    for style_spec, message in failures:
+        lines.append(f'Removed "{style_spec.source_label}": {message}')
+    lines.append("Pick a removed source again once its data matches the shapes.")
+    return _ViewerStatusCardSpec(
+        title="Colored Layer Removed" if len(failures) == 1 else "Colored Layers Removed",
+        lines=tuple(lines),
+        kind="warning",
+        tooltip_message=summary.format(count=len(failures), name=shapes_name) if was_shortened else None,
+    )
+
+
 def build_image_loaded_card_spec(
     image_name: str,
     result: ImageLoadResult,

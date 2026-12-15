@@ -5684,11 +5684,14 @@ def test_viewer_widget_shapes_save_or_reload_keeps_the_row_warnings_of_loaded_la
 
     new_cards = {card.shapes_name: card for card in widget.shape_cards}
     assert all(new_cards[shapes_name] is not card for shapes_name, card in cards.items())
-    # The other element's warnings are carried over. The saved element's layer
-    # is rebuilt, and the rebuild fails as the Fill change did: its column still
-    # holds only missing values. So its warning is set again, with the same message.
-    assert {shapes_name: card.styled_source_warnings for shapes_name, card in new_cards.items()} == warnings
+    # The other element's warning is carried over.
+    assert new_cards["nuclei"].styled_source_warnings == warnings["nuclei"]
     assert new_cards["nuclei"].styled_rows[0].warning_message == warnings["nuclei"][_shape_column("score")]
+    # The saved element's layer is rebuilt, and the rebuild fails as the Fill change
+    # did: its column still holds only missing values. So the layer is removed, and
+    # with it its row and its warning.
+    assert len(new_cards["cells"].styled_rows) == 0
+    assert new_cards["cells"].styled_source_warnings == {}
 
 
 def test_viewer_widget_full_refresh_drops_the_shapes_row_warnings(qtbot) -> None:
@@ -5797,7 +5800,7 @@ def test_viewer_widget_shapes_save_or_reload_rebuilds_the_styled_layers_of_the_e
     assert widget.global_action_feedback_label.text() == feedback
 
 
-def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_unless_the_table_has_rows_of_deleted_shapes(
+def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_or_removes_it_when_the_table_has_rows_of_deleted_shapes(
     qtbot,
 ) -> None:
     sdata = _make_table_backed_shapes_sdata()
@@ -5805,7 +5808,6 @@ def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_unless_the_tabl
     _add_color_source(card, "obs_column", "cell_type")
     _add_shape_column(card, "score")
     table_layer, score_layer = viewer.layers
-    feedback = widget.global_action_feedback_label.text()
 
     # A save that adds a shape, which has no table row.
     sdata.shapes["cells"] = _make_table_backed_shapes_element(["cell_1", "cell_2", "cell_3"])
@@ -5822,27 +5824,34 @@ def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_unless_the_tabl
     _emit_cells_written(widget, sdata)
 
     new_card = widget.shape_cards[0]
-    # The table-backed layer keeps its old geometry, and its row shows the table's error.
-    assert viewer.layers[0] is rebuilt_table_layer
-    assert len(rebuilt_table_layer.data) == 3
-    assert "not present" in new_card.styled_source_warnings[_TABLE_CELL_TYPE]
-    assert new_card.styled_rows[0].warning_message == new_card.styled_source_warnings[_TABLE_CELL_TYPE]
+    # The table-backed layer cannot be rebuilt, so it is removed, and with it its row.
+    assert rebuilt_table_layer not in viewer.layers
+    assert [row.binding.style_spec for row in new_card.styled_rows] == [_shape_column("score")]
     # The failure does not stop the element's shapes-column layer from being rebuilt.
-    assert viewer.layers[1] is not rebuilt_score_layer
+    assert len(viewer.layers) == 1
+    assert viewer.layers[0] is not rebuilt_score_layer
+    assert len(viewer.layers[0].data) == 2
+    assert new_card.styled_source_warnings == {}
+    # One status card names the removed layer and the table's error.
+    feedback = widget.global_action_feedback_label.text()
+    assert "Colored Layer Removed" in feedback
+    assert "not present" in feedback
+
+    # Once the table no longer has a row for `cell_1`, the source can be picked again.
+    table = sdata.tables["table"]
+    sdata.tables["table"] = table[(table.obs["instance_id"] != "cell_1").to_numpy()].copy()
+    _add_color_source(new_card, "obs_column", "cell_type")
+
+    assert len(viewer.layers) == 2
     assert len(viewer.layers[1].data) == 2
-    assert _shape_column("score") not in new_card.styled_source_warnings
-    # A failed rebuild shows only the row warning.
-    assert widget.global_action_feedback_label.text() == feedback
 
 
-def test_viewer_widget_shapes_reload_without_the_colored_column_keeps_the_layer_and_shows_the_row_warning(
+def test_viewer_widget_shapes_reload_without_the_colored_column_removes_the_layer_and_shows_a_status_card(
     qtbot,
 ) -> None:
     sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
     viewer, widget, card = _show_shapes_card(qtbot, sdata)
     _add_shape_column(card, "score")
-    layer = viewer.layers[0]
-    feedback = widget.global_action_feedback_label.text()
     # A save in Shapes Annotation keeps every column, but a reload can lose one
     # when the store changed on disk. `drop` keeps the element's transformations.
     sdata.shapes["cells"] = sdata.shapes["cells"].drop(columns=["score"])
@@ -5852,10 +5861,12 @@ def test_viewer_widget_shapes_reload_without_the_colored_column_keeps_the_layer_
     )
 
     new_card = widget.shape_cards[0]
-    assert list(viewer.layers) == [layer]
-    assert "score" in new_card.styled_source_warnings[_shape_column("score")]
-    assert new_card.styled_rows[0].warning_message == new_card.styled_source_warnings[_shape_column("score")]
-    assert widget.global_action_feedback_label.text() == feedback
+    assert list(viewer.layers) == []
+    assert len(new_card.styled_rows) == 0
+    assert new_card.styled_source_warnings == {}
+    feedback = widget.global_action_feedback_label.text()
+    assert "Colored Layer Removed" in feedback
+    assert "score" in feedback
 
 
 def test_viewer_widget_shapes_save_clears_the_warning_of_a_layer_it_rebuilds(qtbot) -> None:

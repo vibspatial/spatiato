@@ -13,6 +13,7 @@ from spatiato.widgets.viewer.status_card import (
     build_primary_shapes_loaded_card_spec,
     build_styled_labels_card_spec,
     build_styled_shapes_card_spec,
+    build_styled_shapes_removed_card_spec,
     build_viewer_error_card_spec,
     build_viewer_feedback_card_spec,
 )
@@ -316,6 +317,38 @@ def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> Non
 
     assert shapes_name not in spec.lines[0]
     assert spec.tooltip_message == f'Created colored layer "column: cell_type" on shapes element "{shapes_name}".'
+
+
+def test_build_styled_shapes_removed_card_spec_names_each_removed_layer_and_its_error() -> None:
+    spec = build_styled_shapes_removed_card_spec("cells", [(_obs_source("cell_type"), "Table `table` is stale.")])
+
+    assert spec.title == "Colored Layer Removed"
+    assert spec.kind == "warning"
+    assert spec.lines == (
+        'Could not rebuild 1 colored layer(s) of shapes element "cells" after it was saved or reloaded.',
+        'Removed "obs: cell_type": Table `table` is stale.',
+        "Pick a removed source again once its data matches the shapes.",
+    )
+    assert spec.tooltip_message is None
+
+    spec = build_styled_shapes_removed_card_spec(
+        "cells",
+        [(_obs_source("cell_type"), "first error"), (_shape_column_source("score"), "second error")],
+    )
+
+    assert spec.title == "Colored Layers Removed"
+    assert spec.lines[1:3] == ('Removed "obs: cell_type": first error', 'Removed "column: score": second error')
+
+
+def test_build_styled_shapes_removed_card_spec_uses_tooltip_for_shortened_names() -> None:
+    shapes_name = "shapes_" + "x" * 80
+
+    spec = build_styled_shapes_removed_card_spec(shapes_name, [(_shape_column_source("score"), "error")])
+
+    assert shapes_name not in spec.lines[0]
+    assert spec.tooltip_message == (
+        f'Could not rebuild 1 colored layer(s) of shapes element "{shapes_name}" after it was saved or reloaded.'
+    )
 
 
 def test_build_image_loaded_card_spec_reports_overlay_channels() -> None:
