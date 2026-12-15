@@ -1,0 +1,73 @@
+# Development setup
+
+How to set up a development environment, run spatiato from source, and run
+the tests. The other files in this folder describe the design of individual
+workflows.
+
+## Environment
+
+Create the development environment in `.venv` with
+[uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync --python 3.13 --locked --extra dev
+```
+
+`--locked` installs the exact versions from `uv.lock`, and stops with an error
+if `uv.lock` no longer matches `pyproject.toml`.
+
+## Run napari
+
+```bash
+source .venv/bin/activate
+napari
+```
+
+The widgets are in **Plugins → spatiato**: Viewer, Annotation, Feature
+Extraction, Object Classification and Image Histogram.
+
+## Debug script
+
+[`scripts/debug_widget.py`](../../scripts/debug_widget.py) writes the
+`blobs_multi_region` example dataset to a temporary zarr store, loads it into
+napari, and docks the spatiato widgets. Use it to reproduce widget behavior
+quickly:
+
+```bash
+source .venv/bin/activate
+python scripts/debug_widget.py
+```
+
+## Tests
+
+Run the tests in parallel:
+
+```bash
+.venv/bin/pytest -q -n auto
+```
+
+### Real-OpenGL renderer qualification
+
+The tiled-points renderer has one opt-in test on a real canvas,
+[`tests/viewer/tiled_points/vispy/test_real_canvas.py`](../../tests/viewer/tiled_points/vispy/test_real_canvas.py).
+It creates a real canvas, compiles and runs the custom shaders, and compares
+the framebuffer with standard VisPy markers. Ordinary test runs skip it,
+because it needs a working Qt, VisPy and OpenGL environment; the focused
+renderer unit tests still run. Run it explicitly with:
+
+```bash
+SPATIATO_RUN_REAL_GL_TESTS=1 \
+.venv/bin/pytest -q tests/viewer/tiled_points/vispy/test_real_canvas.py
+```
+
+## Design notes
+
+- [`classifier.md`](classifier.md): object classification, training,
+  prediction and export.
+- [`feature_extraction.md`](feature_extraction.md): feature extraction into an
+  existing feature key.
+- [`labels_coloring.md`](labels_coloring.md): coloring and rendering labels
+  layers.
+- [`styled_layers.md`](styled_layers.md): loading, restyling and removing
+  styled layers.
+- [`table_state.md`](table_state.md): table state, Write and Reload.
