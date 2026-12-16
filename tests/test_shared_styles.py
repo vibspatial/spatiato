@@ -82,7 +82,7 @@ def test_compact_combo_box_uses_placeholder_text_when_current_index_is_unbound(q
     assert combo.toolTip() == ""
 
 
-def test_compact_line_edit_without_preferred_contents_length_keeps_qt_width_hint(qtbot) -> None:
+def test_compact_line_edit_default_preferred_contents_length_keeps_qt_width_hint(qtbot) -> None:
     line_edit = CompactLineEdit()
     plain_line_edit = QLineEdit()
     qtbot.addWidget(line_edit)

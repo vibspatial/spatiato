@@ -157,6 +157,8 @@ SECONDARY_BUTTON_STYLESHEET = (
     f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; }}"
 )
 _INLINE_BACKTICK_RE = re.compile(r"`([^`]+)`")
+# QLineEdit.sizeHint makes room for this many "x" characters of text.
+_QT_LINE_EDIT_HINT_CHARACTERS = 17
 
 
 def validate_status_card_kind(kind: str) -> StatusCardKind:
@@ -397,34 +399,28 @@ class CompactComboBox(QComboBox):
         self.setToolTip(format_tooltip(current_text) if elided_text != current_text else "")
 
 
-# QLineEdit.sizeHint makes room for this many "x" characters of text.
-_QT_LINE_EDIT_HINT_CHARACTERS = 17
-
-
 class CompactLineEdit(QLineEdit):
-    """Line edit whose width hint makes room for fewer characters than Qt's.
+    """Line edit whose width hint can make room for fewer characters than Qt's.
 
-    With `preferred_contents_length`, the width hint makes room for that many
-    "x" characters instead of Qt's 17, so a form of several fields fits a narrow
-    dock also with a wide default font. The line edit still grows into the
-    width its layout gives it. With None, the hint is Qt's.
+    The width hint makes room for `preferred_contents_length` "x" characters.
+    Below Qt's 17, a form of several fields fits a narrow dock also with a wide
+    default font. The default, 17, and larger values give Qt's own hint. The line
+    edit still grows into the width its layout gives it.
     """
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
-        preferred_contents_length: int | None = None,
+        preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
     ) -> None:
-        if preferred_contents_length is not None and preferred_contents_length < 1:
+        if preferred_contents_length < 1:
             raise ValueError("preferred_contents_length must be at least 1.")
         super().__init__(parent)
         self._preferred_contents_length = preferred_contents_length
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
-        if self._preferred_contents_length is None:
-            return hint
         removed_characters = max(0, _QT_LINE_EDIT_HINT_CHARACTERS - self._preferred_contents_length)
         return QSize(hint.width() - self.fontMetrics().horizontalAdvance("x") * removed_characters, hint.height())
 
@@ -436,7 +432,7 @@ class CompleterPopupLineEdit(CompactLineEdit):
         self,
         parent: QWidget | None = None,
         *,
-        preferred_contents_length: int | None = None,
+        preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
     ) -> None:
         super().__init__(parent, preferred_contents_length=preferred_contents_length)
         self._show_completion_popup_on_entry = False
