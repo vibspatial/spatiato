@@ -12,6 +12,7 @@ import spatiato.widgets.viewer.widget as viewer_widget_module
 from spatiato._app_state import (
     CoordinateSystemChangedEvent,
     CoordinateSystemChangeRequest,
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementWrittenEvent,
     SpatiatoAppState,
     TableBusyError,
@@ -87,6 +88,14 @@ class DummyCoordinateSystemChangeParticipant:
         self._callback = callback
 
     def prepare_coordinate_system_change(self, request: CoordinateSystemChangeRequest) -> bool:
+        return self._callback(request)
+
+
+class DummyPrimaryShapesLayerRemovalParticipant:
+    def __init__(self, callback: Callable[[PrimaryShapesLayerRemovalRequest], bool]) -> None:
+        self._callback = callback
+
+    def prepare_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
         return self._callback(request)
 
 
@@ -585,6 +594,44 @@ def test_spatiato_app_state_coordinate_participant_runs_once_before_commit_and_s
         state.register_coordinate_system_change_participant(other_participant)
     assert state.unregister_coordinate_system_change_participant(participant) is True
     state.register_coordinate_system_change_participant(other_participant)
+
+
+def test_spatiato_app_state_primary_shapes_layer_removal_returns_the_participant_answer(sdata_blobs) -> None:
+    state = SpatiatoAppState()
+    request = PrimaryShapesLayerRemovalRequest(
+        sdata=sdata_blobs,
+        shapes_name="blobs_polygons",
+        coordinate_system="global",
+        layer=object(),
+    )
+
+    # Without a participant, nothing asks and the layer may be removed.
+    assert state.request_primary_shapes_layer_removal(request) is True
+
+    requests: list[PrimaryShapesLayerRemovalRequest] = []
+    answers = [False, True]
+    participant = DummyPrimaryShapesLayerRemovalParticipant(lambda request: requests.append(request) or answers.pop(0))
+    state.register_primary_shapes_layer_removal_participant(participant)
+
+    assert state.request_primary_shapes_layer_removal(request) is False
+    assert state.request_primary_shapes_layer_removal(request) is True
+    assert requests == [request, request]
+
+
+def test_spatiato_app_state_primary_shapes_layer_removal_participant_supports_identity_safe_teardown() -> None:
+    state = SpatiatoAppState()
+    participant = DummyPrimaryShapesLayerRemovalParticipant(lambda _request: True)
+    other_participant = DummyPrimaryShapesLayerRemovalParticipant(lambda _request: True)
+    state.register_primary_shapes_layer_removal_participant(participant)
+    # Registering the same participant again changes nothing.
+    state.register_primary_shapes_layer_removal_participant(participant)
+
+    assert state.unregister_primary_shapes_layer_removal_participant(other_participant) is False
+    with pytest.raises(RuntimeError, match="already registered"):
+        state.register_primary_shapes_layer_removal_participant(other_participant)
+    assert state.unregister_primary_shapes_layer_removal_participant(participant) is True
+    state.register_primary_shapes_layer_removal_participant(other_participant)
+    assert state._primary_shapes_layer_removal_participant is other_participant
 
 
 def test_spatiato_app_state_set_sdata_keeps_previous_coordinate_system_when_still_valid(monkeypatch) -> None:

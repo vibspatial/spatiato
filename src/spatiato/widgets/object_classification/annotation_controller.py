@@ -404,6 +404,7 @@ class AnnotationController:
         except (AttributeError, TypeError, ValueError):
             return
 
+
 def _get_positive_selected_label(layer: Any) -> int | None:
     selected_label = getattr(layer, "selected_label", 0)
     instance_id = int(selected_label)

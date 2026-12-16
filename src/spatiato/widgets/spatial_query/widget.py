@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
 )
 
 from spatiato._app_state import (
+    SPATIAL_QUERY_ANNOTATION_SOURCE,
     ShapesElementReloadedEvent,
     SpatiatoAppState,
     TableBusyStateChangedEvent,
@@ -203,7 +204,6 @@ _OBJECT_CLASSIFICATION_COLUMNS = frozenset((USER_CLASS_COLUMN, PRED_CLASS_COLUMN
 _INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QLineEdit, QSpinBox")
 _FIELD_MIN_WIDTH = 180
 CANONICAL_CENTERS_SOURCE = "spatial_query_canonical_centers"
-SPATIAL_QUERY_ANNOTATION_SOURCE = "spatial_query_annotation"
 
 
 class SpatialQuery(QWidget):

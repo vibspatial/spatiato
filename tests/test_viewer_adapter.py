@@ -19,6 +19,7 @@ from spatialdata.transformations import Affine, Identity
 from xarray import DataArray
 
 import spatiato.viewer._styling as styling_module
+import spatiato.viewer.adapter as adapter_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato._points_value_index import PointsValueSelection
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
@@ -69,6 +70,13 @@ class DummyLayers(list):
         )
 
     def _select_only(self, layer: object) -> None:
+        self.selection.active = layer
+
+    def insert(self, index: int, layer: object) -> None:
+        # As napari's layer list, emit `inserted` and make the inserted layer
+        # active; `list.insert` does neither.
+        super().insert(index, layer)
+        self.events.inserted.emit(layer)
         self.selection.active = layer
 
     def remove(self, layer: object) -> None:
@@ -369,7 +377,7 @@ def register_membership_layer(
             sdata=sdata,
             labels_name="blobs_labels",
             coordinate_system=coordinate_system,
-            labels_role=role,
+            role=role,
             style_spec=labels_style_spec,
         )
         return
@@ -382,7 +390,7 @@ def register_membership_layer(
         sdata=sdata,
         shapes_name="cell_boundaries",
         coordinate_system=coordinate_system,
-        shapes_role=role,
+        role=role,
         style_spec=shapes_style_spec,
     )
 
@@ -431,7 +439,7 @@ def test_layer_binding_registry_replace_binding_replaces_the_binding_of_a_regist
         layer,
         element_name="cell_boundaries",
         coordinate_system="global",
-        shapes_role="styled",
+        role="styled",
         style_spec=ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type"),
     )
     replacement = replace(binding, fill=True)
@@ -452,18 +460,18 @@ def test_layer_binding_registry_replace_binding_rejects_a_layer_without_a_bindin
 
 
 @pytest.mark.parametrize(
-    ("shapes_role", "shapes_rendering_mode"),
+    ("role", "shapes_rendering_mode"),
     [
         pytest.param("primary", "shapes", id="primary"),
         pytest.param("styled", "points", id="rendered-as-points"),
     ],
 )
 def test_shapes_layer_binding_rejects_fill_unless_styled_and_rendered_as_shapes(
-    shapes_role: str,
+    role: str,
     shapes_rendering_mode: str,
 ) -> None:
     style_spec = None
-    if shapes_role == "styled":
+    if role == "styled":
         style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
 
     with pytest.raises(ValueError, match="fill"):
@@ -471,7 +479,7 @@ def test_shapes_layer_binding_rejects_fill_unless_styled_and_rendered_as_shapes(
             layer=make_shapes_layer(),
             element_name="cell_boundaries",
             coordinate_system="global",
-            shapes_role=shapes_role,
+            role=role,
             shapes_rendering_mode=shapes_rendering_mode,
             style_spec=style_spec,
             fill=True,
@@ -551,7 +559,7 @@ def test_layer_binding_registry_tracks_shapes_identity() -> None:
     assert binding.element_name == "cell_boundaries"
     assert binding.element_type == "shapes"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.shapes_rendering_mode == "shapes"
     assert binding.style_spec is None
     assert binding.source_row_id_by_rendered_row == (0,)
@@ -566,7 +574,7 @@ def test_layer_binding_registry_tracks_shapes_identity() -> None:
     assert "skipped_geometry_count" not in layer.metadata
 
 
-def test_layer_binding_registry_tracks_shapes_role_and_style_spec() -> None:
+def test_layer_binding_registry_tracks_the_role_and_style_spec_of_a_shapes_binding() -> None:
     registry = LayerBindingRegistry()
     layer = make_shapes_layer()
     style_spec = ShapeColumnColorSourceSpec(
@@ -578,24 +586,24 @@ def test_layer_binding_registry_tracks_shapes_role_and_style_spec() -> None:
         layer,
         element_name="cell_boundaries",
         coordinate_system="global",
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
         source_row_id_by_rendered_row=(0,),
         source_shapes_index_feature_name="cell_id",
     )
 
     assert isinstance(binding, ShapesLayerBinding)
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.shapes_rendering_mode == "shapes"
     assert binding.style_spec == style_spec
     assert binding.source_row_id_by_rendered_row == (0,)
     assert registry.find_bindings(
         element_name="cell_boundaries",
         element_type="shapes",
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
     ) == [binding]
-    assert "shapes_role" not in layer.metadata
+    assert "role" not in layer.metadata
     assert "style_spec" not in layer.metadata
     assert "style_source_kind" not in layer.metadata
     assert "style_value_key" not in layer.metadata
@@ -615,7 +623,7 @@ def test_layer_binding_registry_tracks_table_backed_shapes_style_spec() -> None:
         layer,
         element_name="cell_boundaries",
         coordinate_system="global",
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
         source_row_id_by_rendered_row=(0,),
         source_shapes_index_feature_name="cell_id",
@@ -625,7 +633,7 @@ def test_layer_binding_registry_tracks_table_backed_shapes_style_spec() -> None:
     assert registry.find_bindings(
         element_name="cell_boundaries",
         element_type="shapes",
-        shapes_role="styled",
+        role="styled",
         style_spec=style_spec,
     ) == [binding]
 
@@ -642,7 +650,7 @@ def test_shapes_layer_binding_rejects_invalid_role_style_spec_combinations() -> 
             layer=layer,
             element_name="cell_boundaries",
             coordinate_system="global",
-            shapes_role="primary",
+            role="primary",
             style_spec=style_spec,
         )
 
@@ -651,7 +659,7 @@ def test_shapes_layer_binding_rejects_invalid_role_style_spec_combinations() -> 
             layer=layer,
             element_name="cell_boundaries",
             coordinate_system="global",
-            shapes_role="styled",
+            role="styled",
         )
 
 
@@ -668,7 +676,7 @@ def test_labels_layer_binding_rejects_invalid_role_style_spec_combinations() -> 
             layer=layer,
             element_name="blobs_labels",
             coordinate_system="global",
-            labels_role="primary",
+            role="primary",
             style_spec=style_spec,
         )
 
@@ -677,7 +685,16 @@ def test_labels_layer_binding_rejects_invalid_role_style_spec_combinations() -> 
             layer=layer,
             element_name="blobs_labels",
             coordinate_system="global",
-            labels_role="styled",
+            role="styled",
+        )
+
+    with pytest.raises(ValueError, match="only be styled by a table color source"):
+        LabelsLayerBinding(
+            layer=layer,
+            element_name="blobs_labels",
+            coordinate_system="global",
+            role="styled",
+            style_spec=ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type"),  # type: ignore[arg-type]
         )
 
 
@@ -693,7 +710,32 @@ def test_points_layer_binding_rejects_empty_index_column() -> None:
         )
 
 
-def test_layer_binding_registry_tracks_labels_role_and_style_spec() -> None:
+def test_layer_binding_registry_finds_primary_labels_and_shapes_bindings_by_role() -> None:
+    registry = LayerBindingRegistry()
+    labels_binding = registry.register_labels_layer(
+        make_labels_layer(sdata=SimpleNamespace(labels={"blobs_labels": np.zeros((2, 2), dtype=np.int32)})),
+        element_name="blobs_labels",
+        coordinate_system="global",
+    )
+    shapes_binding = registry.register_shapes_layer(
+        make_shapes_layer(),
+        element_name="cell_boundaries",
+        coordinate_system="global",
+    )
+    registry.register_shapes_layer(
+        make_shapes_layer(),
+        element_name="cell_boundaries",
+        coordinate_system="global",
+        role="styled",
+        style_spec=ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type"),
+    )
+    # An image binding has no role, so a role filter never matches it.
+    registry.register_image_layer(make_image_layer(name="raw image"), element_name="blobs_image")
+
+    assert registry.find_bindings(role="primary") == [labels_binding, shapes_binding]
+
+
+def test_layer_binding_registry_tracks_the_role_and_style_spec_of_a_labels_binding() -> None:
     registry = LayerBindingRegistry()
     layer = make_labels_layer(sdata=SimpleNamespace(labels={"blobs_labels": np.zeros((2, 2), dtype=np.int32)}))
     style_spec = TableColorSourceSpec(
@@ -706,20 +748,20 @@ def test_layer_binding_registry_tracks_labels_role_and_style_spec() -> None:
         layer,
         element_name="blobs_labels",
         coordinate_system="global",
-        labels_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
 
     assert isinstance(binding, LabelsLayerBinding)
-    assert binding.labels_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == style_spec
     assert registry.find_bindings(
         element_name="blobs_labels",
         element_type="labels",
-        labels_role="styled",
+        role="styled",
         style_spec=style_spec,
     ) == [binding]
-    assert "labels_role" not in layer.metadata
+    assert "role" not in layer.metadata
     assert "style_spec" not in layer.metadata
     assert "style_table_name" not in layer.metadata
     assert "style_source_kind" not in layer.metadata
@@ -792,7 +834,7 @@ def test_viewer_adapter_primary_labels_lookup_ignores_styled_variants(sdata_blob
         sdata=sdata_blobs,
         labels_name="blobs_labels",
         coordinate_system="global",
-        labels_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
 
@@ -1151,7 +1193,7 @@ def test_viewer_adapter_create_empty_primary_shapes_layer_registers_and_styles_l
     assert isinstance(binding, ShapesLayerBinding)
     assert binding.element_name == "new_regions"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.shapes_rendering_mode == "shapes"
     assert binding.style_spec is None
 
@@ -1729,11 +1771,11 @@ def test_viewer_adapter_ensure_labels_loaded_adds_layer_and_registers_binding(sd
     assert binding.element_name == "blobs_labels"
     assert binding.element_type == "labels"
     assert binding.coordinate_system == "global"
-    assert binding.labels_role == "primary"
+    assert binding.role == "primary"
     assert "element_name" not in layer.metadata
     assert "element_type" not in layer.metadata
     assert "coordinate_system" not in layer.metadata
-    assert "labels_role" not in layer.metadata
+    assert "role" not in layer.metadata
     assert "sdata" not in layer.metadata
     assert "_current_cs" not in layer.metadata
     assert labels_events == ["changed"]
@@ -1759,7 +1801,7 @@ def test_viewer_adapter_primary_labels_signal_ignores_styled_bindings(sdata_blob
         sdata=sdata_blobs,
         labels_name="blobs_labels",
         coordinate_system="global",
-        labels_role="styled",
+        role="styled",
         style_spec=style_spec,
     )
     assert labels_events == []
@@ -2136,7 +2178,7 @@ def test_viewer_adapter_ensure_styled_labels_loaded_creates_registered_overlay_w
     assert isinstance(result.layer.colormap, CompactLabelColormap)
     binding = adapter.layer_bindings.get_binding(result.layer)
     assert isinstance(binding, LabelsLayerBinding)
-    assert binding.labels_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == style_spec
     assert "style_table_name" not in result.layer.metadata
     assert "style_source_kind" not in result.layer.metadata
@@ -2218,6 +2260,42 @@ def test_viewer_adapter_get_loaded_styled_labels_layers_filters_by_style_spec(sd
     ]
 
 
+def test_viewer_adapter_get_loaded_labels_layers_returns_every_layer_of_the_element_in_viewer_order(
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    instance_spec = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="instance_id")
+    var_spec = TableColorSourceSpec(table_name="table", source_kind="var", value_key="channel_0_sum")
+    primary_layer = adapter.ensure_labels_loaded(sdata_blobs, "blobs_labels", "global").layer
+    instance_layer = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", instance_spec).layer
+    var_layer = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", var_spec).layer
+    other_element_layer = adapter.ensure_labels_loaded(sdata_blobs, "blobs_multiscale_labels", "global").layer
+    local_layer = Labels(np.zeros((8, 8), dtype=np.int32), name="blobs_labels local")
+    viewer.add_layer(local_layer)
+    adapter.register_labels_layer(local_layer, sdata=sdata_blobs, labels_name="blobs_labels", coordinate_system="local")
+    # Registered, but not added to the viewer.
+    adapter.register_labels_layer(
+        Labels(np.zeros((8, 8), dtype=np.int32), name="not in viewer"),
+        sdata=sdata_blobs,
+        labels_name="blobs_labels",
+        coordinate_system="global",
+    )
+    viewer.layers[:] = [var_layer, other_element_layer, primary_layer, local_layer, instance_layer]
+
+    assert adapter.get_loaded_labels_layers(sdata_blobs, "blobs_labels", "global") == [
+        var_layer,
+        primary_layer,
+        instance_layer,
+    ]
+    assert adapter.get_loaded_labels_layers(sdata_blobs, "blobs_labels") == [
+        var_layer,
+        primary_layer,
+        local_layer,
+        instance_layer,
+    ]
+
+
 def test_viewer_adapter_remove_styled_labels_layer_removes_only_the_matching_variant(sdata_blobs) -> None:
     viewer = DummyViewer()
     adapter = ViewerAdapter(viewer)
@@ -2261,7 +2339,7 @@ def test_viewer_adapter_remove_styled_labels_layer_rejects_two_layers_for_one_so
             sdata=sdata_blobs,
             labels_name="blobs_labels",
             coordinate_system="global",
-            labels_role="styled",
+            role="styled",
             style_spec=style_spec,
         )
 
@@ -2325,6 +2403,22 @@ def test_viewer_adapter_ensure_styled_labels_loaded_keeps_the_layer_when_a_resty
     assert list(viewer.layers) == [first.layer]
     assert adapter.layer_bindings.get_binding(first.layer) is binding
     assert events == []
+
+
+def test_viewer_adapter_ensure_styled_labels_loaded_keeps_a_renamed_layer_name_on_restyle(sdata_blobs) -> None:
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="instance_id")
+    first = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", style_spec)
+
+    assert first.layer.name == "blobs_labels[obs: instance_id]"
+
+    first.layer.name = "my instances"
+    second = adapter.ensure_styled_labels_loaded(sdata_blobs, "blobs_labels", "global", style_spec)
+
+    assert second.layer is first.layer
+    assert second.created is False
+    assert second.layer.name == "my instances"
 
 
 def test_viewer_adapter_styled_labels_layer_keeps_its_colors_when_added_to_a_napari_viewer(sdata_blobs) -> None:
@@ -2798,7 +2892,7 @@ def test_viewer_adapter_ensure_shapes_loaded_adds_polygon_layer_and_registers_bi
     assert binding.element_name == "blobs_polygons"
     assert binding.element_type == "shapes"
     assert binding.coordinate_system == "global"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.style_spec is None
     assert binding.source_row_id_by_rendered_row == expected_source_row_ids
     assert binding.source_shapes_index_feature_name == "index"
@@ -2827,6 +2921,121 @@ def test_viewer_adapter_shapes_replacement_restores_name_after_duplicate_add(sda
     assert replacement.layer in viewer.layers
     assert replacement.layer.name == "blobs_polygons"
     assert len(viewer.layers) == 1
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_shapes_layers_changed_once_after_the_swap() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events: list[str] = []
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.primary_shapes_layer_registered.connect(lambda _binding: events.append("registered"))
+    adapter.shapes_layers_changed.connect(lambda: events.append("shapes"))
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+
+    replacement_layer = adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global").layer
+
+    # Only the membership signal waits for the old layer's removal; the registration signal does not.
+    assert events == ["registered", "shapes"]
+    # A consumer that re-queries the layers on the signal finds only the replacement.
+    assert layers_seen_on_signal == [[replacement_layer]]
+    assert previous_layer not in viewer.layers
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_nothing_when_the_build_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+
+    def fail_build(*args, **kwargs):
+        del args, kwargs
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(adapter_module, "_build_shapes_layer", fail_build)
+
+    with pytest.raises(ValueError, match="build failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    assert list(viewer.layers) == [previous_layer]
+    assert events == []
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_nothing_when_the_registration_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+
+    def fail_register(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(adapter, "register_shapes_layer", fail_register)
+
+    with pytest.raises(RuntimeError, match="registration failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    assert list(viewer.layers) == [previous_layer]
+    assert get_shapes_binding(adapter, previous_layer).role == "primary"
+    assert events == []
+
+
+def test_viewer_adapter_replace_primary_shapes_layer_emits_once_when_removing_the_old_layer_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    previous_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    events = record_membership_signals(adapter)
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+    remove_layer = adapter._remove_layer_from_viewer_and_registry
+
+    def fail_to_remove_previous_layer(layer):
+        if layer is previous_layer:
+            raise RuntimeError("removal failed")
+        remove_layer(layer)
+
+    monkeypatch.setattr(adapter, "_remove_layer_from_viewer_and_registry", fail_to_remove_previous_layer)
+
+    with pytest.raises(RuntimeError, match="removal failed"):
+        adapter.replace_primary_shapes_layer(sdata, "cell_boundaries", "global")
+
+    # The replacement was registered and removed again: announced once, after it is gone.
+    assert events == ["shapes"]
+    assert layers_seen_on_signal == [[previous_layer]]
+    assert list(viewer.layers) == [previous_layer]
+
+
+def test_viewer_adapter_deferred_membership_signals_emit_each_signal_once_when_the_outermost_block_ends() -> None:
+    adapter = ViewerAdapter(DummyViewer())
+    events = record_membership_signals(adapter)
+
+    with pytest.raises(RuntimeError, match="swap failed"):
+        with adapter._deferred_membership_signals():
+            adapter._emit_membership_signal("shapes_layers_changed")
+            with adapter._deferred_membership_signals():
+                adapter._emit_membership_signal("labels_layers_changed")
+                adapter._emit_membership_signal("shapes_layers_changed")
+            assert events == []
+            raise RuntimeError("swap failed")
+
+    # Emitted once each, in the order first asked for, also when the block raises.
+    assert events == ["shapes", "labels"]
+
+    with adapter._deferred_membership_signals():
+        pass
+    adapter._emit_membership_signal("labels_layers_changed")
+
+    # A block that asks for nothing emits nothing, and after the block signals are emitted at once.
+    assert events == ["shapes", "labels", "labels"]
 
 
 def test_viewer_adapter_ensure_shapes_loaded_removes_layer_if_registration_fails(
@@ -2898,7 +3107,7 @@ def test_viewer_adapter_ensure_shapes_loaded_renders_circles_as_points(sdata_blo
     assert layer.opacity == 0.8
     binding = get_shapes_binding(adapter, layer)
     assert binding.element_type == "shapes"
-    assert binding.shapes_role == "primary"
+    assert binding.role == "primary"
     assert binding.shapes_rendering_mode == "points"
     assert binding.source_row_id_by_rendered_row == range(len(circles))
     assert tuple(layer.features["index"].to_list()) == tuple(circles.index.to_list())
@@ -3297,7 +3506,7 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_creates_registered_variant_w
     assert result.layer.name == "cell_boundaries[column: cell_type]"
     assert adapter.get_loaded_primary_shapes_layer(sdata, "cell_boundaries", "global") is None
     binding = get_shapes_binding(adapter, result.layer)
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == style_spec
     assert binding.source_row_id_by_rendered_row == (0, 1)
     assert binding.source_shapes_index_feature_name == "index"
@@ -3305,7 +3514,7 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_creates_registered_variant_w
     assert result.layer.features["cell_type"].to_list() == ["T", "B"]
     np.testing.assert_allclose(result.layer.face_color[0], (*to_rgba("#ff0000")[:3], 0.0))
     np.testing.assert_allclose(result.layer.edge_color[1], (*to_rgba("#00ff00")[:3], 1.0))
-    assert "shapes_role" not in result.layer.metadata
+    assert "role" not in result.layer.metadata
     assert "style_source_kind" not in result.layer.metadata
     assert "style_value_key" not in result.layer.metadata
     assert "style_value_kind" not in result.layer.metadata
@@ -3355,7 +3564,7 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_creates_point_backed_categor
     assert adapter.get_loaded_primary_shapes_layer(sdata, "cell_centroids", "global") is None
     assert adapter.get_loaded_styled_shapes_layer(sdata, "cell_centroids", style_spec, "global") is result.layer
     binding = get_shapes_binding(adapter, result.layer)
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.shapes_rendering_mode == "points"
     assert binding.style_spec == style_spec
     assert binding.source_row_id_by_rendered_row == range(2)
@@ -3482,7 +3691,7 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_creates_table_backed_variant
     assert result.layer.name == "cell_boundaries[obs: cell_type]"
     assert adapter.get_loaded_primary_shapes_layer(sdata, "cell_boundaries", "global") is None
     binding = get_shapes_binding(adapter, result.layer)
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == style_spec
     assert binding.source_row_id_by_rendered_row == (0, 1, 2)
     assert list(result.layer.features.columns) == ["instance_id", "cell_type"]
@@ -3521,7 +3730,7 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_creates_point_backed_table_v
     assert result.layer in viewer.layers
     assert result.layer.name == "cell_centroids[obs: cell_type]"
     binding = get_shapes_binding(adapter, result.layer)
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.shapes_rendering_mode == "points"
     assert binding.style_spec == style_spec
     assert binding.source_row_id_by_rendered_row == range(3)
@@ -3830,9 +4039,9 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_coexists_with_primary_shapes
     assert list(viewer.layers) == [primary_layer, styled_result.layer]
     primary_binding = get_shapes_binding(adapter, primary_layer)
     styled_binding = get_shapes_binding(adapter, styled_result.layer)
-    assert primary_binding.shapes_role == "primary"
+    assert primary_binding.role == "primary"
     assert primary_binding.style_spec is None
-    assert styled_binding.shapes_role == "styled"
+    assert styled_binding.role == "styled"
     assert styled_binding.style_spec == style_spec
 
 
@@ -3853,6 +4062,22 @@ def test_viewer_adapter_ensure_styled_shapes_loaded_reuses_matching_variant() ->
     assert second.created is False
     assert second.value_kind == "continuous"
     assert len(viewer.layers) == 1
+
+
+def test_viewer_adapter_ensure_styled_shapes_loaded_keeps_a_renamed_layer_name_on_restyle() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    first = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec)
+
+    assert first.layer.name == "cell_boundaries[column: score]"
+
+    first.layer.name = "my scores"
+    second = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec, fill=True)
+
+    assert second.layer is first.layer
+    assert second.layer.name == "my scores"
 
 
 def test_viewer_adapter_ensure_styled_shapes_loaded_reuses_the_layer_after_its_column_changed_kind() -> None:
@@ -3897,6 +4122,58 @@ def test_viewer_adapter_get_loaded_styled_shapes_layers_filters_by_style_spec() 
         cell_type_layer,
         score_layer,
     ]
+
+
+def test_viewer_adapter_get_loaded_shapes_layers_returns_every_layer_of_the_element_in_viewer_order() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    cell_type_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", cell_type_spec).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    other_element_layer = make_shapes_layer(name="other_shapes")
+    viewer.add_layer(other_element_layer)
+    adapter.register_shapes_layer(
+        other_element_layer, sdata=sdata, shapes_name="other_shapes", coordinate_system="global"
+    )
+    local_layer = make_shapes_layer(name="cell_boundaries local")
+    viewer.add_layer(local_layer)
+    adapter.register_shapes_layer(local_layer, sdata=sdata, shapes_name="cell_boundaries", coordinate_system="local")
+    # Registered, but not added to the viewer.
+    adapter.register_shapes_layer(
+        make_shapes_layer(name="not in viewer"),
+        sdata=sdata,
+        shapes_name="cell_boundaries",
+        coordinate_system="global",
+    )
+    viewer.layers[:] = [score_layer, other_element_layer, primary_layer, local_layer, cell_type_layer]
+
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global") == [
+        score_layer,
+        primary_layer,
+        cell_type_layer,
+    ]
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_boundaries") == [
+        score_layer,
+        primary_layer,
+        local_layer,
+        cell_type_layer,
+    ]
+
+
+def test_viewer_adapter_get_loaded_shapes_layers_includes_point_radius_layers_rendered_as_points() -> None:
+    sdata = make_colorable_point_radius_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_centroids", "global").layer
+    styled_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_centroids", "global", style_spec).layer
+
+    assert isinstance(primary_layer, Points)
+    assert isinstance(styled_layer, Points)
+    assert adapter.get_loaded_shapes_layers(sdata, "cell_centroids", "global") == [primary_layer, styled_layer]
 
 
 def test_viewer_adapter_remove_styled_shapes_layer_removes_only_the_matching_variant() -> None:
@@ -3945,7 +4222,7 @@ def test_viewer_adapter_remove_styled_shapes_layer_rejects_two_layers_for_one_so
             sdata=sdata,
             shapes_name="cell_boundaries",
             coordinate_system="global",
-            shapes_role="styled",
+            role="styled",
             style_spec=style_spec,
         )
 
@@ -3953,6 +4230,247 @@ def test_viewer_adapter_remove_styled_shapes_layer_rejects_two_layers_for_one_so
         adapter.remove_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
 
     assert list(viewer.layers) == layers
+
+
+def make_edited_colorable_shapes_element() -> gpd.GeoDataFrame:
+    """Return the element of `make_colorable_shapes_sdata()` after a write that deleted `cell_1` and added two shapes."""
+    geodataframe = gpd.GeoDataFrame(
+        {
+            "cell_type": pd.Categorical(["B", "T", "B"], categories=["T", "B"]),
+            "cell_type_colors": ["#00ff00", "#ff0000", "#00ff00"],
+            "score": [1.0, 0.5, 0.0],
+        },
+        geometry=[
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+            Polygon([(10, 0), (14, 0), (14, 4), (10, 4), (10, 0)]),
+            Polygon([(15, 0), (19, 0), (19, 4), (15, 4), (15, 0)]),
+        ],
+        index=["cell_2", "cell_3", "cell_4"],
+    )
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_replaces_the_layer_in_its_place_and_keeps_its_state() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    previous_layer = adapter.ensure_styled_shapes_loaded(
+        sdata, "cell_boundaries", "global", cell_type_spec, fill=True
+    ).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    previous_layer.visible = False
+    previous_layer.opacity = 0.4
+    # A name the user gave the layer in napari.
+    previous_layer.name = "my cell types"
+    sdata.shapes["cell_boundaries"] = make_edited_colorable_shapes_element()
+    events = record_membership_signals(adapter)
+    layers_seen_on_signal: list[list[Shapes | Points]] = []
+    adapter.shapes_layers_changed.connect(
+        lambda: layers_seen_on_signal.append(adapter.get_loaded_shapes_layers(sdata, "cell_boundaries", "global"))
+    )
+
+    result = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec)
+
+    replacement_layer = result.layer
+    assert result.created is True
+    assert replacement_layer is not previous_layer
+    assert list(viewer.layers) == [primary_layer, replacement_layer, score_layer]
+    # Built from the current geometry: one shape deleted and two added.
+    assert len(replacement_layer.data) == 3
+    assert replacement_layer.visible is False
+    assert replacement_layer.opacity == pytest.approx(0.4)
+    assert replacement_layer.name == "my cell types"
+    binding = get_shapes_binding(adapter, replacement_layer)
+    assert binding.role == "styled"
+    assert binding.style_spec == cell_type_spec
+    assert binding.fill is True
+    np.testing.assert_allclose(replacement_layer.face_color[:, 3], np.full(3, SHAPES_FACE_ALPHA))
+    assert adapter.layer_bindings.get_binding(previous_layer) is None
+    # Announced once, after the old layer is removed.
+    assert events == ["shapes"]
+    assert layers_seen_on_signal == [[primary_layer, replacement_layer, score_layer]]
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer() -> (
+    None
+):
+    sdata = make_colorable_shapes_sdata()
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    cell_type_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", cell_type_spec).layer
+    score_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", score_spec).layer
+    layer_name = cell_type_layer.name
+    reorders: list[object] = []
+    viewer.layers.events.reordered.connect(reorders.append)
+    viewer.layers.selection.active = primary_layer
+
+    # Napari makes the inserted replacement active; the layer that was active before is active again.
+    first = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec).layer
+
+    assert list(viewer.layers) == [primary_layer, first, score_layer]
+    # Napari suffixed the name while both layers were loaded; it is set back.
+    assert first.name == layer_name
+    assert viewer.layers.selection.active is primary_layer
+    assert reorders == []
+
+    # When the rebuilt layer itself was active, its replacement becomes active.
+    viewer.layers.selection.active = first
+    second = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec).layer
+
+    assert list(viewer.layers) == [primary_layer, second, score_layer]
+    assert viewer.layers.selection.active is second
+    assert reorders == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_follows_a_change_to_points_and_records_no_fill() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec, fill=True)
+    # Only point-radius shapes are left. Shapes Annotation never writes that, but another writer could.
+    sdata.shapes["cell_boundaries"] = make_colorable_point_radius_shapes_sdata("cell_boundaries").shapes[
+        "cell_boundaries"
+    ]
+
+    result = adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert isinstance(result.layer, Points)
+    assert list(viewer.layers) == [result.layer]
+    binding = get_shapes_binding(adapter, result.layer)
+    assert binding.shapes_rendering_mode == "points"
+    assert binding.fill is False
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_rejects_no_layer_or_two_layers_for_one_source() -> None:
+    sdata = make_colorable_shapes_sdata()
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+
+    with pytest.raises(ValueError, match="no live styled layer"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    layers = [make_shapes_layer(), make_shapes_layer()]
+    for layer in layers:
+        viewer.layers.append(layer)
+        adapter.register_shapes_layer(
+            layer,
+            sdata=sdata,
+            shapes_name="cell_boundaries",
+            coordinate_system="global",
+            role="styled",
+            style_spec=style_spec,
+        )
+
+    with pytest.raises(ValueError, match="multiple live styled layers"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == layers
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_adds_nothing_when_the_build_fails(monkeypatch) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    events = record_membership_signals(adapter)
+
+    def fail_build(*args, **kwargs):
+        del args, kwargs
+        raise ValueError("build failed")
+
+    monkeypatch.setattr(adapter_module, "_build_shapes_layer", fail_build)
+
+    with pytest.raises(ValueError, match="build failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_adds_nothing_when_the_coloring_fails() -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    sdata.shapes["cell_boundaries"]["score"] = [None, None]
+    events = record_membership_signals(adapter)
+
+    with pytest.raises(ValueError, match="cannot color a layer"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_removes_the_replacement_when_the_registration_fails(
+    monkeypatch,
+) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    viewer.layers.selection.active = primary_layer
+    events = record_membership_signals(adapter)
+
+    def fail_register(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(adapter, "register_shapes_layer", fail_register)
+
+    with pytest.raises(RuntimeError, match="registration failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    assert list(viewer.layers) == [primary_layer, previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
+    # The insertion made the replacement active; the layer that was active is active again.
+    assert viewer.layers.selection.active is primary_layer
+    assert events == []
+
+
+def test_viewer_adapter_rebuild_styled_shapes_layer_removes_the_replacement_when_removing_the_old_layer_fails(
+    monkeypatch,
+) -> None:
+    sdata = make_colorable_shapes_sdata()
+    viewer = DummyViewer()
+    adapter = ViewerAdapter(viewer)
+    style_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    previous_layer = adapter.ensure_styled_shapes_loaded(sdata, "cell_boundaries", "global", style_spec).layer
+    binding = get_shapes_binding(adapter, previous_layer)
+    events = record_membership_signals(adapter)
+    remove_layer = adapter._remove_layer_from_viewer_and_registry
+
+    def fail_to_remove_previous_layer(layer):
+        if layer is previous_layer:
+            raise RuntimeError("removal failed")
+        remove_layer(layer)
+
+    monkeypatch.setattr(adapter, "_remove_layer_from_viewer_and_registry", fail_to_remove_previous_layer)
+
+    with pytest.raises(RuntimeError, match="removal failed"):
+        adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=style_spec)
+
+    # The replacement was registered and removed again: announced once, after it is gone.
+    assert events == ["shapes"]
+    assert list(viewer.layers) == [previous_layer]
+    assert adapter.layer_bindings.get_binding(previous_layer) is binding
 
 
 def test_viewer_adapter_ensure_styled_shapes_loaded_records_fill_for_a_layer_rendered_as_shapes() -> None:
@@ -4173,7 +4691,7 @@ def test_viewer_adapter_remove_shapes_layer_removes_only_primary_shapes_layer() 
     assert removed_layer is primary_layer
     assert list(viewer.layers) == [styled_layer]
     assert adapter.layer_bindings.get_binding(primary_layer) is None
-    assert get_shapes_binding(adapter, styled_layer).shapes_role == "styled"
+    assert get_shapes_binding(adapter, styled_layer).role == "styled"
 
 
 def test_viewer_adapter_remove_layers_outside_coordinate_system_removes_primary_and_styled_shapes() -> None:

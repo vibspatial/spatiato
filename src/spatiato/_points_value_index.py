@@ -190,9 +190,7 @@ class PointsValueSelection:
             raise ValueError("Points value selection index feature categories must match `selected_values`.")
         value_id_by_value = dict(zip(self.selected_values, self.selected_value_ids, strict=True))
         expected_value_ids = self.features[self.index_column].map(value_id_by_value)
-        if not expected_value_ids.astype(self.features[VALUE_ID_COLUMN].dtype).equals(
-            self.features[VALUE_ID_COLUMN]
-        ):
+        if not expected_value_ids.astype(self.features[VALUE_ID_COLUMN].dtype).equals(self.features[VALUE_ID_COLUMN]):
             raise ValueError("Points value selection `value_id` feature must match the categorical index feature.")
         if self.selection_mode not in {"values", "all"}:
             raise ValueError("Points value selection `selection_mode` must be 'values' or 'all'.")
@@ -281,9 +279,7 @@ def validate_points_element_for_value_selection(
         points[index_column].map_partitions(_count_index_value_errors, meta=_index_value_error_meta()).sum(),
         *(
             (
-                points[points_id]
-                .map_partitions(_count_missing_values, meta=("missing_points_id", "int64"))
-                .sum(),
+                points[points_id].map_partitions(_count_missing_values, meta=("missing_points_id", "int64")).sum(),
                 points[points_id].nunique(dropna=True),
             )
             if points_id is not None

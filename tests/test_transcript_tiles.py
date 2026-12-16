@@ -53,7 +53,9 @@ def _example_build_parameters(**overrides: object) -> TranscriptTileCacheBuildPa
     return TranscriptTileCacheBuildParameters(**values)
 
 
-def _example_cache(*, levels: tuple[TranscriptTileLevel, ...] | None = None, **overrides: object) -> TranscriptTileCache:
+def _example_cache(
+    *, levels: tuple[TranscriptTileLevel, ...] | None = None, **overrides: object
+) -> TranscriptTileCache:
     values = {
         "path": Path("/tmp/example.zarr/points/blobs_points/transcripts_vis"),
         "schema_version": TRANSCRIPT_TILE_CACHE_SCHEMA_VERSION,
@@ -120,7 +122,9 @@ def test_transcript_tile_level_records_metadata_and_derived_directory() -> None:
     assert level.level_dir == "levels/level_2"
 
 
-@pytest.mark.parametrize("kwargs", [{"level": -1}, {"tile_size": 0.0}, {"tile_size": -1.0}, {"tile_size": float("inf")}])
+@pytest.mark.parametrize(
+    "kwargs", [{"level": -1}, {"tile_size": 0.0}, {"tile_size": -1.0}, {"tile_size": float("inf")}]
+)
 def test_transcript_tile_level_rejects_invalid_values(kwargs: dict[str, object]) -> None:
     values = {"level": 0, "tile_size": 1024.0, "is_exact": True}
     values.update(kwargs)
@@ -254,9 +258,7 @@ def test_transcript_tile_cache_is_immutable() -> None:
         ),
     ],
 )
-def test_transcript_tile_cache_rejects_invalid_levels(
-    levels: tuple[TranscriptTileLevel, ...], match: str
-) -> None:
+def test_transcript_tile_cache_rejects_invalid_levels(levels: tuple[TranscriptTileLevel, ...], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         _example_cache(levels=levels)
 

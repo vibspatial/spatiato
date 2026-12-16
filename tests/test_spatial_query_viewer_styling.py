@@ -92,7 +92,7 @@ def test_unannotated_spatial_annotation_styling_uses_one_neutral_foreground_with
     assert viewer.layers.selection.active is first.layer
     binding = adapter.layer_bindings.get_binding(first.layer)
     assert isinstance(binding, LabelsLayerBinding)
-    assert binding.labels_role == "primary"
+    assert binding.role == "primary"
     assert binding.style_spec is None
 
     neutral_rgba = np.asarray(to_rgba(MISSING_CATEGORICAL_COLOR), dtype=np.float32)
@@ -141,7 +141,7 @@ def test_spatial_annotation_styling_loads_reuses_and_activates_primary_layer_wit
     assert viewer.layers.selection.active is first.layer
     binding = adapter.layer_bindings.get_binding(first.layer)
     assert isinstance(binding, LabelsLayerBinding)
-    assert binding.labels_role == "primary"
+    assert binding.role == "primary"
     assert binding.style_spec is None
     odd_instance = int(table.obs.loc[table.obs["annotation"] == "odd", "instance_id"].iloc[0])
     assert np.allclose(first.layer.colormap.map(odd_instance), np.asarray(to_rgba("#ff0000"), dtype=np.float32))

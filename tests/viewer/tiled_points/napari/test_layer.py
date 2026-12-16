@@ -69,7 +69,7 @@ def test_tiled_points_layer_supports_model_lifecycle_without_point_rows() -> Non
     layer.visible = True
     layer.affine.translate = (11.0, 13.0)
     viewer.reset_view()
-    assert np.isfinite(viewer.camera.zoom)
+    assert np.isfinite(viewer.scene.camera.zoom)
     viewer.layers.remove(layer)
     assert len(viewer.layers) == 0
 

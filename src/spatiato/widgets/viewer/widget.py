@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 from harpy.io import read_zarr
 from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_object_dtype, is_string_dtype
-from qtpy.QtCore import QSignalBlocker, Qt
+from qtpy.QtCore import QSignalBlocker, Qt, QTimer
 from qtpy.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -21,15 +21,19 @@ from qtpy.QtWidgets import (
 )
 
 from spatiato._app_state import (
+    OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
     SET_SDATA_COORDINATE_SYSTEM_SOURCE,
     CoordinateSystemChangedEvent,
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementReloadedEvent,
     ShapesElementWrittenEvent,
     SpatiatoAppState,
     TableStateChangedEvent,
     get_or_create_app_state,
 )
+from spatiato.core._color_source import TableColorSourceSpec
 from spatiato.core.color_source_options import get_shape_column_color_source_options
+from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import (
     get_annotating_table_names,
     get_coordinate_system_names_from_sdata,
@@ -39,7 +43,7 @@ from spatiato.core.spatialdata import (
     get_spatialdata_points_options_for_coordinate_system_from_sdata,
     get_spatialdata_shapes_options_for_coordinate_system_from_sdata,
 )
-from spatiato.viewer.adapter import ImageLayerBinding
+from spatiato.viewer.adapter import ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.viewer.points_styling import PointsLoadResult
 from spatiato.widgets.image_layer_row import (
     _normalized_color_or_none,
@@ -61,10 +65,10 @@ from spatiato.widgets.spatialdata_replacement_dialog import confirm_spatialdata_
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _DisclosureElementWidget
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
-from spatiato.widgets.viewer.labels_widget import LabelsLoadRequest, _LabelsCardWidget
+from spatiato.widgets.viewer.labels_widget import _LabelsCardWidget
 from spatiato.widgets.viewer.points_controller import PointsController, PointsLoadRequest, PointsValueSource
 from spatiato.widgets.viewer.points_widget import PointsValueWidget
-from spatiato.widgets.viewer.shapes_widget import ShapesLoadRequest, _ShapesCardWidget
+from spatiato.widgets.viewer.shapes_widget import _ShapesCardWidget
 from spatiato.widgets.viewer.status_card import (
     _ViewerStatusCardSpec,
     build_image_loaded_card_spec,
@@ -73,8 +77,10 @@ from spatiato.widgets.viewer.status_card import (
     build_primary_shapes_loaded_card_spec,
     build_styled_labels_card_spec,
     build_styled_shapes_card_spec,
+    build_styled_shapes_removed_card_spec,
     build_viewer_feedback_card_spec,
 )
+from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec
 from spatiato.widgets.viewer.styles import (
     EMPTY_STATE_STYLESHEET,
     INPUT_CONTROL_STYLESHEET,
@@ -107,6 +113,11 @@ class ViewerWidget(QWidget):
     into the cache-backed tiled renderer for this widget's lifetime.
     """
 
+    # Styled labels and shapes layers that annotation clicks in Object
+    # Classification change are restyled once, this long after the last
+    # click, instead of once per click.
+    _ANNOTATION_RESTYLE_DELAY_MS = 300
+
     def __init__(
         self,
         napari_viewer: napari.Viewer | None = None,
@@ -135,6 +146,17 @@ class ViewerWidget(QWidget):
         self._last_points_load_request: PointsLoadRequest | None = None
         self._last_points_load_result: PointsLoadResult | None = None
         self._labels_cards: list[_LabelsCardWidget] = []
+        # The styled labels and shapes layers that annotation clicks in Object
+        # Classification changed, in practice layers colored by `user_class`.
+        # They are restyled when the timer fires. Each is keyed by the element
+        # name and the color source spec, which together identify one styled
+        # layer: SpatialData requires element names to be unique across element
+        # types. The dict is used as an ordered set, so repeated clicks add a
+        # layer once.
+        self._pending_annotation_restyles: dict[tuple[str, StyleSpec], None] = {}
+        self._annotation_restyle_timer = QTimer(self)
+        self._annotation_restyle_timer.setSingleShot(True)
+        self._annotation_restyle_timer.timeout.connect(self._restyle_pending_annotation_layers)
         self._image_cards: list[_ImageCardWidget] = []
         self._shape_cards: list[_ShapesCardWidget] = []
         self._labels_rows: list[_DisclosureElementWidget] = []
@@ -279,6 +301,7 @@ class ViewerWidget(QWidget):
         self.points_group.content_layout.addWidget(self.points_widget)
         self.points_section_toggle = self.points_group.toggle_button
         self.points_section_title = self.points_section_toggle
+        self.points_section_toggle.toggled.connect(self._on_points_section_toggled)
 
         self.content_layout.addWidget(header_logo)
         self.content_layout.addWidget(self.open_sdata_button)
@@ -307,11 +330,14 @@ class ViewerWidget(QWidget):
         self._app_state.shapes_element_written.connect(self._on_shapes_element_written)
         self._app_state.shapes_element_reloaded.connect(self._on_shapes_element_reloaded)
         self._app_state.viewer_adapter.image_layers_changed.connect(self._on_image_layers_changed)
+        self._app_state.viewer_adapter.labels_layers_changed.connect(self._on_labels_layers_changed)
+        self._app_state.viewer_adapter.shapes_layers_changed.connect(self._on_shapes_layers_changed)
         self.refresh_from_sdata(self._app_state.sdata)
 
     def closeEvent(self, event: Any) -> None:
-        """Stop points work before the panel is destroyed."""
+        """Stop points work and pending restyles before the panel is destroyed."""
         self._points_controller.shutdown()
+        self._cancel_pending_annotation_restyles()
         super().closeEvent(event)
 
     @property
@@ -389,11 +415,12 @@ class ViewerWidget(QWidget):
         self._refresh_coordinate_system_content()
 
     def _on_table_state_changed(self, event: object) -> None:
-        """Refresh linked-table controls after an accepted table change."""
+        """Restyle the styled labels and shapes layers the change affects, and refresh the linked-table controls of its table."""
         if not isinstance(event, TableStateChangedEvent):
             return
         if event.sdata is not self._app_state.sdata:
             return
+        self._restyle_styled_layers_for_table_event(event)
         # Existing `user_class` edits change row values and palette entries,
         # but they do not change which table color sources the Viewer can
         # discover. The object-classification widget refreshes the active
@@ -401,22 +428,163 @@ class ViewerWidget(QWidget):
         # only delays that row-scoped visual update. Keep refreshing for the
         # initial `created` event, when `user_class` first becomes available as
         # a Viewer color source.
-        if event.source == "object_classification_annotation" and event.change_kind == "updated":
+        if event.source == OBJECT_CLASSIFICATION_ANNOTATION_SOURCE and event.change_kind == "updated":
             return
 
-        # The labels and shapes cards share one discovery of each linked table.
-        discovered_tables: dict[str, LinkedTableColorSources] = {}
-        self._refresh_labels_card_linked_tables(discovered_tables)
-        self._refresh_shapes_card_linked_tables(discovered_tables)
+        # The labels and shapes cards share one discovery of the changed table.
+        self._refresh_cards_linked_tables(event.table_name, discovered_tables={})
+
+    def _restyle_styled_layers_for_table_event(self, event: TableStateChangedEvent) -> None:
+        """Restyle the live styled labels and shapes layers that read data the event changed.
+
+        A layer is restyled when `_table_event_changes_styled_layer(...)` says
+        the event changed data it reads; other layers are left alone, and no
+        data is read to decide. A shapes layer colored by one of its element's
+        own columns reads no table data, so no table event restyles it.
+
+        Annotation clicks are restyled together, once,
+        `_ANNOTATION_RESTYLE_DELAY_MS` after the last one, not once per click.
+        The user annotates in Object Classification, whose own labels layer
+        recolors the clicked label at once, so that annotating stays
+        responsive. A styled layer here only has to follow the annotations,
+        not keep up with each click. A restyle recolors every label or shape of
+        the layer, so grouping the clicks also keeps it from slowing down
+        annotation.
+        """
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if sdata is None or not coordinate_system:
+            return
+
+        changed_layers: list[tuple[str, StyleSpec]] = []
+        for card in (*self._labels_cards, *self._shape_cards):
+            try:
+                _, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+            except ValueError:
+                # The card shows this membership error already.
+                continue
+            for binding in styled_bindings:
+                style_spec = binding.style_spec
+                # A styled binding always has a spec: `_split_live_bindings(...)` checks it.
+                if style_spec is not None and _table_event_changes_styled_layer(
+                    event,
+                    element_name=card.element_name,
+                    style_spec=style_spec,
+                ):
+                    changed_layers.append((card.element_name, style_spec))
+
+        if not changed_layers:
+            return
+        if event.source == OBJECT_CLASSIFICATION_ANNOTATION_SOURCE:
+            for changed_layer in changed_layers:
+                self._pending_annotation_restyles[changed_layer] = None
+            self._annotation_restyle_timer.start(self._ANNOTATION_RESTYLE_DELAY_MS)
+            return
+        for element_name, style_spec in changed_layers:
+            self._restyle_styled_layer(element_name, style_spec)
+
+    def _restyle_pending_annotation_layers(self) -> None:
+        """Restyle, once each, the styled labels and shapes layers that annotation clicks changed."""
+        pending_layers = tuple(self._pending_annotation_restyles)
+        self._pending_annotation_restyles.clear()
+        for element_name, style_spec in pending_layers:
+            self._restyle_styled_layer(element_name, style_spec)
+
+    def _cancel_pending_annotation_restyles(self) -> None:
+        """Drop the pending annotation restyles: on the full refresh of the cards, when the cards are cleared, or when the widget closes."""
+        self._annotation_restyle_timer.stop()
+        self._pending_annotation_restyles.clear()
+
+    def _restyle_styled_layer(self, element_name: str, style_spec: StyleSpec) -> None:
+        """Restyle the live styled layer of one source of a labels or shapes element, after a table change."""
+        card = self._find_card(element_name)
+        if isinstance(card, _ShapesCardWidget):
+            self._restyle_styled_shapes_layer(element_name, style_spec)
+        elif isinstance(card, _LabelsCardWidget) and isinstance(style_spec, TableColorSourceSpec):
+            # A styled labels layer is always colored by a table source: `LabelsLayerBinding` checks it.
+            self._restyle_styled_labels_layer(element_name, style_spec)
+
+    def _restyle_styled_labels_layer(self, labels_name: str, style_spec: TableColorSourceSpec) -> None:
+        """Restyle the live styled labels layer of one source from the current table, and set its row warning.
+
+        A layer that is no longer live is skipped: restyling it would load a
+        new one. A successful restyle shows no feedback and clears the row's
+        warning. A failed one keeps the layer and its last colors, and shows
+        the error as the row's warning.
+        """
+        card = self._find_card(labels_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if not isinstance(card, _LabelsCardWidget) or sdata is None or not coordinate_system:
+            return
+        try:
+            binding = self._resolve_live_styled_binding(card, style_spec)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+        if binding is None:
+            return
+
+        try:
+            self._app_state.viewer_adapter.ensure_styled_labels_loaded(
+                sdata, labels_name, coordinate_system, style_spec
+            )
+        except ValueError as error:
+            card.set_styled_source_warning(style_spec, str(error))
+            return
+        card.set_styled_source_warning(style_spec, None)
+
+    def _restyle_styled_shapes_layer(
+        self,
+        shapes_name: str,
+        style_spec: StyleSpec,
+        *,
+        fill: bool | None = None,
+    ) -> None:
+        """Restyle the live styled shapes layer of one source from the current data, and set its row warning.
+
+        As in `_restyle_styled_labels_layer(...)`, a layer that is no longer
+        live is skipped, a successful restyle shows no feedback and clears the
+        row's warning, and a failed one keeps the layer and its last colors and
+        shows the error as the row's warning. `fill` is recorded on the
+        binding: a restyle with another `fill` replaces the binding, which
+        rebuilds the layer's row. Without `fill`, as after a table change, the
+        layer keeps the `fill` of its binding, read here, when the restyle
+        runs. So a Fill change made while a restyle was pending is kept.
+        """
+        card = self._find_card(shapes_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if not isinstance(card, _ShapesCardWidget) or sdata is None or not coordinate_system:
+            return
+        try:
+            binding = self._resolve_live_styled_binding(card, style_spec)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+        if not isinstance(binding, ShapesLayerBinding):
+            # No live layer for this source: a shapes card holds only shapes bindings.
+            return
+        if fill is None:
+            fill = binding.fill
+
+        try:
+            self._app_state.viewer_adapter.ensure_styled_shapes_loaded(
+                sdata, shapes_name, coordinate_system, style_spec, fill=fill
+            )
+        except ValueError as error:
+            card.set_styled_source_warning(style_spec, str(error))
+            return
+        card.set_styled_source_warning(style_spec, None)
 
     def _on_shapes_element_written(self, event: object) -> None:
-        """Refresh the shapes section after same-session annotation writes."""
+        """Refresh the shapes cards, and rebuild the element's styled layers, after a save in Shapes Annotation."""
         if not isinstance(event, ShapesElementWrittenEvent):
             return
         self._refresh_shapes_section_for_shared_event(event)
 
     def _on_shapes_element_reloaded(self, event: object) -> None:
-        """Refresh the shapes section after persisted geometry is adopted."""
+        """Refresh the shapes cards, and rebuild the element's styled layers, after a reload in Shapes Annotation."""
         if not isinstance(event, ShapesElementReloadedEvent):
             return
         self._refresh_shapes_section_for_shared_event(event)
@@ -425,12 +593,71 @@ class ViewerWidget(QWidget):
         self,
         event: ShapesElementWrittenEvent | ShapesElementReloadedEvent,
     ) -> None:
+        """Rebuild the shapes cards, then the styled layers of the written element, for an event in the active state.
+
+        The event is ignored unless it is for the active SpatialData object
+        and coordinate system. The cards are rebuilt first, so the layer
+        rebuild clears the warnings carried over to the new cards.
+        """
         if event.sdata is not self._app_state.sdata:
             return
         if event.coordinate_system != self._app_state.coordinate_system:
             return
 
         self._refresh_shapes_section()
+        self._rebuild_styled_shapes_layers(event.shapes_name)
+
+    def _rebuild_styled_shapes_layers(self, shapes_name: str) -> None:
+        """Rebuild every live styled layer of one shapes element from its current geometry, or remove it.
+
+        A styled shapes layer holds the element's geometry as it was when the
+        layer was built. A save or reload event does not say what changed, so
+        every styled layer of the element is replaced by a new one in its
+        place, with `ViewerAdapter.rebuild_styled_shapes_layer()`. The primary
+        layer is left alone: Shapes Annotation keeps it in sync.
+
+        A rebuild that succeeds clears the row's warning and shows no status
+        card. A layer whose rebuild fails is removed: it would keep the
+        geometry from before the write, and a later restyle would color that
+        geometry with the rows of the new element. One status card names the
+        removed layers and their errors. A failure does not stop the rebuild
+        of the element's other styled layers. A card with a membership error
+        is skipped: it shows that error already.
+        """
+        card = self._find_card(shapes_name)
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if not isinstance(card, _ShapesCardWidget) or sdata is None or not coordinate_system:
+            return
+        try:
+            _, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+        except ValueError:
+            # The card shows this membership error already.
+            return
+
+        # The specs are read before the first rebuild, which replaces a binding and
+        # rebuilds its row; the adapter looks each layer up again by spec.
+        style_specs: list[StyleSpec] = []
+        for binding in styled_bindings:
+            # A styled binding always has a spec: `_split_live_bindings(...)` checks it.
+            if binding.style_spec is not None:
+                style_specs.append(binding.style_spec)
+
+        adapter = self._app_state.viewer_adapter
+        failures: list[tuple[StyleSpec, str]] = []
+        for style_spec in style_specs:
+            try:
+                adapter.rebuild_styled_shapes_layer(sdata, shapes_name, coordinate_system, style_spec=style_spec)
+            except ValueError as error:
+                adapter.remove_styled_shapes_layer(sdata, shapes_name, coordinate_system, style_spec=style_spec)
+                failures.append((style_spec, str(error)))
+                continue
+            card.set_styled_source_warning(style_spec, None)
+        if failures:
+            self._apply_status_card_spec(
+                self.global_action_feedback_label,
+                build_styled_shapes_removed_card_spec(shapes_name, failures),
+            )
 
     def _open_spatialdata(self, _checked: bool = False) -> None:
         selected_path = QFileDialog.getExistingDirectory(
@@ -489,6 +716,15 @@ class ViewerWidget(QWidget):
         self._refresh_coordinate_system_content()
 
     def _refresh_coordinate_system_content(self) -> None:
+        # The full refresh, after a SpatialData load or a coordinate-system
+        # change, usually removes the layers of the pending annotation restyles
+        # (after annotation clicks in Object Classification), so it drops them,
+        # in both of its branches. A pending restyle of a layer that stays is
+        # dropped too, and the next matching table event restyles it. The
+        # rebuilds of the labels and shapes cards keep them: a save or reload in
+        # Shapes Annotation rebuilds the shapes cards alone, and must not drop a
+        # restyle that is still waiting.
+        self._cancel_pending_annotation_restyles()
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
 
@@ -532,10 +768,28 @@ class ViewerWidget(QWidget):
         self._update_section_empty_states(image_names, labels_names, shapes_names, points_names)
 
     def _refresh_shapes_section(self) -> None:
+        """Rebuild only the shapes cards, after a save or reload of a shapes element in Shapes Annotation.
+
+        The loaded layers stay while the cards are rebuilt, so the warnings on
+        their rows are carried over to the new cards, by shapes name and spec.
+        A warning whose layer is no longer loaded is dropped. Afterwards,
+        `_rebuild_styled_shapes_layers(...)` replaces the styled layers of the
+        written element and clears their warnings, or removes the layers it
+        cannot rebuild. The full refresh,
+        after a coordinate-system change or a new SpatialData object, drops
+        every warning instead.
+
+        Nothing rebuilds only the labels cards: the full refresh is the only
+        thing that rebuilds them, so they need no carry-over. Their other
+        refreshes, of their rows or their linked tables, keep the existing
+        cards and with them the warnings.
+        """
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
         if sdata is None or not coordinate_system:
             return
+
+        warnings_by_shapes_name = {card.shapes_name: card.styled_source_warnings for card in self._shape_cards}
 
         image_names = _get_images_in_coordinate_system(sdata, coordinate_system)
         labels_names = _get_labels_in_coordinate_system(sdata, coordinate_system)
@@ -550,6 +804,11 @@ class ViewerWidget(QWidget):
             points_names=points_names,
         )
         self._rebuild_shapes_cards(sdata, shapes_names, discovered_tables={})
+        # Each new card was refreshed while it was built, so its rows exist; a
+        # card ignores a warning for a source without a row.
+        for card in self._shape_cards:
+            for style_spec, message in warnings_by_shapes_name.get(card.shapes_name, {}).items():
+                card.set_styled_source_warning(style_spec, message)
         self.shapes_group.set_count(len(shapes_names))
         self.shapes_empty_label.setVisible(not shapes_names)
         self.shapes_section.setVisible(bool(shapes_names))
@@ -585,7 +844,7 @@ class ViewerWidget(QWidget):
         )
 
     def _rebuild_image_cards(self, sdata: SpatialData, image_names: list[str]) -> None:
-        self._dispose_image_cards()
+        _dispose_cards(self._image_cards)
         _clear_layout(self.images_section_layout)
         self._image_cards = []
         self._image_rows = []
@@ -644,6 +903,7 @@ class ViewerWidget(QWidget):
         labels_names: list[str],
         discovered_tables: dict[str, LinkedTableColorSources],
     ) -> None:
+        _dispose_cards(self._labels_cards)
         _clear_layout(self.labels_section_layout)
         self._labels_cards = []
         self._labels_rows = []
@@ -655,7 +915,7 @@ class ViewerWidget(QWidget):
                 labels_name=labels_name,
                 linked_tables=_get_linked_tables(sdata, table_names, discovered_tables),
             )
-            card.add_update_requested.connect(self._add_or_update_labels_layer)
+            self._connect_card(card)
             row = _DisclosureElementWidget(
                 title=labels_name,
                 object_name=f"viewer_widget_labels_row_{labels_name}",
@@ -672,24 +932,44 @@ class ViewerWidget(QWidget):
             self.labels_section_layout.addWidget(row)
             self._labels_cards.append(card)
             self._labels_rows.append(row)
+            self._refresh_card_membership(card)
 
-    def _refresh_labels_card_linked_tables(self, discovered_tables: dict[str, LinkedTableColorSources]) -> None:
+    def _refresh_cards_linked_tables(
+        self,
+        changed_table_name: str,
+        discovered_tables: dict[str, LinkedTableColorSources],
+    ) -> None:
+        """Refresh the linked-table sources of the labels and shapes cards that `changed_table_name` annotates now or did before."""
         sdata = self._app_state.sdata
         if sdata is None:
             return
 
-        for card in self._labels_cards:
-            table_names = get_annotating_table_names(sdata, card.labels_name)
-            card.set_linked_tables(_get_linked_tables(sdata, table_names, discovered_tables))
+        for card in (*self._labels_cards, *self._shape_cards):
+            table_names = get_annotating_table_names(sdata, card.element_name)
+            current_linked_tables = card.linked_tables
+            if changed_table_name not in table_names and changed_table_name not in current_linked_tables:
+                continue
+            card.set_linked_tables(
+                _get_linked_tables_after_table_change(
+                    sdata, table_names, current_linked_tables, changed_table_name, discovered_tables
+                )
+            )
 
-    def _refresh_shapes_card_linked_tables(self, discovered_tables: dict[str, LinkedTableColorSources]) -> None:
-        sdata = self._app_state.sdata
-        if sdata is None:
-            return
+    def _connect_card(self, card: _LabelsCardWidget | _ShapesCardWidget) -> None:
+        """Connect the intent signals of a labels or shapes card to their handlers.
 
-        for card in self._shape_cards:
-            table_names = get_annotating_table_names(sdata, card.shapes_name)
-            card.set_linked_tables(_get_linked_tables(sdata, table_names, discovered_tables))
+        The handlers serve both card types, except the Fill handler, which only
+        a shapes card has a signal for.
+        """
+        card.primary_load_requested.connect(self._load_primary_layer)
+        card.primary_remove_requested.connect(self._remove_primary_layer)
+        card.primary_visibility_requested.connect(self._change_primary_visibility)
+        card.styled_source_add_requested.connect(self._add_styled_source)
+        card.styled_source_remove_requested.connect(self._remove_styled_source)
+        card.styled_sources_remove_all_requested.connect(self._remove_all_styled_sources)
+        card.styled_source_visibility_requested.connect(self._change_styled_visibility)
+        if isinstance(card, _ShapesCardWidget):
+            card.styled_source_fill_requested.connect(self._change_styled_shapes_fill)
 
     def _rebuild_shapes_cards(
         self,
@@ -697,6 +977,11 @@ class ViewerWidget(QWidget):
         shapes_names: list[str],
         discovered_tables: dict[str, LinkedTableColorSources],
     ) -> None:
+        # This leaves the pending annotation restyles alone: it also runs after
+        # every save and reload in Shapes Annotation, which must not drop a
+        # restyle that is still waiting. The full refresh drops them; see
+        # `_refresh_coordinate_system_content(...)`.
+        _dispose_cards(self._shape_cards)
         _clear_layout(self.shapes_section_layout)
         self._shape_cards = []
         self._shape_rows = []
@@ -709,7 +994,7 @@ class ViewerWidget(QWidget):
                 shape_column_color_sources=get_shape_column_color_source_options(sdata, shapes_name),
                 linked_tables=_get_linked_tables(sdata, table_names, discovered_tables),
             )
-            card.add_update_requested.connect(self._add_or_update_shapes_layer)
+            self._connect_card(card)
             row = _DisclosureElementWidget(
                 title=shapes_name,
                 object_name=f"viewer_widget_shapes_row_{shapes_name}",
@@ -726,6 +1011,7 @@ class ViewerWidget(QWidget):
             self.shapes_section_layout.addWidget(row)
             self._shape_cards.append(card)
             self._shape_rows.append(row)
+            self._refresh_card_membership(card)
 
     def _refresh_points_section(self, sdata: SpatialData, points_names: list[str]) -> None:
         self.points_widget.set_points_names(points_names)
@@ -762,10 +1048,21 @@ class ViewerWidget(QWidget):
         if changed:
             self._last_points_load_request = None
             self._last_points_load_result = None
-        if changed and self._points_controller.can_load_values:
+        # Only the Points section uses the values, so they load while it is
+        # open. Loading them for every SpatialData object would run Dask over
+        # all points in the background, and slow down other loads meanwhile.
+        if changed and self._points_controller.can_load_values and self.points_group.is_expanded():
             self._points_controller.load_value_source()
         else:
             self.points_widget.render_controller_state(self._points_controller)
+
+    def _on_points_section_toggled(self, expanded: bool) -> None:
+        """Load the values of the bound points source when the Points section opens, unless they are loaded."""
+        if not expanded or self._experimental_tiled_points:
+            return
+        controller = self._points_controller
+        if controller.current_value_source is None and controller.can_load_values:
+            controller.load_value_source()
 
     def _add_or_update_points_selection(self, values: Sequence[str] | Literal["all"], render_point_budget: int) -> None:
         if self._experimental_tiled_points:
@@ -856,184 +1153,551 @@ class ViewerWidget(QWidget):
 
         self._expanded_shapes_names.discard(shapes_name)
 
-    def _add_or_update_labels_layer(self, request: LabelsLoadRequest) -> None:
-        if request.selected_source_kind is None:
-            self._add_or_update_primary_labels_layer(request)
-            return
+    def _on_labels_layers_changed(self) -> None:
+        """Re-query the live labels layers of every card after the adapter reports a change."""
+        for card in self._labels_cards:
+            self._refresh_card_membership(card)
 
-        self._add_or_update_styled_labels_layer(request)
-
-    def _add_or_update_primary_labels_layer(self, request: LabelsLoadRequest) -> None:
+    def _refresh_card_membership(self, card: _LabelsCardWidget | _ShapesCardWidget) -> None:
+        """Pass the live bindings of the card's element to the card, or show why they are not valid."""
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
-        labels_name = request.labels_name
-
         if sdata is None or not coordinate_system:
-            self._set_action_feedback(
-                title="Labels Load Error",
-                lines=["Load a SpatialData object and select a coordinate system first."],
-                kind="error",
-            )
+            card.set_loaded_bindings(primary_binding=None, styled_bindings=())
             return
 
         try:
-            result = self._app_state.viewer_adapter.ensure_labels_loaded(sdata, labels_name, coordinate_system)
+            primary_binding, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+            card.set_loaded_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
         except ValueError as error:
-            self._set_action_feedback(title="Labels Load Error", lines=[str(error)], kind="error")
-            return
+            message = str(error)
+            card.set_membership_error(message)
+            self._set_action_feedback(
+                title=f"{card.element_kind.capitalize()} Membership Error",
+                lines=[message],
+                kind="error",
+            )
 
-        self._app_state.viewer_adapter.activate_layer(result.layer)
-        self._apply_status_card_spec(
-            self.global_action_feedback_label,
-            build_primary_labels_loaded_card_spec(request, result),
+    def _get_live_card_bindings(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        sdata: SpatialData,
+        coordinate_system: str,
+    ) -> tuple[StyledLayerBinding | None, Sequence[StyledLayerBinding]]:
+        """Return the live bindings of the card's element, with `_get_live_labels_bindings(...)` or its shapes twin.
+
+        Raises
+        ------
+        ValueError
+            If the element's live layers are not valid; see `_split_live_bindings(...)`.
+        """
+        if isinstance(card, _LabelsCardWidget):
+            return self._get_live_labels_bindings(sdata, card.labels_name, coordinate_system)
+        return self._get_live_shapes_bindings(sdata, card.shapes_name, coordinate_system)
+
+    def _get_live_labels_bindings(
+        self,
+        sdata: SpatialData,
+        labels_name: str,
+        coordinate_system: str,
+    ) -> tuple[LabelsLayerBinding | None, list[LabelsLayerBinding]]:
+        """Return the live labels bindings of one element: the primary one, and the styled ones in viewer order.
+
+        A binding is live when its layer is in the napari viewer now and its
+        registered binding is for `sdata`, `labels_name` and
+        `coordinate_system`. This leaves out:
+
+        - labels layers that Spatiato has not registered, for example ones
+          loaded directly in napari;
+        - registered bindings whose layer is not in the viewer;
+        - layers of another SpatialData object or coordinate system.
+
+        Neither the labels cards nor this widget keep a list of loaded layers:
+        the viewer and the binding registry are the only record, and the user
+        can change them at any time in napari, by removing or reordering
+        layers. Every caller that needs the element's layers, to render a card
+        or to act on a row's intent, therefore reads them here.
+
+        Raises
+        ------
+        ValueError
+            If more than one primary layer, or more than one styled layer for
+            the same source, is loaded for the element.
+        """
+        adapter = self._app_state.viewer_adapter
+        bindings: list[LabelsLayerBinding] = []
+        for layer in adapter.get_loaded_labels_layers(sdata, labels_name, coordinate_system):
+            binding = adapter.layer_bindings.get_binding(layer)
+            if isinstance(binding, LabelsLayerBinding):
+                bindings.append(binding)
+        return _split_live_bindings(
+            bindings,
+            element_kind="labels",
+            element_name=labels_name,
+            coordinate_system=coordinate_system,
         )
 
-    def _add_or_update_styled_labels_layer(self, request: LabelsLoadRequest) -> None:
+    def _find_card(self, element_name: str) -> _LabelsCardWidget | _ShapesCardWidget | None:
+        """Return the labels or shapes card of `element_name`.
+
+        SpatialData requires element names to be unique across element types,
+        so the name identifies one card.
+        """
+        for card in (*self._labels_cards, *self._shape_cards):
+            if card.element_name == element_name:
+                return card
+        return None
+
+    def _resolve_live_primary_binding(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+    ) -> StyledLayerBinding | None:
+        """Resolve the primary layer of the card's element against the Viewer's current live context."""
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
+        if sdata is None or not coordinate_system:
+            return None
 
+        primary_binding, _ = self._get_live_card_bindings(card, sdata, coordinate_system)
+        return primary_binding
+
+    def _resolve_live_styled_binding(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        style_spec: StyleSpec,
+    ) -> StyledLayerBinding | None:
+        """Resolve the styled layer of one source of the card's element against the Viewer's current live context."""
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if sdata is None or not coordinate_system:
+            return None
+
+        _, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+        return next((binding for binding in styled_bindings if binding.style_spec == style_spec), None)
+
+    # The four methods below call the adapter's labels or shapes method for the
+    # card's element kind, so that the handlers after them serve both cards.
+
+    def _ensure_card_primary_loaded(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        sdata: SpatialData,
+        coordinate_system: str,
+    ) -> tuple[napari.layers.Layer, _ViewerStatusCardSpec]:
+        """Load the primary layer of the card's element, and return it with its status card."""
+        adapter = self._app_state.viewer_adapter
+        if isinstance(card, _LabelsCardWidget):
+            labels_result = adapter.ensure_labels_loaded(sdata, card.labels_name, coordinate_system)
+            return labels_result.layer, build_primary_labels_loaded_card_spec(card.labels_name, labels_result)
+        shapes_result = adapter.ensure_shapes_loaded(sdata, card.shapes_name, coordinate_system)
+        return shapes_result.layer, build_primary_shapes_loaded_card_spec(card.shapes_name, shapes_result)
+
+    def _ensure_card_styled_loaded(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        sdata: SpatialData,
+        coordinate_system: str,
+        style_spec: StyleSpec,
+    ) -> tuple[napari.layers.Layer, _ViewerStatusCardSpec]:
+        """Load the styled layer of one source of the card's element, and return it with its status card."""
+        adapter = self._app_state.viewer_adapter
+        if isinstance(card, _LabelsCardWidget):
+            labels_spec = _labels_style_spec(style_spec)
+            labels_result = adapter.ensure_styled_labels_loaded(sdata, card.labels_name, coordinate_system, labels_spec)
+            return labels_result.layer, build_styled_labels_card_spec(card.labels_name, labels_spec, labels_result)
+        shapes_result = adapter.ensure_styled_shapes_loaded(sdata, card.shapes_name, coordinate_system, style_spec)
+        return shapes_result.layer, build_styled_shapes_card_spec(card.shapes_name, style_spec, shapes_result)
+
+    def _remove_card_primary_layer(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        sdata: SpatialData,
+        coordinate_system: str,
+    ) -> napari.layers.Layer | None:
+        """Remove the primary layer of the card's element; return `None` when none is loaded."""
+        adapter = self._app_state.viewer_adapter
+        if isinstance(card, _LabelsCardWidget):
+            return adapter.remove_labels_layer(sdata, card.labels_name, coordinate_system)
+        return adapter.remove_shapes_layer(sdata, card.shapes_name, coordinate_system)
+
+    def _remove_card_styled_layer(
+        self,
+        card: _LabelsCardWidget | _ShapesCardWidget,
+        sdata: SpatialData,
+        coordinate_system: str,
+        style_spec: StyleSpec,
+    ) -> napari.layers.Layer | None:
+        """Remove the styled layer of one source of the card's element; return `None` when none is loaded."""
+        adapter = self._app_state.viewer_adapter
+        if isinstance(card, _LabelsCardWidget):
+            return adapter.remove_styled_labels_layer(
+                sdata, card.labels_name, coordinate_system, style_spec=_labels_style_spec(style_spec)
+            )
+        return adapter.remove_styled_shapes_layer(sdata, card.shapes_name, coordinate_system, style_spec=style_spec)
+
+    def _load_primary_layer(self, element_name: str) -> None:
+        """Load the primary labels or shapes layer of one element, and select it."""
+        card = self._find_card(element_name)
+        if card is None:
+            return
+        kind = card.element_kind
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
         if sdata is None or not coordinate_system:
             self._set_action_feedback(
-                title="Styled Labels Error",
+                title=f"{kind.capitalize()} Load Error",
                 lines=["Load a SpatialData object and select a coordinate system first."],
                 kind="error",
             )
             return
 
-        if request.table_name is None:
-            self._set_action_feedback(
-                title="Styled Labels Error",
-                lines=[f'Labels element "{request.labels_name}" has no linked table for table-driven coloring.'],
-                kind="error",
-            )
+        try:
+            layer, status_card_spec = self._ensure_card_primary_loaded(card, sdata, coordinate_system)
+        except ValueError as error:
+            self._set_action_feedback(title=f"{kind.capitalize()} Load Error", lines=[str(error)], kind="error")
             return
 
-        if request.selected_color_source is None:
-            if request.selected_source_kind == "obs_column":
-                line = (
-                    f"The selected observation column is not available in the linked table for "
-                    f'"{request.labels_name}". Pick another observation column.'
-                )
-            else:
-                line = (
-                    f'The selected var is not available in the linked table for "{request.labels_name}". '
-                    "Pick another var."
-                )
+        self._app_state.viewer_adapter.activate_layer(layer)
+        self._apply_status_card_spec(self.global_action_feedback_label, status_card_spec)
+
+    def _remove_primary_layer(self, element_name: str) -> None:
+        """Remove the primary labels or shapes layer of one element, leaving its styled layers.
+
+        The live primary layer is resolved first, so that it is known before
+        anything is removed, and two live primary layers show an error
+        instead of one of them being removed. A primary shapes layer may hold
+        unsaved edits of Shapes Annotation, so the user may be asked first;
+        see `_confirm_primary_shapes_layer_removal(...)`.
+        """
+        card = self._find_card(element_name)
+        if card is None:
+            return
+        kind = card.element_kind
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
+        if sdata is None or not coordinate_system:
             self._set_action_feedback(
-                title="Styled Labels Error",
-                lines=[line],
+                title=f"{kind.capitalize()} Layer Error",
+                lines=["Load a SpatialData object and select a coordinate system first."],
                 kind="error",
             )
             return
 
         try:
-            result = self._app_state.viewer_adapter.ensure_styled_labels_loaded(
-                sdata,
-                request.labels_name,
-                coordinate_system,
-                request.selected_color_source,
-            )
+            binding = self._resolve_live_primary_binding(card)
         except ValueError as error:
-            self._set_action_feedback(title="Styled Labels Error", lines=[str(error)], kind="error")
+            self._set_action_feedback(title=f"{kind.capitalize()} Layer Error", lines=[str(error)], kind="error")
+            return
+        if binding is None:
+            self._refresh_card_membership(card)
+            return
+        if isinstance(card, _ShapesCardWidget) and not self._confirm_primary_shapes_layer_removal(
+            card, binding.layer, sdata, coordinate_system
+        ):
             return
 
-        self._app_state.viewer_adapter.activate_layer(result.layer)
-        self._apply_status_card_spec(
-            self.global_action_feedback_label,
-            build_styled_labels_card_spec(request, result),
+        try:
+            removed_layer = self._remove_card_primary_layer(card, sdata, coordinate_system)
+        except (TypeError, RuntimeError, ValueError) as error:
+            self._set_action_feedback(
+                title=f"{kind.capitalize()} Layer Error",
+                lines=[f"Could not remove the {kind} layer: {error}"],
+                kind="error",
+            )
+            return
+
+        if removed_layer is None:
+            self._refresh_card_membership(card)
+            return
+        display_name, _ = format_feedback_identifier(element_name)
+        self._set_action_feedback(
+            title=f"{kind.capitalize()} Layer Removed",
+            lines=[f'Removed {kind} layer for "{display_name}" from the viewer.'],
+            kind="success",
         )
 
-    def _add_or_update_shapes_layer(self, request: ShapesLoadRequest) -> None:
-        if request.selected_source_kind is None:
-            self._add_or_update_primary_shapes_layer(request)
+    def _confirm_primary_shapes_layer_removal(
+        self,
+        card: _ShapesCardWidget,
+        layer: napari.layers.Layer,
+        sdata: SpatialData,
+        coordinate_system: str,
+    ) -> bool:
+        """Return whether `layer`, the live primary layer of the card's element, may be removed now.
+
+        Shapes Annotation may have unsaved edits in the layer, so the app
+        state's removal participant is asked first. A no keeps the layer and
+        shows nothing: the user chose to keep the edits. A yes counts only
+        while `layer` is still the element's live primary layer, because the
+        question may show a modal dialog, whose event loop still runs timers
+        and worker callbacks. When it no longer is, the card is refreshed
+        instead.
+        """
+        request = PrimaryShapesLayerRemovalRequest(
+            sdata=sdata,
+            shapes_name=card.shapes_name,
+            coordinate_system=coordinate_system,
+            layer=layer,
+        )
+        if not self._app_state.request_primary_shapes_layer_removal(request):
+            return False
+
+        if self._app_state.sdata is not sdata or self._app_state.coordinate_system != coordinate_system:
+            # The full refresh has rebuilt the cards for the new state already.
+            return False
+        live_card = self._find_card(card.shapes_name)
+        if live_card is None:
+            return False
+        try:
+            live_binding = self._resolve_live_primary_binding(live_card)
+        except ValueError:
+            # Refreshing the card shows the membership error.
+            live_binding = None
+        if live_binding is None or live_binding.layer is not layer:
+            self._refresh_card_membership(live_card)
+            return False
+        return True
+
+    def _change_primary_visibility(self, element_name: str, visible: bool) -> None:
+        """Apply primary-row intent; napari's ``visible`` event renders it."""
+        card = self._find_card(element_name)
+        if card is None:
+            return
+        kind = card.element_kind
+
+        try:
+            binding = self._resolve_live_primary_binding(card)
+        except ValueError as error:
+            self._set_action_feedback(title=f"{kind.capitalize()} Layer Error", lines=[str(error)], kind="error")
+            return
+        if binding is None:
+            self._refresh_card_membership(card)
             return
 
-        self._add_or_update_styled_shapes_layer(request)
+        layer = binding.layer
+        try:
+            if layer.visible == visible:
+                card.refresh_primary_presentation(binding)
+                return
+            layer.visible = visible
+        except (TypeError, RuntimeError, ValueError) as error:
+            card.refresh_primary_presentation(binding)
+            self._set_action_feedback(
+                title=f"{kind.capitalize()} Layer Error",
+                lines=[f"Could not update {kind} layer visibility: {error}"],
+                kind="error",
+            )
 
-    def _add_or_update_primary_shapes_layer(self, request: ShapesLoadRequest) -> None:
+    def _add_styled_source(self, element_name: str, style_spec: StyleSpec) -> None:
+        """Load the colored layer of one source as soon as the labels or shapes card accepts it."""
+        card = self._find_card(element_name)
+        if card is None:
+            return
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
-        shapes_name = request.shapes_name
+        if sdata is None or not coordinate_system:
+            card.finish_styled_source_add(style_spec, succeeded=False)
+            self._set_action_feedback(
+                title="Colored Layer Error",
+                lines=["Load a SpatialData object and select a coordinate system first."],
+                kind="error",
+            )
+            return
 
+        adapter = self._app_state.viewer_adapter
+        try:
+            primary_binding, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+            existing_binding = next(
+                (binding for binding in styled_bindings if binding.style_spec == style_spec),
+                None,
+            )
+            if existing_binding is not None:
+                # The source is already loaded: show its row and select its
+                # layer rather than restyle it. This normally never runs,
+                # because the card's search offers only sources that are not
+                # loaded. It guards against a card whose rows are behind
+                # napari: loading the source would restyle the loaded layer in
+                # place, and the card only adds new layers.
+                card.set_loaded_bindings(primary_binding=primary_binding, styled_bindings=styled_bindings)
+                card.finish_styled_source_add(style_spec, succeeded=True)
+                adapter.activate_layer(existing_binding.layer)
+                return
+
+            layer, status_card_spec = self._ensure_card_styled_loaded(card, sdata, coordinate_system, style_spec)
+        except ValueError as error:
+            card.finish_styled_source_add(style_spec, succeeded=False)
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
+            return
+
+        card.finish_styled_source_add(style_spec, succeeded=True)
+        adapter.activate_layer(layer)
+        self._apply_status_card_spec(self.global_action_feedback_label, status_card_spec)
+
+    def _remove_styled_source(self, element_name: str, style_spec: StyleSpec) -> None:
+        """Remove the colored layer of one source, leaving the element's other layers."""
+        card = self._find_card(element_name)
+        if card is None:
+            return
+        sdata = self._app_state.sdata
+        coordinate_system = self._app_state.coordinate_system
         if sdata is None or not coordinate_system:
             self._set_action_feedback(
-                title="Shapes Load Error",
+                title="Colored Layer Error",
                 lines=["Load a SpatialData object and select a coordinate system first."],
                 kind="error",
             )
             return
 
         try:
-            result = self._app_state.viewer_adapter.ensure_shapes_loaded(sdata, shapes_name, coordinate_system)
+            removed_layer = self._remove_card_styled_layer(card, sdata, coordinate_system, style_spec)
         except ValueError as error:
-            self._set_action_feedback(title="Shapes Load Error", lines=[str(error)], kind="error")
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
             return
 
-        self._app_state.viewer_adapter.activate_layer(result.layer)
-        self._apply_status_card_spec(
-            self.global_action_feedback_label,
-            build_primary_shapes_loaded_card_spec(request, result),
+        if removed_layer is None:
+            self._refresh_card_membership(card)
+            return
+        display_name, _ = format_feedback_identifier(element_name)
+        self._set_action_feedback(
+            title="Colored Layer Removed",
+            lines=[
+                f'Removed colored layer "{style_spec.source_label}" from {card.element_kind} element "{display_name}".'
+            ],
+            kind="success",
         )
 
-    def _add_or_update_styled_shapes_layer(self, request: ShapesLoadRequest) -> None:
+    def _remove_all_styled_sources(self, element_name: str) -> None:
+        """Remove every colored layer of one element, leaving its primary layer."""
+        card = self._find_card(element_name)
+        if card is None:
+            return
         sdata = self._app_state.sdata
         coordinate_system = self._app_state.coordinate_system
-
         if sdata is None or not coordinate_system:
             self._set_action_feedback(
-                title="Styled Shapes Error",
+                title="Colored Layer Error",
                 lines=["Load a SpatialData object and select a coordinate system first."],
                 kind="error",
             )
             return
 
-        if request.selected_source_kind in {"obs_column", "var"} and request.table_name is None:
-            self._set_action_feedback(
-                title="Styled Shapes Error",
-                lines=[f'Shapes element "{request.shapes_name}" has no linked table for table-driven coloring.'],
-                kind="error",
-            )
+        try:
+            _, styled_bindings = self._get_live_card_bindings(card, sdata, coordinate_system)
+            missing_target = False
+            for binding in tuple(styled_bindings):
+                assert binding.style_spec is not None
+                removed_layer = self._remove_card_styled_layer(card, sdata, coordinate_system, binding.style_spec)
+                missing_target = missing_target or removed_layer is None
+        except ValueError as error:
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
             return
 
-        if request.selected_color_source is None:
-            if request.selected_source_kind == "obs_column":
-                line = (
-                    f"The selected observation column is not available in the linked table for "
-                    f'"{request.shapes_name}". Pick another observation column.'
-                )
-            elif request.selected_source_kind == "var":
-                line = (
-                    f'The selected var is not available in the linked table for "{request.shapes_name}". '
-                    "Pick another var."
-                )
-            else:
-                line = (
-                    f'The selected shapes column is not available for "{request.shapes_name}". '
-                    "Pick another shapes column."
-                )
+        if missing_target:
+            self._refresh_card_membership(card)
+        if styled_bindings:
+            display_name, _ = format_feedback_identifier(element_name)
             self._set_action_feedback(
-                title="Styled Shapes Error",
-                lines=[line],
-                kind="error",
+                title="Colored Layers Removed",
+                lines=[f'Removed all colored layers of {card.element_kind} element "{display_name}".'],
+                kind="success",
             )
+
+    def _change_styled_visibility(
+        self,
+        element_name: str,
+        style_spec: StyleSpec,
+        visible: bool,
+    ) -> None:
+        """Apply styled-row intent; napari's ``visible`` event renders it."""
+        card = self._find_card(element_name)
+        if card is None:
             return
 
         try:
-            result = self._app_state.viewer_adapter.ensure_styled_shapes_loaded(
-                sdata,
-                request.shapes_name,
-                coordinate_system,
-                request.selected_color_source,
-                fill=request.fill_shapes,
-            )
+            binding = self._resolve_live_styled_binding(card, style_spec)
         except ValueError as error:
-            self._set_action_feedback(title="Styled Shapes Error", lines=[str(error)], kind="error")
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
+            return
+        if binding is None:
+            self._refresh_card_membership(card)
             return
 
-        self._app_state.viewer_adapter.activate_layer(result.layer)
-        self._apply_status_card_spec(
-            self.global_action_feedback_label,
-            build_styled_shapes_card_spec(request, result),
+        layer = binding.layer
+        try:
+            if layer.visible == visible:
+                card.refresh_styled_source_presentation(style_spec, binding)
+                return
+            layer.visible = visible
+        except (TypeError, RuntimeError, ValueError) as error:
+            card.refresh_styled_source_presentation(style_spec, binding)
+            self._set_action_feedback(
+                title="Colored Layer Error",
+                lines=[f"Could not update colored layer visibility: {error}"],
+                kind="error",
+            )
+
+    def _change_styled_shapes_fill(self, shapes_name: str, style_spec: StyleSpec, fill: bool) -> None:
+        """Fill the shapes of one colored layer with their colors, or only color their edges.
+
+        The change restyles the layer from the current data. A successful one
+        replaces the binding, which rebuilds the row with its new state, and
+        shows no status card; a failed one shows the error as the row's
+        warning. The loaded list sets the Fill checkbox back from the binding
+        on every other outcome.
+        """
+        card = self._find_card(shapes_name)
+        if not isinstance(card, _ShapesCardWidget):
+            return
+
+        try:
+            binding = self._resolve_live_styled_binding(card, style_spec)
+        except ValueError as error:
+            self._set_action_feedback(title="Colored Layer Error", lines=[str(error)], kind="error")
+            return
+        if binding is None:
+            self._refresh_card_membership(card)
+            return
+        if not isinstance(binding, ShapesLayerBinding) or binding.shapes_rendering_mode != "shapes":
+            return
+        if binding.fill == fill:
+            return
+
+        self._restyle_styled_shapes_layer(shapes_name, style_spec, fill=fill)
+
+    def _on_shapes_layers_changed(self) -> None:
+        """Re-query the live shapes layers of every card after the adapter reports a change."""
+        for card in self._shape_cards:
+            self._refresh_card_membership(card)
+
+    def _get_live_shapes_bindings(
+        self,
+        sdata: SpatialData,
+        shapes_name: str,
+        coordinate_system: str,
+    ) -> tuple[ShapesLayerBinding | None, list[ShapesLayerBinding]]:
+        """Return the live shapes bindings of one element: the primary one, and the styled ones in viewer order.
+
+        A binding is live by the same rule as in `_get_live_labels_bindings(...)`.
+        The layers of point-radius shapes, rendered as napari `Points` layers,
+        are included.
+
+        Raises
+        ------
+        ValueError
+            If more than one primary layer, or more than one styled layer for
+            the same source, is loaded for the element.
+        """
+        adapter = self._app_state.viewer_adapter
+        bindings: list[ShapesLayerBinding] = []
+        for layer in adapter.get_loaded_shapes_layers(sdata, shapes_name, coordinate_system):
+            binding = adapter.layer_bindings.get_binding(layer)
+            if isinstance(binding, ShapesLayerBinding):
+                bindings.append(binding)
+        return _split_live_bindings(
+            bindings,
+            element_kind="shapes",
+            element_name=shapes_name,
+            coordinate_system=coordinate_system,
         )
 
     def _load_image_stack(self, image_name: str) -> None:
@@ -1108,7 +1772,34 @@ class ViewerWidget(QWidget):
         *,
         channel_names: Sequence[str],
     ) -> tuple[ImageLayerBinding | None, list[ImageLayerBinding]]:
-        """Partition valid image bindings in the viewer's current layer order."""
+        """Return the live image bindings of one image: the Stack one, and the Overlay ones in viewer order.
+
+        A binding is live when its layer is in the napari viewer now and its
+        registered binding is for `sdata`, `image_name` and
+        `coordinate_system`, with display mode Stack or Overlay. This leaves
+        out:
+
+        - image layers that Spatiato has not registered, for example ones
+          loaded directly in napari;
+        - registered bindings whose layer is not in the viewer;
+        - layers of another SpatialData object or coordinate system;
+        - bindings with no Stack or Overlay display mode.
+
+        Neither the image cards nor this widget keep a list of loaded layers:
+        the viewer and the binding registry are the only record, and the user
+        can change them at any time in napari, by removing or reordering
+        layers. Every caller that needs the image's layers, to render a card or
+        to act on a row's intent, therefore reads them here.
+
+        Raises
+        ------
+        ValueError
+            If an Overlay binding has no valid channel index, an index that
+            `channel_names` does not have, or a channel name that does not
+            match `channel_names`; if two Overlay bindings have the same
+            channel; if more than one Stack binding is live; or if Stack and
+            Overlay bindings are live together.
+        """
         adapter = self._app_state.viewer_adapter
         stack_bindings: list[ImageLayerBinding] = []
         overlay_bindings: list[ImageLayerBinding] = []
@@ -1624,7 +2315,11 @@ class ViewerWidget(QWidget):
         self.points_widget.setVisible(bool(points_names))
 
     def _clear_cards(self) -> None:
-        self._dispose_image_cards()
+        # Also for `refresh_from_sdata(None)`, which clears the cards without the full refresh.
+        self._cancel_pending_annotation_restyles()
+        _dispose_cards(self._image_cards)
+        _dispose_cards(self._labels_cards)
+        _dispose_cards(self._shape_cards)
         _clear_layout(self.images_section_layout)
         _clear_layout(self.labels_section_layout)
         _clear_layout(self.shapes_section_layout)
@@ -1643,11 +2338,6 @@ class ViewerWidget(QWidget):
         self._last_points_load_request = None
         self._last_points_load_result = None
         self._points_controller.bind_source(None, None, None, None)
-
-    def _dispose_image_cards(self) -> None:
-        """Disconnect all image-card rows before their widgets are replaced."""
-        for card in tuple(self._image_cards):
-            card.dispose()
 
     def _set_action_feedback(
         self,
@@ -1735,6 +2425,104 @@ def _get_linked_tables(
     return linked_tables
 
 
+def _get_linked_tables_after_table_change(
+    sdata: SpatialData,
+    table_names: list[str],
+    current_linked_tables: dict[str, LinkedTableColorSources],
+    changed_table_name: str,
+    discovered_tables: dict[str, LinkedTableColorSources],
+) -> dict[str, LinkedTableColorSources]:
+    """Return the color sources of each table linked to one card after a change to `changed_table_name`.
+
+    Only the changed table is discovered again, once per pass through
+    `discovered_tables`, as `_get_linked_tables(...)` does. The card keeps the
+    sources it holds for its other linked tables: the event names the one table
+    that changed.
+
+    A linked table the card holds no sources for is discovered as well. This is
+    not the usual path: a card gets all its tables when it is built, and a
+    table linked later normally comes with its own table event. It happens
+    when a table is linked without an event, for example from the console. Say
+    the `blobs_labels` card holds sources for `table`, and the console adds
+    `table_b`, which also annotates `blobs_labels`. When an event for `table`
+    then refreshes the card, `table_b` is in `table_names` but not in
+    `current_linked_tables`, so there is nothing to keep, and it is discovered.
+    """
+    linked_tables: dict[str, LinkedTableColorSources] = {}
+    for table_name in table_names:
+        current_sources = current_linked_tables.get(table_name)
+        if table_name != changed_table_name and current_sources is not None:
+            linked_tables[table_name] = current_sources
+            continue
+        if table_name not in discovered_tables:
+            discovered_tables[table_name] = LinkedTableColorSources.from_table(sdata, table_name)
+        linked_tables[table_name] = discovered_tables[table_name]
+    return linked_tables
+
+
+def _paths_read_by(style_spec: StyleSpec) -> frozenset[TableComponentPath]:
+    """Return the table paths whose change can change the colors of a layer styled by `style_spec`.
+
+    An `obs` source reads its column, and the palette stored for it in
+    `uns["<column>_colors"]`, which `resolve_table_categorical_palette(...)`
+    reads. A var source reads `X[:, var]` or `layers[<layer>][:, var]`, but
+    `TableComponentPath` cannot name `X` or `layers` yet, so no table event can
+    report a change to them, and a var source reads no path here. Return those
+    paths once `TableComponentPath` accepts them. A shapes-column source reads
+    no path either: a shapes column is not table data.
+    """
+    if style_spec.source_kind == "obs_column":
+        return frozenset(
+            {
+                TableComponentPath("obs", (style_spec.value_key,)),
+                TableComponentPath("uns", (f"{style_spec.value_key}_colors",)),
+            }
+        )
+    return frozenset()
+
+
+def _table_event_changes_styled_layer(
+    event: TableStateChangedEvent,
+    *,
+    element_name: str,
+    style_spec: StyleSpec,
+) -> bool:
+    """Return whether `event` changed data that the styled layer of `style_spec` on `element_name` reads.
+
+    `element_name` is a labels or shapes element. The event must be about the
+    spec's table and list a path the layer reads (`_paths_read_by(...)`). A
+    changed palette, in `uns`, counts for every element, since the table's
+    elements share it. Changed values, such as an `obs` column, count only
+    when `element_name` is in `event.regions`: the elements whose rows
+    changed. Only the spec and the event are compared; no data is read.
+
+    For example, a table annotates labels `blobs` and shapes `cells`, and both
+    have a layer styled by `user_class`. In Object Classification, a click that
+    assigns an existing class to a label of `blobs` changes `obs/user_class`
+    with regions `("blobs",)`: only the `blobs` layer is restyled, since no row
+    of `cells` changed. A click that assigns a new class also adds its color to
+    `uns["user_class_colors"]`, so the `cells` layer is restyled too, although
+    its colors stay the same: existing classes keep their colors, and only rows
+    of `blobs` have the new class. Telling these apart needs the data, which
+    this rule does not read, so it accepts the extra restyle.
+    """
+    paths_read = _paths_read_by(style_spec)
+    # A source that reads no table path is never changed by a table event: a
+    # var source for now, and a shapes column, which has no `table_name`.
+    if not paths_read or not isinstance(style_spec, TableColorSourceSpec):
+        return False
+    if style_spec.table_name != event.table_name:
+        return False
+    for path in event.paths & paths_read:
+        if path.component == "uns":
+            # The stored palette: shared by every element the table annotates.
+            return True
+        if element_name in event.regions:
+            # The values changed, but only in the rows of the elements in `event.regions`.
+            return True
+    return False
+
+
 def _clear_layout(layout: QLayout) -> None:
     while layout.count():
         item = layout.takeAt(0)
@@ -1744,6 +2532,72 @@ def _clear_layout(layout: QLayout) -> None:
             widget.deleteLater()
         elif child_layout is not None:
             _clear_layout(child_layout)
+
+
+def _dispose_cards(cards: Sequence[_ImageCardWidget | _LabelsCardWidget | _ShapesCardWidget]) -> None:
+    """Disconnect the rows of `cards` from their napari layers before the cards are replaced or cleared."""
+    for card in tuple(cards):
+        card.dispose()
+
+
+def _labels_style_spec(style_spec: StyleSpec) -> TableColorSourceSpec:
+    """Return `style_spec` as the table source a labels layer is colored by.
+
+    Raises
+    ------
+    ValueError
+        If `style_spec` is not a table source.
+    """
+    if not isinstance(style_spec, TableColorSourceSpec):
+        raise ValueError("A labels layer can only be colored by a table source.")
+    return style_spec
+
+
+def _split_live_bindings[B: (LabelsLayerBinding, ShapesLayerBinding)](
+    bindings: Iterable[B],
+    *,
+    element_kind: str,
+    element_name: str,
+    coordinate_system: str,
+) -> tuple[B | None, list[B]]:
+    """Split the live bindings of one labels or shapes element into its primary binding and its styled bindings.
+
+    `bindings` are in viewer order, and the styled bindings keep that order.
+    `element_kind` is `"labels"` or `"shapes"`, used in the error messages.
+
+    Raises
+    ------
+    ValueError
+        If more than one primary binding, or more than one styled binding for
+        the same source, is given, or a styled binding has no spec.
+    """
+    primary_bindings: list[B] = []
+    styled_bindings: list[B] = []
+    seen_specs: set[StyleSpec] = set()
+
+    for binding in bindings:
+        if binding.role == "primary":
+            primary_bindings.append(binding)
+            continue
+
+        style_spec = binding.style_spec
+        if style_spec is None:
+            raise ValueError(f"A styled layer of {element_kind} `{element_name}` has no color source.")
+        if style_spec in seen_specs:
+            raise ValueError(
+                f"Found multiple live styled layers for {element_kind} `{element_name}`, "
+                f"coordinate system `{coordinate_system}`, and source `{style_spec.source_label}`."
+            )
+        seen_specs.add(style_spec)
+        styled_bindings.append(binding)
+
+    if len(primary_bindings) > 1:
+        raise ValueError(
+            f"Found multiple live primary layers for {element_kind} `{element_name}` "
+            f"and coordinate system `{coordinate_system}`."
+        )
+    primary_binding = primary_bindings[0] if primary_bindings else None
+    return primary_binding, styled_bindings
 
 
 def _get_labels_in_coordinate_system(sdata: SpatialData, coordinate_system: str) -> list[str]:

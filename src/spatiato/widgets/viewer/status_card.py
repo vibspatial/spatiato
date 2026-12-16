@@ -7,13 +7,12 @@ from typing import TYPE_CHECKING
 from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
 
 if TYPE_CHECKING:
+    from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec
     from spatiato.viewer.image_styling import ImageLoadResult
     from spatiato.viewer.labels_styling import LabelsLoadResult
     from spatiato.viewer.points_styling import PointsLoadResult
     from spatiato.viewer.shapes_styling import ShapesLoadResult
-    from spatiato.widgets.viewer.labels_widget import LabelsLoadRequest
     from spatiato.widgets.viewer.points_controller import PointsLoadRequest
-    from spatiato.widgets.viewer.shapes_widget import ShapesLoadRequest
 
 
 @dataclass(frozen=True)
@@ -104,11 +103,10 @@ def build_points_layer_card_spec(
 
 
 def build_primary_labels_loaded_card_spec(
-    request: LabelsLoadRequest,
+    labels_name: str,
     result: LabelsLoadResult,
 ) -> _ViewerStatusCardSpec:
     action = _created_updated_action(result.created)
-    labels_name = request.labels_name
     display_name, was_shortened = format_feedback_identifier(labels_name)
     return _ViewerStatusCardSpec(
         title=f"Labels Layer {action}",
@@ -119,22 +117,18 @@ def build_primary_labels_loaded_card_spec(
 
 
 def build_styled_labels_card_spec(
-    request: LabelsLoadRequest,
+    labels_name: str,
+    style_spec: TableColorSourceSpec,
     result: LabelsLoadResult,
 ) -> _ViewerStatusCardSpec:
-    selected_color_source = request.selected_color_source
-    if selected_color_source is None:
-        raise ValueError("Styled labels status requires a selected color source.")
-
     action = _created_updated_action(result.created)
-    source_text = selected_color_source.source_label
-    labels_name = request.labels_name
+    source_text = style_spec.source_label
     display_name, was_shortened = format_feedback_identifier(labels_name)
-    lines = [(f'{action} colored overlay "{source_text}" on labels element "{display_name}".')]
+    lines = [(f'{action} colored layer "{source_text}" on labels element "{display_name}".')]
     tooltip_message = (
-        f'{action} colored overlay "{source_text}" on labels element "{labels_name}".' if was_shortened else None
+        f'{action} colored layer "{source_text}" on labels element "{labels_name}".' if was_shortened else None
     )
-    title = f"Colored Overlay {action}"
+    title = f"Colored Layer {action}"
     kind = _append_palette_status_lines(
         lines,
         result=result,
@@ -149,11 +143,10 @@ def build_styled_labels_card_spec(
 
 
 def build_primary_shapes_loaded_card_spec(
-    request: ShapesLoadRequest,
+    shapes_name: str,
     result: ShapesLoadResult,
 ) -> _ViewerStatusCardSpec:
     action = _created_updated_action(result.created)
-    shapes_name = request.shapes_name
     display_name, was_shortened = format_feedback_identifier(shapes_name)
     title = f"Shapes Layer {action}"
     kind: StatusCardKind = "success"
@@ -174,24 +167,20 @@ def build_primary_shapes_loaded_card_spec(
 
 
 def build_styled_shapes_card_spec(
-    request: ShapesLoadRequest,
+    shapes_name: str,
+    style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec,
     result: ShapesLoadResult,
 ) -> _ViewerStatusCardSpec:
-    selected_color_source = request.selected_color_source
-    if selected_color_source is None:
-        raise ValueError("Styled shapes status requires a selected color source.")
-
     action = _created_updated_action(result.created)
-    source_text = selected_color_source.source_label
-    shapes_name = request.shapes_name
+    source_text = style_spec.source_label
     display_name, was_shortened = format_feedback_identifier(shapes_name)
-    lines = [(f'{action} styled shapes layer "{source_text}" on shapes element "{display_name}".')]
+    lines = [(f'{action} colored layer "{source_text}" on shapes element "{display_name}".')]
     if result.shapes_rendering_mode == "points":
         lines.append("Rendered point-radius shapes as napari points for faster display.")
     tooltip_message = (
-        f'{action} styled shapes layer "{source_text}" on shapes element "{shapes_name}".' if was_shortened else None
+        f'{action} colored layer "{source_text}" on shapes element "{shapes_name}".' if was_shortened else None
     )
-    title = f"Styled Shapes {action}"
+    title = f"Colored Layer {action}"
     kind = _append_palette_status_lines(
         lines,
         result=result,
@@ -219,6 +208,28 @@ def build_styled_shapes_card_spec(
         lines=tuple(lines),
         kind=kind,
         tooltip_message=tooltip_message,
+    )
+
+
+def build_styled_shapes_removed_card_spec(
+    shapes_name: str,
+    failures: Sequence[tuple[ShapeColumnColorSourceSpec | TableColorSourceSpec, str]],
+) -> _ViewerStatusCardSpec:
+    """Report the colored layers of one shapes element that a save or reload could not rebuild, and removed.
+
+    `failures` holds the spec of each removed layer with the error of its rebuild.
+    """
+    display_name, was_shortened = format_feedback_identifier(shapes_name)
+    summary = 'Could not rebuild {count} colored layer(s) of shapes element "{name}" after it was saved or reloaded.'
+    lines = [summary.format(count=len(failures), name=display_name)]
+    for style_spec, message in failures:
+        lines.append(f'Removed "{style_spec.source_label}": {message}')
+    lines.append("Pick a removed source again once its data matches the shapes.")
+    return _ViewerStatusCardSpec(
+        title="Colored Layer Removed" if len(failures) == 1 else "Colored Layers Removed",
+        lines=tuple(lines),
+        kind="warning",
+        tooltip_message=summary.format(count=len(failures), name=shapes_name) if was_shortened else None,
     )
 
 

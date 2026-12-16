@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -24,6 +24,8 @@ from qtpy.QtWidgets import (
 )
 
 from spatiato._app_state import (
+    OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+    SPATIAL_QUERY_ANNOTATION_SOURCE,
     CoordinateSystemChangedEvent,
     SpatiatoAppState,
     TableReloadRequest,
@@ -123,7 +125,6 @@ _INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QSpinBox"
 _TABLE_WIDE_TRAINING_SCOPE_LABEL = "All eligible annotated rows in table"
 _TABLE_WIDE_PREDICTION_SCOPE_LABEL = "All eligible rows in table"
 _SELECTED_SEGMENTATION_TRAINING_SCOPE_LABEL = "Selected labels element only"
-_SPATIAL_QUERY_ANNOTATION_SOURCE = "spatial_query_annotation"
 _CLASS_EDITOR_STYLESHEET = (
     f"QWidget#class_editor {{background-color: {WIDGET_PANEL_COLOR}; "
     f"border: 1px solid {WIDGET_BORDER_COLOR}; border-radius: 10px;}}"
@@ -554,7 +555,7 @@ class ObjectClassificationWidget(QWidget):
         if event.change_kind == "reloaded":
             self._adopt_reloaded_table_state(event)
             return
-        if event.source == _SPATIAL_QUERY_ANNOTATION_SOURCE:
+        if event.source == SPATIAL_QUERY_ANNOTATION_SOURCE:
             self._consume_spatial_query_annotation(event)
             return
         if event.source != "feature_extraction":
@@ -1558,7 +1559,7 @@ class ObjectClassificationWidget(QWidget):
             frozenset(changed_paths),
             regions=() if self.selected_segmentation_name is None else (self.selected_segmentation_name,),
             change_kind=("updated" if change.user_class_was_available_as_color_source else "created"),
-            source="object_classification_annotation",
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
         )
         self._refresh_after_user_class_annotation(change)
         # `mark_dirty(...)` and auto-train scheduling emit classifier status
@@ -1595,7 +1596,7 @@ class ObjectClassificationWidget(QWidget):
         self._update_classifier_controls()
 
     @contextmanager
-    def _defer_classifier_control_updates(self) -> Iterator[None]:
+    def _defer_classifier_control_updates(self) -> Generator[None]:
         """Defer expensive classifier-control refreshes during annotation updates."""
         previous = self._is_deferring_classifier_control_updates
         self._is_deferring_classifier_control_updates = True

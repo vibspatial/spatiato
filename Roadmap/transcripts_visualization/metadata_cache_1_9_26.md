@@ -578,4 +578,3 @@ The metadata-aware architecture is accepted when:
 - [Neuroglancer Precomputed Annotation representation](https://github.com/google/neuroglancer/blob/master/src/datasource/precomputed/annotations.md)
 - [Dual-ordering proposal and measured sparse-read amplification](/Users/arne.defauw/VIB/napari_harpy/Roadmap/transcripts_visualization/comments_slow_rendering_26_8_26.md:188)
 - [Current Zarr cache construction roadmap](/Users/arne.defauw/VIB/napari_harpy/Roadmap/transcripts_visualization/cache_construction_zarr.md:1)
-

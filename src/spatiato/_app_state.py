@@ -36,11 +36,18 @@ from spatiato.core.spatialdata import get_coordinate_system_names_from_sdata
 from spatiato.viewer.adapter import LayerBindingRegistry, ViewerAdapter
 
 if TYPE_CHECKING:
+    from napari.layers import Layer
     from spatialdata import SpatialData
 
 
 _VIEWER_APP_STATES: WeakKeyDictionary[object, SpatiatoAppState] = WeakKeyDictionary()
 TableChangeKind = Literal["created", "updated", "removed", "rebuilt", "reloaded"]
+
+# Sources of table-state events that widgets other than the sender check.
+# Object Classification sends one event with this source per annotation click.
+OBJECT_CLASSIFICATION_ANNOTATION_SOURCE = "object_classification_annotation"
+# Spatial Query sends one event with this source per annotation it applies.
+SPATIAL_QUERY_ANNOTATION_SOURCE = "spatial_query_annotation"
 
 
 @dataclass(frozen=True)
@@ -356,6 +363,25 @@ class CoordinateSystemChangeParticipant(Protocol):
     lets ``SpatiatoAppState`` call the participant without importing or depending
     directly on ``AnnotationWidget``.
 
+    How the pieces fit::
+
+        SpatiatoAppState
+            _coordinate_system_change_participant: CoordinateSystemChangeParticipant | None
+                │   set by register_coordinate_system_change_participant(),
+                │   which AnnotationWidget calls with itself in __init__
+                │
+                │ calls prepare_coordinate_system_change(request)
+                ▼
+        AnnotationWidget
+            satisfies this Protocol by having its method; no base class
+                │
+                │ calls self.shapes_annotation.try_close_edit_session(reason="coordinate_system"),
+                │ inside a QSignalBlocker, so the parent publishes only the final context
+                ▼
+        ShapesAnnotation
+            asks the user when the session has unsaved edits, and closes the
+            session unless the user cancels
+
     The runtime flow is::
 
         AnnotationWidget registers itself with SpatiatoAppState
@@ -384,6 +410,95 @@ class CoordinateSystemChangeParticipant(Protocol):
             ``True`` after any participant-owned state is ready for the
             transition. ``False`` rejects the request without changing app
             state, emitting ``coordinate_system_changed``, or removing layers.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class PrimaryShapesLayerRemovalRequest:
+    """Describe a requested removal of a primary shapes layer before it is removed.
+
+    The Viewer sends it when the user clicks the remove button of a primary
+    shapes row. The removal participant receives it while ``layer`` is still
+    in the viewer. ``layer`` is the live primary layer of ``shapes_name`` in
+    ``coordinate_system``: a napari ``Shapes`` layer, or the ``Points`` layer
+    of a point-radius element.
+    """
+
+    sdata: SpatialData
+    shapes_name: str
+    coordinate_system: str
+    layer: Layer
+
+
+class PrimaryShapesLayerRemovalParticipant(Protocol):
+    """Let Annotation confirm that the Viewer may remove a primary shapes layer.
+
+    The primary shapes layer is the layer Shapes Annotation edits. When that
+    layer leaves the viewer, Shapes Annotation ends its edit session, and any
+    unsaved edits are lost. Before the Viewer removes a primary shapes layer
+    itself, it therefore asks this participant. The Annotation widget
+    registers itself as the one optional participant and implements
+    ``prepare_primary_shapes_layer_removal()`` by asking
+    ``ShapesAnnotation.confirm_primary_shapes_layer_removal()``.
+
+    Unlike ``CoordinateSystemChangeParticipant``, the participant changes no
+    state: it only asks the user. When the user accepts, the Viewer removes
+    the layer, and Shapes Annotation cleans up as it does for a removal from
+    napari's layer list, which asks nobody.
+
+    This is a structural ``Protocol``, like
+    ``CoordinateSystemChangeParticipant``.
+
+    How the pieces fit::
+
+        SpatiatoAppState
+            _primary_shapes_layer_removal_participant: PrimaryShapesLayerRemovalParticipant | None
+                │   set by register_primary_shapes_layer_removal_participant(),
+                │   which AnnotationWidget calls with itself in __init__
+                │
+                │ calls prepare_primary_shapes_layer_removal(request)
+                ▼
+        AnnotationWidget
+            satisfies this Protocol by having its method; no base class
+                │
+                │ calls self.shapes_annotation.confirm_primary_shapes_layer_removal(request.layer)
+                ▼
+        ShapesAnnotation
+            asks the user only for the layer it edits, when that layer has
+            unsaved edits; changes no state
+
+    The runtime flow is::
+
+        AnnotationWidget registers itself with SpatiatoAppState
+            ↓
+        the user clicks the remove button of a primary shapes row
+            ↓
+        the Viewer calls request_primary_shapes_layer_removal(request)
+            ↓
+        SpatiatoAppState calls prepare_primary_shapes_layer_removal(request)
+            ↓
+        AnnotationWidget asks its Shapes child to confirm
+            ├── True  → the Viewer checks that the layer is still the live
+            │           primary layer and removes it; Shapes Annotation's
+            │           layer-removed handler then ends the edit session
+            └── False → the Viewer keeps the layer and the edit session
+    """
+
+    def prepare_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
+        """Return whether the primary shapes layer may be removed.
+
+        Parameters
+        ----------
+        request
+            Immutable description of the removal, captured while the layer is
+            still in the viewer.
+
+        Returns
+        -------
+        bool
+            ``True`` when the layer may be removed. ``False`` keeps the layer
+            and any edit session on it.
         """
         ...
 
@@ -468,6 +583,7 @@ class SpatiatoAppState(QObject):
         # SpatialData alive until it ends, so its release still finds the mark.
         self._table_busy_marks: dict[tuple[int, str], list[TableBusyMark]] = {}
         self._coordinate_system_change_participant: CoordinateSystemChangeParticipant | None = None
+        self._primary_shapes_layer_removal_participant: PrimaryShapesLayerRemovalParticipant | None = None
         self._table_reload_participants: list[TableReloadParticipant] = []
 
     def set_sdata(
@@ -604,11 +720,69 @@ class SpatiatoAppState(QObject):
         self._coordinate_system_change_participant = None
         return True
 
+    def request_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
+        """Ask the registered participant whether a primary shapes layer may be removed.
+
+        Return ``True`` when no participant is registered. Otherwise return
+        ``True`` only when the participant answers ``True``. This differs on
+        purpose from ``set_coordinate_system()``, which goes on unless the
+        participant answers ``False``: the removal may discard unsaved edits,
+        so only an explicit yes lets it go on.
+
+        Nothing is removed here; the caller removes the layer after a yes.
+        """
+        participant = self._primary_shapes_layer_removal_participant
+        if participant is None:
+            return True
+        return participant.prepare_primary_shapes_layer_removal(request) is True
+
+    def register_primary_shapes_layer_removal_participant(
+        self,
+        participant: PrimaryShapesLayerRemovalParticipant,
+    ) -> None:
+        """Register the single participant asked before the Viewer removes a primary shapes layer.
+
+        The Annotation widget owns this optional per-viewer role and must
+        unregister itself during teardown. Replacing another active
+        participant is rejected, as for the coordinate-system change
+        participant, so one widget cannot silently disable another widget's
+        data-loss protection.
+        """
+        if (
+            self._primary_shapes_layer_removal_participant is not None
+            and participant is not self._primary_shapes_layer_removal_participant
+        ):
+            raise RuntimeError(
+                "A primary shapes layer removal participant is already registered for this viewer session."
+            )
+        self._primary_shapes_layer_removal_participant = participant
+
+    def unregister_primary_shapes_layer_removal_participant(
+        self,
+        participant: PrimaryShapesLayerRemovalParticipant,
+    ) -> bool:
+        """Unregister ``participant`` only while it is still the registered participant.
+
+        Identity-safe removal prevents teardown of an older widget from
+        removing a participant registered by a newer owner.
+        """
+        if self._primary_shapes_layer_removal_participant is not participant:
+            return False
+        self._primary_shapes_layer_removal_participant = None
+        return True
+
     def register_table_reload_participant(
         self,
         participant: TableReloadParticipant,
     ) -> None:
-        """Register one workflow for shared table-reload preparation."""
+        """Register one workflow for shared table-reload preparation.
+
+        Several workflows may register, and registering the same participant
+        again does nothing. Unlike the coordinate-system change and primary
+        shapes layer removal participants, a table-reload participant decides
+        nothing (a reload is refused through ``mark_table_busy()``), so
+        participants cannot conflict and none can disable another's protection.
+        """
         if any(current is participant for current in self._table_reload_participants):
             return
         self._table_reload_participants.append(participant)

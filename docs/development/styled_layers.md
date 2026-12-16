@@ -66,16 +66,16 @@ layer, or restyle the loaded one from the current data:
 ```mermaid
 flowchart TD
     start(["ensure_styled_*_loaded(sdata, element,<br/>coordinate system, spec)"]) --> lookup{"Layer loaded<br/>for this spec?"}
-    lookup -- no --> build["Build the layer"]
+    lookup -- no --> build["Build the layer,<br/>named after the spec"]
     build --> color_new["Set its colors from the data"]
     color_new --> add["Add it to the viewer"]
     add --> register["Register its binding"]
     lookup -- yes --> color_existing["Set its colors again<br/>from the current data"]
     color_existing --> fill{"Shapes: fill changed?"}
     fill -- yes --> replace["Replace the binding"]
-    fill -- no --> name
-    replace --> name
-    register --> name["Set the layer name"]
+    fill -- no --> done(["Done"])
+    replace --> done
+    register --> done
 ```
 
 Coloring only sets the layer's colors and features: the colormap of a labels
@@ -98,10 +98,11 @@ removes the layer again before the error is raised. A layer without a binding
 would look like one the user added; the Annotation widget, for example, adopts
 unbound shapes layers.
 
-**The name is set last.** napari makes a name unique when a layer is inserted,
-by appending a number, and the user can rename a loaded layer. Setting
-`<element>[<source label>]` at the end gives a new or restyled layer its
-source name in both cases.
+**The name is set when the layer is built.** A new layer is named
+`<element>[<source label>]`; napari appends a number when it is inserted if a
+layer with that name exists already. A restyle does not set the name again,
+so a name the user gave the layer in napari survives restyles, including the
+automatic ones after table changes (see "Refresh after table changes").
 
 **Coloring uses only the layer and the data.** This is what makes the order
 possible. `apply_table_color_source_to_labels_layer`,
@@ -119,6 +120,85 @@ has no binding yet, so it is colored with the mapping from the build result
 restyle reads it from there. `_apply_styled_shapes_color_source` picks the
 coloring function for the spec in both cases. Labels need no such mapping: a
 label id is matched to its table row directly.
+
+### Rebuilding a styled shapes layer after a geometry write
+
+In short: a styled shapes layer is a copy of the element's geometry, colored
+by one source. When Shapes Annotation saves or reloads the element, that copy
+is out of date, so the Viewer widget rebuilds every styled layer of the
+element from the new geometry, and the new layer takes the old one's place.
+The rebuild succeeds unless the data no longer fits the new geometry. Most
+often, the layer is colored from a linked table (by an `obs` column or a var),
+and a polygon that has a row in that table was deleted: Shapes Annotation does
+not update the table, so the table still has a row for a polygon that is gone.
+Then the old layer is removed.
+
+```mermaid
+flowchart TD
+    loaded["Viewer: the primary layer and the styled layers<br/>of a shapes element are loaded"] --> edit["Shapes Annotation: the user adds,<br/>deletes or edits polygons"]
+    edit --> write["Save or Reload: sdata.shapes holds<br/>a new element"]
+    write -.-> primary["Primary layer: kept in sync<br/>by Shapes Annotation"]
+    write --> stale["Each styled layer still shows<br/>the geometry from before the write"]
+    stale --> rebuild["Viewer: rebuild each styled layer<br/>from the new element"]
+    rebuild --> ok{"Rebuild<br/>succeeds?"}
+    ok -- "yes" --> swap["Swap in the new layer:<br/>same place, name, look and Fill"]
+    ok -- "no, e.g. the layer is colored from a linked table<br/>that still has a row for a deleted polygon" --> remove["Remove the old layer and show<br/>'Colored Layer Removed'"]
+```
+
+A styled shapes layer copies the element's geometry when it is built, and its
+rendered-row mapping points at the rows of that geometry. When Shapes
+Annotation saves or reloads the element (`shapes_element_written`,
+`shapes_element_reloaded`), a restyle cannot fix the copy: deleted shapes
+leave row ids that no longer exist, added shapes are missing, and the
+rendering mode may have changed. So the Viewer widget rebuilds every styled
+layer of the written element with `rebuild_styled_shapes_layer`, after it has
+rebuilt the shapes cards. The event does not say what changed, so every save
+or reload rebuilds. The primary layer is left alone: Shapes Annotation keeps
+it in sync itself.
+
+A rebuild replaces the layer with a new one, built and colored like a new
+layer, from the spec and `fill` of the old binding:
+
+- **The old layer's place, look and name stay.** The replacement takes the
+  old layer's index in the layer list, its `visible` and `opacity`, and its
+  current name, which the user may have changed in napari. Fill is kept,
+  unless the replacement is rendered as `Points`.
+- **The active layer stays active.** napari makes every inserted layer
+  active. The rebuild makes the layer that was active before active again, or
+  the replacement when the old layer was active, so a save does not move the
+  user's next click away from the layer they edit.
+- **A layer that cannot be rebuilt is removed.** A failed rebuild changes
+  nothing in the viewer: a failed build or coloring adds nothing, and a failed
+  insertion, registration or removal of the old layer removes the replacement
+  again. The Viewer widget then removes the old layer, and with it its row.
+  The old layer still shows the geometry from before the write, and its
+  rendered-row mapping points at the rows of that geometry, so a later
+  restyle, after a table or Fill change, would color it by position with the
+  rows of the new element. One status card names the removed layers and their
+  errors. The element's other styled layers are still rebuilt. A rebuild that
+  succeeds clears the row's warning and shows no status card.
+- **A layer colored from a linked table needs the table to match.** Shapes
+  Annotation writes the shapes element, not the tables linked to it. A
+  deleted shape that had a table row leaves that row in the table, and
+  coloring from a table raises for table rows whose shape is missing. So a
+  save that deletes such a shape removes each styled layer of the element
+  that is colored from that table, by an `obs` column or a var. Once the table
+  no longer has rows for deleted shapes, the source can be picked again.
+  Shapes without a table row, such as added ones, are hidden, as always.
+
+**Why a swap, not a removal and a new load.** Removing the old layer and then
+loading the source again with `ensure_styled_shapes_loaded` would be simpler,
+and a layer whose rebuild fails is removed anyway. But for a rebuild that
+succeeds:
+
+- the new layer would be added at the top of the layer list, with the
+  generated name and default visibility and opacity;
+- the card would see the source disappear and come back, and would rebuild
+  its row in between.
+
+The swap also keeps `rebuild_styled_shapes_layer` atomic: it either replaces
+the layer or changes nothing, and the Viewer widget decides what happens to a
+layer it could not rebuild.
 
 ## State on the binding
 
@@ -147,15 +227,23 @@ binding's `fill`, so the layer keeps it.
   field, and stored with `LayerBindingRegistry.replace_binding`. It is replaced
   only after coloring succeeded, so it always records the fill the layer shows.
 - A restyle with the same `fill` keeps the binding object.
+- A rebuild after a geometry write registers a new binding for the new
+  layer, with the old binding's spec and `fill` and the rendered-row mapping
+  of the new geometry. When the rebuild fails, the Viewer widget removes the
+  old layer, and with it the old binding and its mapping (see "Rebuilding a
+  styled shapes layer after a geometry write").
 
 ## Membership signals
 
 `ViewerAdapter.labels_layers_changed` and `ViewerAdapter.shapes_layers_changed`
 report that the set or order of loaded labels or shapes layers changed,
 primary or styled. They carry no data. A listener re-queries the registry and
-the viewer, for example with `get_loaded_styled_labels_layers`: after a
-removal the binding is already gone when the signal fires, so a payload would
-be out of date.
+the viewer, for example with `get_loaded_labels_layers` or
+`get_loaded_shapes_layers`, which return every layer of an element, primary
+and styled, in viewer order: after a removal the binding is already gone when
+the signal fires, so a payload would be out of date. `get_loaded_shapes_layers`
+includes the `Points` layers of point-radius shapes. The Viewer widget's labels
+and shapes cards are such listeners (see "The labels and shapes cards").
 
 They are emitted:
 
@@ -170,6 +258,31 @@ They are emitted:
 - shapes only: when the binding of a loaded shapes layer is replaced, after a
   Fill change or by `sync_primary_shapes_layer_binding`. Code that keeps
   binding objects must read them again then.
+
+`replace_primary_shapes_layer` adds and registers the new primary shapes layer
+before it removes the old one, so that a failure keeps the old layer. In
+between, both layers are loaded, and a listener that re-queried then would see
+two primary layers of one element. The swap therefore runs inside
+`_deferred_membership_signals`, which holds the two signals back and emits each
+one that was asked for once, when the swap ends, also when it fails. Every
+emission of the two signals goes through `_emit_membership_signal`, so the
+block holds back all of them.
+
+The block changes when listeners hear about the swap, not the order of its
+steps: the new layer is still added before the old one is removed. A Qt signal
+runs its listeners inside `emit()`, before the next line of the emitting code,
+so without the block a listener would run in the middle of the swap:
+registering the new layer would emit while both layers are loaded, and removing
+the old layer would emit a second time. The comment above the `with` block in
+`replace_primary_shapes_layer` walks through the steps.
+
+`rebuild_styled_shapes_layer` swaps a styled shapes layer in the same order,
+inside the same block. It inserts the replacement at the old layer's index
+rather than appending it and moving it there: a move emits napari's
+`reordered`, which `_on_viewer_layers_reordered` answers with
+`primary_labels_layers_changed` and `image_layers_changed` at once, since the
+block holds back only the two membership signals. Inserting an unregistered
+layer emits none of them.
 
 Every labels or shapes binding counts, also one without a SpatialData object
 or coordinate system; listeners filter on those when they re-query. A restyle
@@ -194,15 +307,267 @@ so the membership signal fires.
 remove styled layers together with every other layer of a SpatialData object
 or of the other coordinate systems.
 
+## The labels and shapes cards
+
+The labels and shapes cards of the Viewer widget (`_LabelsCardWidget` and
+`_ShapesCardWidget`) are where a user loads, hides and removes the layers of
+one labels or shapes element. Both follow the image card's pattern:
+
+- **Loading on pick.** Accepting a source in the card's search field, by
+  picking a completion or pressing Enter on an exact name, loads its styled
+  layer at once through `ensure_styled_labels_loaded` or
+  `ensure_styled_shapes_loaded`. There is no apply button. The search field
+  offers only sources that are not loaded, so the card never restyles a
+  loaded layer. A failed first load leaves no layer (see "Loading and
+  restyling"), so no row appears and the source stays offered. A new styled
+  shapes layer starts unfilled.
+- **Shapes columns come first.** Besides the sources of its linked tables,
+  the shapes card offers the element's own columns. When the element has
+  columns that can color it, "Shapes column" is the first **Color source**
+  entry, whichever table is selected and also when the element has no linked
+  table.
+- **The primary layer has its own row.** It is loaded only with the card's
+  **Load in viewer** button, never as a side effect of picking a source, and
+  is kept out of the list of styled layers and out of "Remove all".
+- **Removing a primary shapes layer asks first.** The primary shapes layer
+  may be the layer Shapes Annotation edits, and removing it ends that edit
+  session, with any unsaved edits. So the × of a primary shapes row asks
+  Shapes Annotation first, through the app state and the Annotation widget.
+  The primary labels row never asks. See "How removing a primary shapes
+  layer asks first".
+- **Rows come from live state.** A card keeps no list of loaded layers of its
+  own. On every `labels_layers_changed` or `shapes_layers_changed`, the Viewer
+  widget reads the element's layers with `get_loaded_labels_layers` or
+  `get_loaded_shapes_layers`, splits them into the primary binding and the
+  styled bindings, and passes both to `set_loaded_bindings`. A row is kept
+  while its binding object is unchanged, and built again when it changes. The
+  styled rows are in napari layer order. The `Points` layers of point-radius
+  shapes get rows like any other.
+- **Row labels start with the picked value.** A styled row reads
+  `leiden · obs`, `CD3 · vars (counts)` or `area · column`, because a label is
+  elided from the right. When the element has more than one linked table, the
+  table name comes last, as in `leiden · obs · table_multi`, and a kept row is
+  relabelled with `set_display_label` when that is switched on or off. As in
+  the image card's rows, a label that is elided shows its full text, table
+  included, on hover. `source_label` (`vars (counts): CD3`) is unchanged:
+  status cards, errors and napari layer names use it.
+- **Rows only emit intent.** A row's eye and × buttons, and its Fill
+  checkbox, emit intent with the binding the row was built for. The Viewer
+  widget resolves the live binding and then sets `layer.visible`, or calls
+  `remove_labels_layer`, `remove_styled_labels_layer`, `remove_shapes_layer`,
+  `remove_styled_shapes_layer` or `ensure_styled_shapes_loaded`. For the ×
+  of a primary shapes row, it asks first (see "How removing a primary shapes
+  layer asks first"). The rows follow visibility through napari's own
+  `visible` event. See "How a row's intent reaches its napari layer".
+- **Fill on shapes rows.** The row of a styled shapes layer rendered as
+  `Shapes` has a **Fill** checkbox; a layer rendered as `Points` is always
+  filled, and labels rows have none. The checkbox shows the binding's `fill`
+  (see "State on the binding"), and the loaded list sets it from the binding
+  again whenever it keeps a row, so a click that changed no binding does not
+  leave it flipped. Toggling it restyles the layer from the current data,
+  with `ensure_styled_shapes_loaded(..., fill=...)`. A change that succeeds
+  replaces the binding, which rebuilds the row, and shows no status card; a
+  failed one keeps the layer and shows the error as the row's warning. When
+  the old checkbox had keyboard focus, the rebuilt row's checkbox gets it.
+- **Rows are disposed.** Before the labels or shapes cards are rebuilt or
+  cleared, the Viewer widget disposes them, so no deleted row stays connected
+  to a layer event. A save or reload of a shapes element in Shapes Annotation
+  rebuilds only the shapes cards.
+- **Warnings survive a partial rebuild.** Row warnings live on the cards.
+  Code that replaces cards while their layers stay loaded carries the warnings
+  over, by element name and spec, as the shapes-only rebuild after a save or
+  reload in Shapes Annotation does. The rebuild of the written element's
+  styled layers then clears their warnings, or removes the layers, and with
+  them their rows and warnings (see "Rebuilding a styled shapes layer after a
+  geometry write"). The full refresh after a
+  coordinate-system change or a new SpatialData object drops them, together
+  with the layers.
+
+### How a row's intent reaches its napari layer
+
+Every control on a styled row, the eye, the × and the Fill checkbox, reaches
+the napari layer the row shows in the same three steps, and its result
+returns by another path:
+
+1. The loaded list (`_StyledLayerList`) checks that the row still holds the
+   binding it was built for, and drops the intent otherwise: the click may
+   come from a row that a reconcile has just replaced. It then sends the
+   intent with the row's spec, as `visibility_requested`, `remove_requested`
+   or `fill_requested`.
+2. The card adds the element name and sends the intent on, as
+   `styled_source_visibility_requested`, `styled_source_remove_requested` or,
+   on a shapes card only, `styled_source_fill_requested`. The Viewer widget
+   finds the card by that name.
+3. The Viewer widget resolves the live binding again, from the viewer and the
+   binding registry, and changes the layer through the adapter. It never
+   changes a row itself.
+4. The row shows the result once the layer has changed: a visibility change
+   through napari's own `visible` event, which each row follows directly,
+   without the adapter, the Viewer widget or the card; a removal or a Fill
+   change through the membership signal and the card's reconcile.
+
+A visibility change takes the short way back: the row follows its layer's
+`visible` event itself. A change made in napari's layer list takes only the
+last arrow.
+
+```mermaid
+sequenceDiagram
+    participant Row as Row (_LayerRow)
+    participant List as _StyledLayerList
+    participant Card as Labels or shapes card
+    participant Viewer as ViewerWidget
+    participant Adapter as ViewerAdapter
+    participant Layer as napari layer
+    Row->>List: visibility_change_requested(visible)
+    Note over List: drop the intent if the row no longer holds its binding
+    List->>Card: visibility_requested(spec, visible)
+    Card->>Viewer: styled_source_visibility_requested(element name, spec, visible)
+    Viewer->>Adapter: look up the element's loaded layers and their bindings
+    Adapter-->>Viewer: the live binding of the source
+    Viewer->>Layer: layer.visible = visible
+    Layer->>Row: events.visible
+    Note over Row: update the eye button, without a reconcile of the card
+```
+
+A Fill change takes the long way back, through the adapter and the membership
+signal, because it replaces the binding and so rebuilds the row:
+
+```mermaid
+sequenceDiagram
+    participant Checkbox as Fill checkbox, in the row (_LayerRow)
+    participant List as _StyledLayerList
+    participant Card as _ShapesCardWidget
+    participant Viewer as ViewerWidget
+    participant Adapter as ViewerAdapter
+    participant Layer as napari layer
+    Checkbox->>List: toggled(fill)
+    Note over List: drop the intent if the row no longer holds its binding
+    List->>Card: fill_requested(spec, fill)
+    Card->>Viewer: styled_source_fill_requested(shapes name, spec, fill)
+    Viewer->>Adapter: look up the element's loaded layers and their bindings
+    Adapter-->>Viewer: the live binding of the source
+    Viewer->>Adapter: ensure_styled_shapes_loaded(..., fill=fill)
+    Adapter->>Layer: recolor in place from the current data, with the new fill
+    Note over Layer: no event that the rows follow
+    Note over Adapter: only when that succeeds, replace the binding,<br/>which records the new fill
+    Adapter->>Viewer: shapes_layers_changed
+    Viewer->>Card: set_loaded_bindings(...)
+    Card->>List: rebuild the row, and move focus to its new checkbox
+    Viewer->>Card: clear the row's warning, or set it when the restyle failed
+    Note over List: on any outcome that keeps the row, set the checkbox from binding.fill
+```
+
+The whole round trip runs inside the click: Qt runs a signal's listeners
+inside `emit()`, so the row is rebuilt before the click returns.
+
+### How removing a primary shapes layer asks first
+
+The × of a primary shapes row reaches the Viewer widget like any other row
+intent. The Viewer widget first looks for the element's live primary layer:
+with none it refreshes the card, and with two it shows the error. Only with
+exactly one does it ask before removing it:
+
+- **One participant.** The app state holds at most one removal participant,
+  the Annotation widget, which registers itself when it is built. A second
+  one is rejected, so no widget can silently switch off another widget's
+  protection of unsaved edits. Without a participant, the layer is removed
+  without asking.
+- **Only the edited layer with unsaved edits asks.** The Annotation widget
+  passes the question on to Shapes Annotation, which shows its discard dialog
+  only for the layer it edits, and only when that layer has unsaved edits.
+  Only an explicit yes lets the removal go on.
+- **Asking changes nothing.** A cancel keeps the layer, its row and the edit
+  session, and shows no status card. After a yes, Shapes Annotation still
+  changes nothing: the Viewer widget removes the layer, and Shapes Annotation
+  ends its session from the layer-removed event, as it does for a removal
+  from napari's layer list, which asks nobody. So the session ends the same
+  way whether the layer is removed with the row's × or from napari's layer
+  list.
+- **A yes counts only for the same layer.** The dialog runs its own event
+  loop, so timers and worker callbacks can change the viewer while it is
+  open. After a True answer, the Viewer widget removes the layer only while
+  the SpatialData object and coordinate system are unchanged and the layer
+  is still the element's live primary layer. Otherwise it removes nothing,
+  and the card shows the live state.
+
+```mermaid
+sequenceDiagram
+    participant Viewer as ViewerWidget
+    participant AppState as SpatiatoAppState
+    participant Annotation as AnnotationWidget (removal participant)
+    participant Shapes as ShapesAnnotation
+    participant Layers as napari layer list
+    Note over AppState,Annotation: when it is built, AnnotationWidget registers itself<br/>as the one removal participant
+    Note right of Viewer: × of a primary shapes row:<br/>resolve the live primary layer
+    Viewer->>AppState: request_primary_shapes_layer_removal(request)
+    Note over AppState: no participant registered: answer True at once
+    AppState->>Annotation: prepare_primary_shapes_layer_removal(request)
+    Annotation->>Shapes: confirm_primary_shapes_layer_removal(request.layer)
+    Note over Shapes: ask only for the layer it edits, when it has unsaved edits,<br/>otherwise answer True. Change no state.
+    Shapes-->>Annotation: True or False
+    Annotation-->>AppState: True or False
+    AppState-->>Viewer: True only for an explicit True
+    alt False: the user cancels, or the participant answers anything but True
+        Note right of Viewer: keep the layer and its row, show no status card
+    else True: the layer is still the live primary layer
+        Viewer->>Layers: remove the layer, through the adapter
+        Layers->>Shapes: layer removed event
+        Note over Shapes: end the session as for a removal from napari's layer list:<br/>unregister, clear, target back to create-new
+    else True: the layer changed while the dialog was open
+        Note right of Viewer: remove nothing, the card shows the live state
+    end
+```
+
+## Refresh after table changes
+
+Widgets that change a table send a `TableStateChangedEvent`: the table, the
+changed paths, the elements whose rows changed (`regions`), and the sender.
+On each event, the Viewer widget restyles the styled labels and shapes layers
+that read the changed data (`_on_table_state_changed`), so their colors follow
+the table:
+
+- **Only the layers that read the changed data.** A layer is restyled when the
+  event names its table and lists its `obs` column, for the layer's element,
+  or the column's stored palette in `uns`. Other changes restyle nothing, and
+  deciding reads no data. So a palette change restyles every layer of the
+  column, also when its element's colors stay the same, for example after a
+  new class that only rows of another element have. A var source never
+  matches: table events cannot report changes to `X` or `layers`. A
+  shapes-column source never matches either: a shapes column is not table
+  data.
+- **With the spec on the binding.** The restyle calls
+  `ensure_styled_labels_loaded` or `ensure_styled_shapes_loaded`, which reads
+  the current data. A failure, for example a column that is gone, keeps the
+  layer and shows the error as a warning on its row; a success shows nothing
+  and clears the warning.
+- **A shapes layer keeps its Fill.** The restyle passes the `fill` of the
+  layer's binding, read when the restyle runs, so a table change never
+  changes Fill.
+- **Annotation clicks together.** Object Classification recolors the clicked
+  label in its own layer at once. Styled layers only follow the annotations,
+  so its events are restyled once, shortly after the last click. A Fill
+  change, or a save or reload of a shapes element, in that time keeps the
+  pending restyles. A pending restyle looks its layer up again when it runs,
+  so after a save or reload it restyles the rebuilt layer, and skips a layer
+  that could not be rebuilt and was removed. Only the full
+  refresh of the cards, after a SpatialData load or a coordinate-system
+  change, drops them: it usually removes their layers.
+
+After a table change, the cards also refresh the sources they offer in their
+search, for the changed table only.
+
 ## Where to find it
 
 - Adapter: `ensure_styled_labels_loaded`, `ensure_styled_shapes_loaded`,
+  `get_loaded_labels_layers`, `get_loaded_shapes_layers`,
   `get_loaded_styled_labels_layer(s)`, `get_loaded_styled_shapes_layer(s)`,
   `remove_styled_labels_layer`, `remove_styled_shapes_layer`,
-  `_build_labels_layer`, `_build_shapes_layer`,
+  `rebuild_styled_shapes_layer` with `_insert_layer_into_viewer` and
+  `_reactivate_layer`, `_build_labels_layer`, `_build_shapes_layer`,
   `_apply_styled_shapes_color_source`,
   `_remove_layer_after_failed_registration`,
   `_remove_layer_from_viewer_and_registry`, and the membership signals with
+  `_emit_membership_signal`, `_deferred_membership_signals`,
   `_handle_registered_binding`, `_on_viewer_layer_inserted`,
   `_on_viewer_layer_removed` and `_on_viewer_layers_reordered`, in
   [`src/spatiato/viewer/adapter.py`](../../src/spatiato/viewer/adapter.py).
@@ -220,9 +585,63 @@ or of the other coordinate systems.
   `apply_shape_column_color_source_to_shapes_layer`,
   `build_styled_shapes_layer_name` and `_styled_shapes_face_alpha` in
   [`src/spatiato/viewer/shapes_styling.py`](../../src/spatiato/viewer/shapes_styling.py).
-- Viewer widget: `_add_or_update_styled_labels_layer` and
-  `_add_or_update_styled_shapes_layer` in
-  [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
+- Viewer widget: the handlers of both card types, `_add_styled_source`,
+  `_remove_styled_source`, `_remove_all_styled_sources`,
+  `_change_styled_visibility`, `_load_primary_layer`, `_remove_primary_layer`
+  and `_change_primary_visibility`, connected by `_connect_card` and finding
+  their card with `_find_card`; for shapes only, `_change_styled_shapes_fill`,
+  `_restyle_styled_shapes_layer` and the question before a primary shapes
+  layer is removed, `_confirm_primary_shapes_layer_removal`; the adapter calls
+  for a card's kind,
+  `_ensure_card_primary_loaded`, `_ensure_card_styled_loaded`,
+  `_remove_card_primary_layer` and `_remove_card_styled_layer`; the live
+  bindings, `_on_labels_layers_changed`, `_on_shapes_layers_changed`,
+  `_refresh_card_membership`, `_get_live_card_bindings`,
+  `_get_live_labels_bindings`, `_get_live_shapes_bindings`,
+  `_split_live_bindings`, `_resolve_live_primary_binding` and
+  `_resolve_live_styled_binding`; disposing rows, `_dispose_cards`; after a
+  save or reload, `_refresh_shapes_section_for_shared_event`, the shapes-only
+  refresh `_refresh_shapes_section` and the rebuild of styled shapes layers
+  `_rebuild_styled_shapes_layers`; the
+  full refresh, `_refresh_coordinate_system_content`; after table changes,
+  `_on_table_state_changed`, `_restyle_styled_layers_for_table_event`,
+  `_restyle_styled_layer`, `_restyle_styled_labels_layer`,
+  `_restyle_pending_annotation_layers`, `_cancel_pending_annotation_restyles`,
+  `_table_event_changes_styled_layer`, `_paths_read_by`,
+  `_refresh_cards_linked_tables` and `_get_linked_tables_after_table_change`;
+  in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
+- The status card for styled shapes layers removed after a failed rebuild:
+  `build_styled_shapes_removed_card_spec` in
+  [`src/spatiato/widgets/viewer/status_card.py`](../../src/spatiato/widgets/viewer/status_card.py).
+- Removing a primary shapes layer: `PrimaryShapesLayerRemovalRequest`,
+  `PrimaryShapesLayerRemovalParticipant`,
+  `request_primary_shapes_layer_removal`,
+  `register_primary_shapes_layer_removal_participant` and
+  `unregister_primary_shapes_layer_removal_participant` in
+  [`src/spatiato/_app_state.py`](../../src/spatiato/_app_state.py);
+  `AnnotationWidget.prepare_primary_shapes_layer_removal` in
+  [`src/spatiato/widgets/annotation/widget.py`](../../src/spatiato/widgets/annotation/widget.py);
+  `ShapesAnnotation.confirm_primary_shapes_layer_removal` and
+  `ShapesAnnotation._on_viewer_layer_removed` in
+  [`src/spatiato/widgets/shapes_annotation/widget.py`](../../src/spatiato/widgets/shapes_annotation/widget.py).
+- Cards: `_ElementCardWidget` in
+  [`src/spatiato/widgets/viewer/element_card.py`](../../src/spatiato/widgets/viewer/element_card.py),
+  `_LabelsCardWidget` in
+  [`src/spatiato/widgets/viewer/labels_widget.py`](../../src/spatiato/widgets/viewer/labels_widget.py),
+  `_ShapesCardWidget` in
+  [`src/spatiato/widgets/viewer/shapes_widget.py`](../../src/spatiato/widgets/viewer/shapes_widget.py),
+  `_StyledLayerList` in
+  [`src/spatiato/widgets/viewer/styled_layer_list.py`](../../src/spatiato/widgets/viewer/styled_layer_list.py),
+  and the row `_LayerRow` in
+  [`src/spatiato/widgets/layer_row.py`](../../src/spatiato/widgets/layer_row.py).
 - Tests: [`tests/test_viewer_adapter.py`](../../tests/test_viewer_adapter.py),
-  [`tests/test_labels_styling.py`](../../tests/test_labels_styling.py) and
-  [`tests/test_shapes_styling.py`](../../tests/test_shapes_styling.py).
+  [`tests/test_labels_styling.py`](../../tests/test_labels_styling.py),
+  [`tests/test_shapes_styling.py`](../../tests/test_shapes_styling.py),
+  [`tests/test_styled_layer_list.py`](../../tests/test_styled_layer_list.py),
+  [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py) and, for
+  the Viewer widget together with Shapes Annotation,
+  [`tests/test_multi_widget_backed_zarr.py`](../../tests/test_multi_widget_backed_zarr.py).
+  The removal participant is tested in
+  [`tests/test_app_state.py`](../../tests/test_app_state.py),
+  [`tests/test_annotation_widget.py`](../../tests/test_annotation_widget.py) and
+  [`tests/test_shapes_annotation_widget.py`](../../tests/test_shapes_annotation_widget.py).

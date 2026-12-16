@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
@@ -70,6 +71,9 @@ if TYPE_CHECKING:
 ElementType = Literal["labels", "image", "shapes", "points"]
 ShapesLayerShapeType = Literal["polygon", "ellipse"]
 ShapesRenderingMode = Literal["shapes", "points"]
+# Whether a labels or shapes layer is the element's primary layer or a styled
+# layer colored by one color source.
+LayerRole = Literal["primary", "styled"]
 # Generic shapes can repeat source row ids when one source row expands into
 # multiple rendered polygons. Point-radius shapes are one-to-one, so `range`
 # avoids materializing large `tuple(range(n))` mappings.
@@ -267,14 +271,16 @@ class LabelsLayerBinding(BaseLayerBinding):
     """Binding metadata specific to labels layers."""
 
     element_type: Literal["labels"] = "labels"
-    labels_role: Literal["primary", "styled"] = "primary"
+    role: LayerRole = "primary"
     style_spec: TableColorSourceSpec | None = None
 
     def __post_init__(self) -> None:
-        if self.labels_role == "primary" and self.style_spec is not None:
+        if self.role == "primary" and self.style_spec is not None:
             raise ValueError("Primary labels bindings must not carry a style specification.")
-        if self.labels_role == "styled" and self.style_spec is None:
+        if self.role == "styled" and self.style_spec is None:
             raise ValueError("Styled labels bindings require a style specification.")
+        if self.style_spec is not None and not isinstance(self.style_spec, TableColorSourceSpec):
+            raise ValueError("A labels binding can only be styled by a table color source.")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -327,7 +333,7 @@ class ShapesLayerBinding(BaseLayerBinding):
     ----------
     element_type
         Fixed layer binding discriminator for shapes elements.
-    shapes_role
+    role
         Whether this layer is the primary geometry layer or a viewer-only
         styled variant for one shape-column color source.
     shapes_rendering_mode
@@ -363,7 +369,7 @@ class ShapesLayerBinding(BaseLayerBinding):
     """
 
     element_type: Literal["shapes"] = "shapes"
-    shapes_role: Literal["primary", "styled"] = "primary"
+    role: LayerRole = "primary"
     shapes_rendering_mode: ShapesRenderingMode = "shapes"
     style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None
     source_row_id_by_rendered_row: SourceRowIdByRenderedRow = ()
@@ -374,11 +380,11 @@ class ShapesLayerBinding(BaseLayerBinding):
     def __post_init__(self) -> None:
         if self.shapes_rendering_mode not in ("shapes", "points"):
             raise ValueError("Shapes bindings require `shapes_rendering_mode` to be 'shapes' or 'points'.")
-        if self.shapes_role == "primary" and self.style_spec is not None:
+        if self.role == "primary" and self.style_spec is not None:
             raise ValueError("Primary shapes bindings must not carry a style specification.")
-        if self.shapes_role == "styled" and self.style_spec is None:
+        if self.role == "styled" and self.style_spec is None:
             raise ValueError("Styled shapes bindings require a style specification.")
-        if self.fill and (self.shapes_role != "styled" or self.shapes_rendering_mode != "shapes"):
+        if self.fill and (self.role != "styled" or self.shapes_rendering_mode != "shapes"):
             raise ValueError("Only a styled shapes binding rendered as `Shapes` can have `fill=True`.")
 
 
@@ -558,7 +564,7 @@ class LayerBindingRegistry:
         element_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        labels_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         style_spec: TableColorSourceSpec | None = None,
     ) -> LabelsLayerBinding:
         """Register a labels layer binding."""
@@ -567,7 +573,7 @@ class LayerBindingRegistry:
             element_name=element_name,
             coordinate_system=coordinate_system,
             sdata_id=_get_sdata_id(sdata),
-            labels_role=labels_role,
+            role=role,
             style_spec=style_spec,
         )
         self._register_binding(binding)
@@ -650,7 +656,7 @@ class LayerBindingRegistry:
         element_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        shapes_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         shapes_rendering_mode: ShapesRenderingMode = "shapes",
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         source_row_id_by_rendered_row: SourceRowIdByRenderedRow = (),
@@ -664,7 +670,7 @@ class LayerBindingRegistry:
             element_name=element_name,
             coordinate_system=coordinate_system,
             sdata_id=_get_sdata_id(sdata),
-            shapes_role=shapes_role,
+            role=role,
             shapes_rendering_mode=shapes_rendering_mode,
             style_spec=style_spec,
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
@@ -715,15 +721,18 @@ class LayerBindingRegistry:
         element_name: str | None = None,
         element_type: ElementType | None = None,
         coordinate_system: str | None = None,
-        labels_role: Literal["primary", "styled"] | None = None,
-        shapes_role: Literal["primary", "styled"] | None = None,
+        role: LayerRole | None = None,
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         image_display_mode: ImageDisplayMode | None = None,
         channel_index: int | None = None,
         channel_name: str | None = None,
         points_index_column: str | None = None,
     ) -> list[LayerBinding]:
-        """Find bindings matching the provided filters."""
+        """Find bindings matching the provided filters.
+
+        A `role` filter matches only labels and shapes bindings, the bindings
+        that have a role.
+        """
         sdata_id = None if sdata is None else id(sdata)
         matches: list[LayerBinding] = []
         for binding in self._bindings.values():
@@ -735,11 +744,8 @@ class LayerBindingRegistry:
                 continue
             if coordinate_system is not None and binding.coordinate_system != coordinate_system:
                 continue
-            if labels_role is not None:
-                if not isinstance(binding, LabelsLayerBinding) or binding.labels_role != labels_role:
-                    continue
-            if shapes_role is not None:
-                if not isinstance(binding, ShapesLayerBinding) or binding.shapes_role != shapes_role:
+            if role is not None:
+                if not isinstance(binding, (LabelsLayerBinding, ShapesLayerBinding)) or binding.role != role:
                     continue
             if style_spec is not None:
                 if not isinstance(binding, (LabelsLayerBinding, ShapesLayerBinding)):
@@ -760,6 +766,9 @@ class LayerBindingRegistry:
                     continue
             matches.append(binding)
         return matches
+
+
+_MembershipSignalName = Literal["labels_layers_changed", "shapes_layers_changed"]
 
 
 class ViewerAdapter(QObject):
@@ -825,6 +834,10 @@ class ViewerAdapter(QObject):
     loaded shapes layer is replaced: by ``sync_primary_shapes_layer_binding(...)``,
     and when a styled shapes layer is restyled with another ``fill``. Consumers
     that keep binding objects must re-read them then.
+
+    ``replace_primary_shapes_layer(...)`` adds the replacement before it removes
+    the old layer, and emits ``shapes_layers_changed`` once, at the end, so a
+    consumer never sees both layers.
     """
 
     # Emitted when the set/order of live primary Labels layers changes.
@@ -849,6 +862,10 @@ class ViewerAdapter(QObject):
         super().__init__()
         self._viewer = viewer
         self._layer_bindings = layer_bindings or LayerBindingRegistry()
+        # The membership signals asked for while `_deferred_membership_signals()`
+        # holds them back, each once, in the order they were first asked for.
+        # `None` when nothing holds them back.
+        self._held_membership_signals: list[_MembershipSignalName] | None = None
         self._connect_layer_events()
 
     @property
@@ -863,7 +880,7 @@ class ViewerAdapter(QObject):
         labels_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        labels_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         style_spec: TableColorSourceSpec | None = None,
     ) -> LabelsLayerBinding:
         """Register a labels layer in the shared binding registry.
@@ -881,7 +898,7 @@ class ViewerAdapter(QObject):
             element_name=labels_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            labels_role=labels_role,
+            role=role,
             style_spec=style_spec,
         )
         self._handle_registered_binding(binding)
@@ -962,7 +979,7 @@ class ViewerAdapter(QObject):
         shapes_name: str,
         coordinate_system: str | None = None,
         sdata: SpatialData | None = None,
-        shapes_role: Literal["primary", "styled"] = "primary",
+        role: LayerRole = "primary",
         shapes_rendering_mode: ShapesRenderingMode = "shapes",
         style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
         source_row_id_by_rendered_row: SourceRowIdByRenderedRow = (),
@@ -976,7 +993,7 @@ class ViewerAdapter(QObject):
             element_name=shapes_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            shapes_role=shapes_role,
+            role=role,
             shapes_rendering_mode=shapes_rendering_mode,
             style_spec=style_spec,
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
@@ -1036,14 +1053,51 @@ class ViewerAdapter(QObject):
             element_name=shapes_name,
             coordinate_system=coordinate_system,
             sdata=sdata,
-            shapes_role="primary",
+            role="primary",
             shapes_rendering_mode="shapes",
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
             source_shapes_index_feature_name=source_shapes_index_feature_name,
         )
         if self._is_layer_loaded_in_viewer(layer):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
         return binding
+
+    def _emit_membership_signal(self, signal_name: _MembershipSignalName) -> None:
+        """Emit `labels_layers_changed` or `shapes_layers_changed`, unless `_deferred_membership_signals()` holds it back.
+
+        Every emission of the two signals goes through here, so that a swap
+        can hold back all of them.
+        """
+        if self._held_membership_signals is not None:
+            if signal_name not in self._held_membership_signals:
+                self._held_membership_signals.append(signal_name)
+            return
+        getattr(self, signal_name).emit()
+
+    @contextmanager
+    def _deferred_membership_signals(self) -> Generator[None]:
+        """Hold back `labels_layers_changed` and `shapes_layers_changed` until the block ends.
+
+        When the block ends, also by an exception, each signal asked for inside
+        it is emitted once. A signal nothing asked for is not emitted.
+
+        A swap that adds a replacement layer before it removes the old one
+        runs inside this block. Otherwise, a consumer that re-queries the
+        layers on the first signal would see both layers of one element. A
+        nested block leaves the emission to the outermost one.
+        """
+        if self._held_membership_signals is not None:
+            yield
+            return
+
+        self._held_membership_signals = []
+        try:
+            yield
+        finally:
+            held_signal_names = self._held_membership_signals
+            self._held_membership_signals = None
+            for signal_name in held_signal_names:
+                getattr(self, signal_name).emit()
 
     def _handle_registered_binding(self, binding: LayerBinding) -> None:
         if not self._is_layer_loaded_in_viewer(binding.layer):
@@ -1055,9 +1109,9 @@ class ViewerAdapter(QObject):
         if _is_usable_image_binding(binding):
             self.image_layers_changed.emit()
         if _is_labels_binding(binding):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def unregister_layer(self, layer: Layer) -> LayerBinding | None:
         """Remove a layer from the shared binding registry."""
@@ -1103,9 +1157,9 @@ class ViewerAdapter(QObject):
         if _is_usable_image_binding(binding):
             self.image_layers_changed.emit()
         if _is_labels_binding(binding):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def _on_viewer_layer_removed(self, event: Any) -> None:
         """Unregister Spatiato-managed layers when they disappear from the viewer."""
@@ -1128,9 +1182,9 @@ class ViewerAdapter(QObject):
         if had_usable_image_semantics:
             self.image_layers_changed.emit()
         if had_labels_binding:
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if had_shapes_binding:
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def _on_viewer_layers_reordered(self, event: Any) -> None:
         del event
@@ -1144,9 +1198,9 @@ class ViewerAdapter(QObject):
         ):
             self.image_layers_changed.emit()
         if any(_is_labels_binding(self._layer_bindings.get_binding(layer)) for layer in self._iter_candidate_layers()):
-            self.labels_layers_changed.emit()
+            self._emit_membership_signal("labels_layers_changed")
         if any(_is_shapes_binding(self._layer_bindings.get_binding(layer)) for layer in self._iter_candidate_layers()):
-            self.shapes_layers_changed.emit()
+            self._emit_membership_signal("shapes_layers_changed")
 
     def activate_layer(self, layer: Layer | None) -> bool:
         """Make a layer active in the viewer when supported."""
@@ -1194,7 +1248,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="primary",
+                role="primary",
             ):
                 return layer
 
@@ -1218,7 +1272,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 return layer
@@ -1248,8 +1302,35 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=labels_name,
                 coordinate_system=coordinate_system,
-                labels_role="styled",
+                role="styled",
                 style_spec=style_spec,
+            ):
+                matches.append(layer)
+
+        return matches
+
+    def get_loaded_labels_layers(
+        self,
+        sdata: SpatialData,
+        labels_name: str,
+        coordinate_system: str | None = None,
+    ) -> list[Labels]:
+        """Return every loaded labels layer of one labels element, primary and styled, in viewer order.
+
+        Only layers in the viewer are returned: a binding registered for a
+        layer that is not in the viewer yet is left out.
+        """
+        matches: list[Labels] = []
+        for layer in self._iter_candidate_layers():
+            if not _is_pickable_labels_layer(layer):
+                continue
+
+            binding = self._layer_bindings.get_binding(layer)
+            if _matches_labels_binding(
+                binding,
+                sdata=sdata,
+                element_name=labels_name,
+                coordinate_system=coordinate_system,
             ):
                 matches.append(layer)
 
@@ -1272,7 +1353,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="primary",
+                role="primary",
             ):
                 return layer
 
@@ -1296,7 +1377,7 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="styled",
+                role="styled",
                 style_spec=style_spec,
             ):
                 return layer
@@ -1326,8 +1407,36 @@ class ViewerAdapter(QObject):
                 sdata=sdata,
                 element_name=shapes_name,
                 coordinate_system=coordinate_system,
-                shapes_role="styled",
+                role="styled",
                 style_spec=style_spec,
+            ):
+                matches.append(layer)
+
+        return matches
+
+    def get_loaded_shapes_layers(
+        self,
+        sdata: SpatialData,
+        shapes_name: str,
+        coordinate_system: str | None = None,
+    ) -> list[Shapes | Points]:
+        """Return every loaded shapes layer of one shapes element, primary and styled, in viewer order.
+
+        Point-radius shapes are rendered as a `Points` layer, so `Points`
+        layers are included. Only layers in the viewer are returned: a binding
+        registered for a layer that is not in the viewer yet is left out.
+        """
+        matches: list[Shapes | Points] = []
+        for layer in self._iter_candidate_layers():
+            if not _is_semantic_shapes_layer(layer):
+                continue
+
+            binding = self._layer_bindings.get_binding(layer)
+            if _matches_shapes_binding(
+                binding,
+                sdata=sdata,
+                element_name=shapes_name,
+                coordinate_system=coordinate_system,
             ):
                 matches.append(layer)
 
@@ -1544,10 +1653,10 @@ class ViewerAdapter(QObject):
         """Load or restyle the styled labels layer of one source.
 
         An existing layer for `style_spec` is restyled from the current table
-        rather than returned unchanged. A new layer is colored before it is
-        added to the viewer and registered, so a source that cannot color
-        leaves no layer behind. An existing layer whose restyle fails keeps its
-        binding and its last colors.
+        rather than returned unchanged, and keeps its name. A new layer is
+        colored before it is added to the viewer and registered, so a source
+        that cannot color leaves no layer behind. An existing layer whose
+        restyle fails keeps its binding and its last colors.
         """
         layer_name = build_styled_labels_layer_name(labels_name, style_spec)
         existing_layer = self.get_loaded_styled_labels_layer(
@@ -1576,7 +1685,7 @@ class ViewerAdapter(QObject):
                     sdata=sdata,
                     labels_name=labels_name,
                     coordinate_system=coordinate_system,
-                    labels_role="styled",
+                    role="styled",
                     style_spec=style_spec,
                 )
             except Exception:
@@ -1585,7 +1694,6 @@ class ViewerAdapter(QObject):
                 _remove_layer_after_failed_registration(self._viewer, layer)
                 raise
 
-        layer.name = layer_name
         return LabelsLoadResult(
             layer=layer,
             created=created,
@@ -1859,47 +1967,63 @@ class ViewerAdapter(QObject):
 
         Construction or registration failure removes only the incomplete
         replacement and leaves the previously loaded layer and binding intact.
+
+        `shapes_layers_changed` is emitted at most once, after the old layer
+        is removed. Between registering the replacement and removing the old
+        layer, both are loaded, and a consumer that re-queried the layers then
+        would see two primary layers of one element. A failed build or
+        registration changes no membership and emits nothing.
         """
         previous_layer = self._get_loaded_shapes_layer_for_coordinate_system(
             sdata,
             shapes_name,
             coordinate_system,
         )
-        built_layer = _build_shapes_layer(
-            sdata,
-            shapes_name,
-            coordinate_system,
-            name=shapes_name,
-            sync_current_colors=True,
-        )
-        replacement_layer = built_layer.layer
-        _add_layer_to_viewer(self._viewer, replacement_layer)
-        try:
-            self.register_shapes_layer(
-                replacement_layer,
-                sdata=sdata,
-                shapes_name=shapes_name,
-                coordinate_system=coordinate_system,
-                shapes_rendering_mode=built_layer.shapes_rendering_mode,
-                source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
-                source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
-                skipped_geometry_count=built_layer.skipped_geometry_count,
+        # The block delays the membership signals, not the steps: the new layer is still
+        # added before the old one is removed. This method calls no emit(); the adapter's
+        # handlers ask for the signals, and a Qt signal runs its listeners inside emit().
+        #
+        #   add new layer       → no signal: the layer has no binding yet
+        #   register new layer  → _handle_registered_binding asks for "shapes_layers_changed": recorded, no emit
+        #   remove old layer    → _on_viewer_layer_removed asks again: same entry, no emit
+        #   restore the name    → napari called the new layer "shapes [1]" while the old one was loaded
+        #   leave the block     → emitted once; a listener re-queries and sees only the new layer
+        with self._deferred_membership_signals():
+            built_layer = _build_shapes_layer(
+                sdata,
+                shapes_name,
+                coordinate_system,
+                name=shapes_name,
+                sync_current_colors=True,
             )
-        except Exception:
-            _remove_layer_after_failed_registration(self._viewer, replacement_layer)
-            raise
-
-        if previous_layer is not None:
+            replacement_layer = built_layer.layer
+            _add_layer_to_viewer(self._viewer, replacement_layer)
             try:
-                self._remove_layer_from_viewer_and_registry(previous_layer)
+                self.register_shapes_layer(
+                    replacement_layer,
+                    sdata=sdata,
+                    shapes_name=shapes_name,
+                    coordinate_system=coordinate_system,
+                    shapes_rendering_mode=built_layer.shapes_rendering_mode,
+                    source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+                    source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+                    skipped_geometry_count=built_layer.skipped_geometry_count,
+                )
             except Exception:
-                self._remove_layer_from_viewer_and_registry(replacement_layer)
+                _remove_layer_after_failed_registration(self._viewer, replacement_layer)
                 raise
-            # Napari adds a uniqueness suffix while the previous same-named
-            # layer is still present (for example, ``shapes [1]``). Restore
-            # the SpatialData element name after the safe replacement removes
-            # that temporary name collision.
-            replacement_layer.name = shapes_name
+
+            if previous_layer is not None:
+                try:
+                    self._remove_layer_from_viewer_and_registry(previous_layer)
+                except Exception:
+                    self._remove_layer_from_viewer_and_registry(replacement_layer)
+                    raise
+                # Napari adds a uniqueness suffix while the previous same-named
+                # layer is still present (for example, ``shapes [1]``). Restore
+                # the SpatialData element name after the safe replacement removes
+                # that temporary name collision.
+                replacement_layer.name = shapes_name
 
         return ShapesLoadResult(
             layer=replacement_layer,
@@ -1960,10 +2084,10 @@ class ViewerAdapter(QObject):
         """Load or restyle the styled shapes layer of one source.
 
         An existing layer for `style_spec` is restyled from the current data
-        rather than returned unchanged. A new layer is colored before it is
-        added to the viewer and registered, so a source that cannot color
-        leaves no layer behind. An existing layer whose restyle fails keeps its
-        binding and its last colors.
+        rather than returned unchanged, and keeps its name. A new layer is
+        colored before it is added to the viewer and registered, so a source
+        that cannot color leaves no layer behind. An existing layer whose
+        restyle fails keeps its binding and its last colors.
 
         `fill` is recorded on the binding of a layer rendered as `Shapes`. A
         point-radius layer rendered as `Points` records `False`, since fill has
@@ -2006,7 +2130,7 @@ class ViewerAdapter(QObject):
                     sdata=sdata,
                     shapes_name=shapes_name,
                     coordinate_system=coordinate_system,
-                    shapes_role="styled",
+                    role="styled",
                     shapes_rendering_mode=built_layer.shapes_rendering_mode,
                     style_spec=style_spec,
                     source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
@@ -2042,7 +2166,6 @@ class ViewerAdapter(QObject):
                 self._layer_bindings.replace_binding(binding)
                 self._handle_registered_binding(binding)
 
-        layer.name = layer_name
         return ShapesLoadResult(
             layer=layer,
             created=created,
@@ -2053,6 +2176,145 @@ class ViewerAdapter(QObject):
             unannotated_rendered_shape_count=style_result.unannotated_rendered_shape_count,
             skipped_geometry_count=binding.skipped_geometry_count,
             shapes_rendering_mode=binding.shapes_rendering_mode,
+        )
+
+    def rebuild_styled_shapes_layer(
+        self,
+        sdata: SpatialData,
+        shapes_name: str,
+        coordinate_system: str,
+        *,
+        style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec,
+    ) -> ShapesLoadResult:
+        """Replace the styled shapes layer of one source with a layer built from the element's current geometry.
+
+        A styled shapes layer copies the element's geometry, and records which
+        source row each rendered row comes from, when it is built. After the
+        element is written, a restyle cannot fix that copy, and the rendering
+        mode may have changed, so a new layer replaces it. The replacement
+        takes the old layer's place in the layer list, its `visible`,
+        `opacity` and current name, which the user may have changed, and the
+        `fill` of its binding, normalized to `False` when the replacement is
+        rendered as `Points`. The layer that was active stays active; when that
+        was the old layer, the replacement becomes active.
+
+        Unlike removing the layer and loading the source again, the layer list
+        and the card never see the source missing.
+
+        A failure leaves the viewer as it was, with the old layer and its
+        binding. A failed build or coloring adds nothing to the viewer, and a
+        failed insertion, registration or removal of the old layer removes the
+        replacement again. The old layer still shows the geometry from before
+        the write, and its binding maps rendered rows to the rows of that
+        geometry, so a later restyle would color it with the values of other
+        rows. The caller should remove it, as the Viewer widget does.
+
+        As in `replace_primary_shapes_layer()`, `shapes_layers_changed` is
+        emitted at most once, after the old layer is removed, so a consumer
+        never sees both layers.
+
+        Raises
+        ------
+        ValueError
+            If no live layer, or more than one, is styled by `style_spec`, or
+            if the replacement cannot be built or colored.
+        """
+        previous_layers = self.get_loaded_styled_shapes_layers(
+            sdata, shapes_name, coordinate_system, style_spec=style_spec
+        )
+        if not previous_layers:
+            raise ValueError(
+                f"Found no live styled layer for shapes `{shapes_name}`, "
+                f"coordinate system `{coordinate_system}`, and source `{style_spec.source_label}`."
+            )
+        if len(previous_layers) > 1:
+            raise ValueError(
+                f"Found multiple live styled layers for shapes `{shapes_name}`, "
+                f"coordinate system `{coordinate_system}`, and source `{style_spec.source_label}`."
+            )
+        previous_layer = previous_layers[0]
+        previous_binding = self._layer_bindings.get_binding(previous_layer)
+        if not isinstance(previous_binding, ShapesLayerBinding):
+            raise ValueError("Styled shapes layer is missing its Spatiato shapes binding.")
+
+        layer_name = previous_layer.name
+        built_layer = _build_shapes_layer(
+            sdata,
+            shapes_name,
+            coordinate_system,
+            name=layer_name,
+            sync_current_colors=False,
+        )
+        replacement_layer = built_layer.layer
+        binding_fill = previous_binding.fill and built_layer.shapes_rendering_mode == "shapes"
+        # Colored before it is added, as in `ensure_styled_shapes_loaded()`, so a
+        # coloring failure leaves nothing in the viewer.
+        style_result = _apply_styled_shapes_color_source(
+            replacement_layer,
+            sdata=sdata,
+            shapes_name=shapes_name,
+            style_spec=style_spec,
+            source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+            source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+            fill=binding_fill,
+        )
+        replacement_layer.visible = previous_layer.visible
+        replacement_layer.opacity = previous_layer.opacity
+
+        # Napari makes an inserted layer active. Put back the layer that was
+        # active, so a save or reload does not move the user's focus to this layer.
+        active_layer = self._get_active_layer()
+        index = self._get_layer_index_in_viewer(previous_layer)
+        try:
+            #   insert new layer    → no signal: the layer has no binding yet. Inserting at the index,
+            #                         rather than appending and moving, emits no `reordered`
+            #   register new layer  → "shapes_layers_changed" recorded, no emit
+            #   remove old layer    → asked again: same entry, no emit
+            #   restore the name    → napari suffixed the new layer's name while the old one was loaded
+            #   leave the block     → emitted once; a listener re-queries and sees only the new layer
+            with self._deferred_membership_signals():
+                try:
+                    _insert_layer_into_viewer(self._viewer, index, replacement_layer)
+                    self.register_shapes_layer(
+                        replacement_layer,
+                        sdata=sdata,
+                        shapes_name=shapes_name,
+                        coordinate_system=coordinate_system,
+                        role="styled",
+                        shapes_rendering_mode=built_layer.shapes_rendering_mode,
+                        style_spec=style_spec,
+                        source_row_id_by_rendered_row=built_layer.source_row_id_by_rendered_row,
+                        source_shapes_index_feature_name=built_layer.source_shapes_index_feature_name,
+                        skipped_geometry_count=built_layer.skipped_geometry_count,
+                        fill=binding_fill,
+                    )
+                except Exception:
+                    # An unbound Shapes layer would be adopted by the Annotation
+                    # widget's native-layer listener on the next event-loop turn.
+                    _remove_layer_after_failed_registration(self._viewer, replacement_layer)
+                    raise
+
+                try:
+                    self._remove_layer_from_viewer_and_registry(previous_layer)
+                except Exception:
+                    self._remove_layer_from_viewer_and_registry(replacement_layer)
+                    raise
+                replacement_layer.name = layer_name
+            if active_layer is previous_layer:
+                active_layer = replacement_layer
+        finally:
+            self._reactivate_layer(active_layer)
+
+        return ShapesLoadResult(
+            layer=replacement_layer,
+            created=True,
+            value_kind=style_result.value_kind,
+            palette_source=style_result.palette_source,
+            coercion_applied=style_result.coercion_applied,
+            unannotated_source_shape_count=style_result.unannotated_source_shape_count,
+            unannotated_rendered_shape_count=style_result.unannotated_rendered_shape_count,
+            skipped_geometry_count=built_layer.skipped_geometry_count,
+            shapes_rendering_mode=built_layer.shapes_rendering_mode,
         )
 
     def remove_labels_layer(self, sdata: SpatialData, labels_name: str, coordinate_system: str) -> Labels | None:
@@ -2254,6 +2516,26 @@ class ViewerAdapter(QObject):
     def _is_layer_loaded_in_viewer(self, layer: Layer) -> bool:
         return any(candidate is layer for candidate in self._iter_candidate_layers())
 
+    def _get_layer_index_in_viewer(self, layer: Layer) -> int:
+        """Return the index of `layer` in the viewer's layer list, comparing by identity."""
+        for index, candidate in enumerate(self._iter_candidate_layers()):
+            if candidate is layer:
+                return index
+        raise ValueError(f"Layer `{getattr(layer, 'name', layer)}` is not loaded in the viewer.")
+
+    def _get_active_layer(self) -> Layer | None:
+        """Return the viewer's active layer, or `None` when it has none or reports none."""
+        layers = getattr(self._viewer, "layers", None)
+        selection = getattr(layers, "selection", None)
+        active_layer = getattr(selection, "active", None)
+        return active_layer if isinstance(active_layer, Layer) else None
+
+    def _reactivate_layer(self, layer: Layer | None) -> None:
+        """Make `layer` active again, unless it is already active or no longer in the viewer."""
+        if layer is None or self._get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
+            return
+        self.activate_layer(layer)
+
     def _remove_layer_from_viewer_and_registry(self, layer: Layer) -> None:
         """Remove a layer from the viewer and keep the registry synchronized."""
         _remove_layer_from_viewer(self._viewer, layer)
@@ -2270,9 +2552,9 @@ class ViewerAdapter(QObject):
             if _is_usable_image_binding(binding):
                 self.image_layers_changed.emit()
             if _is_labels_binding(binding):
-                self.labels_layers_changed.emit()
+                self._emit_membership_signal("labels_layers_changed")
             if _is_shapes_binding(binding):
-                self.shapes_layers_changed.emit()
+                self._emit_membership_signal("shapes_layers_changed")
 
     def _get_loaded_labels_layer_for_coordinate_system(
         self,
@@ -2444,6 +2726,26 @@ def _add_layer_to_viewer(viewer: Any | None, layer: Layer) -> None:
         return
 
     raise ValueError("The provided viewer does not support adding layers.")
+
+
+def _insert_layer_into_viewer(viewer: Any | None, index: int, layer: Layer) -> None:
+    """Insert `layer` at `index` in the viewer's layer list.
+
+    Napari emits only `inserted` for it, where appending and then moving the
+    layer would also emit `reordered`. Napari's `add_layer` only appends, so
+    inserting directly loses nothing.
+    """
+    if viewer is None:
+        raise ValueError("A napari viewer is required to load layers into the viewer.")
+
+    layers = getattr(viewer, "layers", None)
+    if layers is None:
+        raise ValueError("The provided viewer does not expose napari-compatible layer APIs.")
+
+    insert = getattr(layers, "insert", None)
+    if not callable(insert):
+        raise ValueError("The provided viewer does not support inserting layers.")
+    insert(index, layer)
 
 
 def _remove_layer_from_viewer(viewer: Any | None, layer: Layer) -> None:
@@ -3066,7 +3368,7 @@ def _matches_labels_binding(
     sdata: SpatialData,
     element_name: str,
     coordinate_system: str | None = None,
-    labels_role: Literal["primary", "styled"] | None = None,
+    role: LayerRole | None = None,
     style_spec: TableColorSourceSpec | None = None,
 ) -> bool:
     if not isinstance(binding, LabelsLayerBinding):
@@ -3075,7 +3377,7 @@ def _matches_labels_binding(
         return False
     if coordinate_system is not None and binding.coordinate_system != coordinate_system:
         return False
-    if labels_role is not None and binding.labels_role != labels_role:
+    if role is not None and binding.role != role:
         return False
     if style_spec is not None and binding.style_spec != style_spec:
         return False
@@ -3088,7 +3390,7 @@ def _matches_shapes_binding(
     sdata: SpatialData,
     element_name: str,
     coordinate_system: str | None = None,
-    shapes_role: Literal["primary", "styled"] | None = None,
+    role: LayerRole | None = None,
     style_spec: ShapeColumnColorSourceSpec | TableColorSourceSpec | None = None,
 ) -> bool:
     if not isinstance(binding, ShapesLayerBinding):
@@ -3097,7 +3399,7 @@ def _matches_shapes_binding(
         return False
     if coordinate_system is not None and binding.coordinate_system != coordinate_system:
         return False
-    if shapes_role is not None and binding.shapes_role != shapes_role:
+    if role is not None and binding.role != role:
         return False
     if style_spec is not None and binding.style_spec != style_spec:
         return False
@@ -3136,11 +3438,11 @@ def _is_points_binding(binding: LayerBinding | None) -> TypeGuard[PointsLayerBin
 
 
 def _is_primary_labels_binding(binding: LayerBinding | None) -> TypeGuard[LabelsLayerBinding]:
-    return isinstance(binding, LabelsLayerBinding) and binding.labels_role == "primary"
+    return isinstance(binding, LabelsLayerBinding) and binding.role == "primary"
 
 
 def _is_primary_shapes_binding(binding: LayerBinding | None) -> TypeGuard[ShapesLayerBinding]:
-    return isinstance(binding, ShapesLayerBinding) and binding.shapes_role == "primary"
+    return isinstance(binding, ShapesLayerBinding) and binding.role == "primary"
 
 
 def _is_usable_image_binding(binding: LayerBinding | None) -> TypeGuard[ImageLayerBinding]:

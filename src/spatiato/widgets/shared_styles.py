@@ -48,6 +48,7 @@ WIDGET_WARNING_HOVER_COLOR = "#4f402c"
 TOOLTIP_TEXT_COLOR = WIDGET_TEXT_COLOR
 DISCLOSURE_CHEVRON_SIZE = 14
 VISIBILITY_EYE_ICON_SIZE = 16
+WARNING_ICON_SIZE = 16
 HEADER_LOGO_WIDTH = 220
 LOGO_NAVY_COLOR = "#10244B"
 LOGO_DARK_SURFACE_COLOR = WIDGET_TEXT_COLOR
@@ -156,6 +157,8 @@ SECONDARY_BUTTON_STYLESHEET = (
     f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; }}"
 )
 _INLINE_BACKTICK_RE = re.compile(r"`([^`]+)`")
+# QLineEdit.sizeHint makes room for this many "x" characters of text.
+_QT_LINE_EDIT_HINT_CHARACTERS = 17
 
 
 def validate_status_card_kind(kind: str) -> StatusCardKind:
@@ -220,6 +223,32 @@ def create_visibility_eye_icon(*, visible: bool, color: str = WIDGET_TEXT_COLOR)
         painter.drawLine(QPointF(2.2, 2.2), QPointF(13.8, 13.8))
         painter.setPen(pen)
         painter.drawLine(QPointF(2.2, 2.2), QPointF(13.8, 13.8))
+
+    painter.end()
+    return QIcon(pixmap)
+
+
+def create_warning_icon(*, color: str = WIDGET_WARNING_TEXT_COLOR) -> QIcon:
+    """Return a compact warning triangle with an exclamation mark."""
+    pixmap = QPixmap(WARNING_ICON_SIZE, WARNING_ICON_SIZE)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.6)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+
+    triangle = QPainterPath()
+    triangle.moveTo(8.0, 1.8)
+    triangle.lineTo(14.6, 13.8)
+    triangle.lineTo(1.4, 13.8)
+    triangle.closeSubpath()
+    painter.drawPath(triangle)
+    painter.drawLine(QPointF(8.0, 6.0), QPointF(8.0, 9.2))
+    painter.drawPoint(QPointF(8.0, 11.5))
 
     painter.end()
     return QIcon(pixmap)
@@ -370,11 +399,42 @@ class CompactComboBox(QComboBox):
         self.setToolTip(format_tooltip(current_text) if elided_text != current_text else "")
 
 
-class CompleterPopupLineEdit(QLineEdit):
+class CompactLineEdit(QLineEdit):
+    """Line edit whose width hint can make room for fewer characters than Qt's.
+
+    The width hint makes room for `preferred_contents_length` "x" characters.
+    Below Qt's 17, a form of several fields fits a narrow dock also with a wide
+    default font. The default, 17, and larger values give Qt's own hint. The line
+    edit still grows into the width its layout gives it.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
+    ) -> None:
+        if preferred_contents_length < 1:
+            raise ValueError("preferred_contents_length must be at least 1.")
+        super().__init__(parent)
+        self._preferred_contents_length = preferred_contents_length
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        removed_characters = max(0, _QT_LINE_EDIT_HINT_CHARACTERS - self._preferred_contents_length)
+        return QSize(hint.width() - self.fontMetrics().horizontalAdvance("x") * removed_characters, hint.height())
+
+
+class CompleterPopupLineEdit(CompactLineEdit):
     """Line edit that can open its completer popup when entered."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
+    ) -> None:
+        super().__init__(parent, preferred_contents_length=preferred_contents_length)
         self._show_completion_popup_on_entry = False
         self._accepted_completion_text_to_clear: str | None = None
         self._completion_clear_timer = QTimer(self)

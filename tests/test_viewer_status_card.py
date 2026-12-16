@@ -13,6 +13,7 @@ from spatiato.widgets.viewer.status_card import (
     build_primary_shapes_loaded_card_spec,
     build_styled_labels_card_spec,
     build_styled_shapes_card_spec,
+    build_styled_shapes_removed_card_spec,
     build_viewer_error_card_spec,
     build_viewer_feedback_card_spec,
 )
@@ -107,7 +108,6 @@ def test_build_points_layer_card_spec_uses_tooltip_for_shortened_names() -> None
 
 def test_build_primary_labels_loaded_card_spec_uses_tooltip_for_shortened_names() -> None:
     labels_name = "labels_" + "x" * 80
-    request = SimpleNamespace(labels_name=labels_name)
     result = SimpleNamespace(
         created=True,
         value_kind=None,
@@ -115,7 +115,7 @@ def test_build_primary_labels_loaded_card_spec_uses_tooltip_for_shortened_names(
         coercion_applied=False,
     )
 
-    spec = build_primary_labels_loaded_card_spec(request, result)
+    spec = build_primary_labels_loaded_card_spec(labels_name, result)
 
     assert spec.title == "Labels Layer Created"
     assert spec.kind == "success"
@@ -124,10 +124,6 @@ def test_build_primary_labels_loaded_card_spec_uses_tooltip_for_shortened_names(
 
 
 def test_build_styled_labels_card_spec_reports_stored_palette() -> None:
-    request = SimpleNamespace(
-        labels_name="blobs_labels",
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -135,22 +131,18 @@ def test_build_styled_labels_card_spec_reports_stored_palette() -> None:
         coercion_applied=False,
     )
 
-    spec = build_styled_labels_card_spec(request, result)
+    spec = build_styled_labels_card_spec("blobs_labels", _obs_source("cell_type"), result)
 
-    assert spec.title == "Colored Overlay Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created colored overlay "obs: cell_type" on labels element "blobs_labels".',
+        'Created colored layer "obs: cell_type" on labels element "blobs_labels".',
         "Used the stored categorical palette.",
     )
 
 
 def test_build_styled_labels_card_spec_uses_tooltip_for_shortened_names() -> None:
     labels_name = "labels_" + "x" * 80
-    request = SimpleNamespace(
-        labels_name=labels_name,
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -158,17 +150,13 @@ def test_build_styled_labels_card_spec_uses_tooltip_for_shortened_names() -> Non
         coercion_applied=False,
     )
 
-    spec = build_styled_labels_card_spec(request, result)
+    spec = build_styled_labels_card_spec(labels_name, _obs_source("cell_type"), result)
 
     assert labels_name not in spec.lines[0]
-    assert spec.tooltip_message == f'Created colored overlay "obs: cell_type" on labels element "{labels_name}".'
+    assert spec.tooltip_message == f'Created colored layer "obs: cell_type" on labels element "{labels_name}".'
 
 
 def test_build_styled_labels_card_spec_reports_instance_coloring() -> None:
-    request = SimpleNamespace(
-        labels_name="blobs_labels",
-        selected_color_source=_obs_source("instance_id"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="instance",
@@ -176,31 +164,14 @@ def test_build_styled_labels_card_spec_reports_instance_coloring() -> None:
         coercion_applied=False,
     )
 
-    spec = build_styled_labels_card_spec(request, result)
+    spec = build_styled_labels_card_spec("blobs_labels", _obs_source("instance_id"), result)
 
-    assert spec.title == "Colored Overlay Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines[-1] == "Used instance colors."
 
 
-def test_build_styled_labels_card_spec_rejects_missing_color_source() -> None:
-    request = SimpleNamespace(
-        labels_name="blobs_labels",
-        selected_color_source=None,
-    )
-    result = SimpleNamespace(
-        created=True,
-        value_kind="categorical",
-        palette_source="stored",
-        coercion_applied=False,
-    )
-
-    with pytest.raises(ValueError, match="Styled labels status requires a selected color source"):
-        build_styled_labels_card_spec(request, result)
-
-
 def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> None:
-    request = SimpleNamespace(shapes_name="blobs_circles")
     result = SimpleNamespace(
         created=True,
         value_kind=None,
@@ -210,7 +181,7 @@ def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> N
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_primary_shapes_loaded_card_spec(request, result)
+    spec = build_primary_shapes_loaded_card_spec("blobs_circles", result)
 
     assert spec.title == "Shapes Layer Created With Warning"
     assert spec.kind == "warning"
@@ -221,10 +192,6 @@ def test_build_primary_shapes_loaded_card_spec_reports_skipped_geometries() -> N
 
 
 def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_shape_column_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=False,
         value_kind="categorical",
@@ -234,22 +201,18 @@ def test_build_styled_shapes_card_spec_combines_palette_and_geometry_warnings() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _shape_column_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Updated With Warning"
+    assert spec.title == "Colored Layer Updated With Warning"
     assert spec.kind == "warning"
     assert spec.lines == (
-        'Updated styled shapes layer "column: cell_type" on shapes element "blobs_circles".',
+        'Updated colored layer "column: cell_type" on shapes element "blobs_circles".',
         "Used the default categorical palette because no stored palette was present.",
         "Skipped 1 empty, invalid, or unsupported geometries while loading renderable shapes.",
     )
 
 
 def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -261,12 +224,12 @@ def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created styled shapes layer "obs: cell_type" on shapes element "blobs_circles".',
+        'Created colored layer "obs: cell_type" on shapes element "blobs_circles".',
         "Used the stored categorical palette.",
     )
 
@@ -276,10 +239,6 @@ def test_build_styled_shapes_card_spec_formats_table_obs_source() -> None:
     [(None, "vars (X): GeneA"), ("counts", "vars (counts): GeneA")],
 )
 def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str | None, expected_source: str) -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_var_source("GeneA", var_layer=var_layer),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="continuous",
@@ -291,18 +250,14 @@ def test_build_styled_shapes_card_spec_formats_table_var_source(var_layer: str |
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _var_source("GeneA", var_layer=var_layer), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
-    assert spec.lines == (f'Created styled shapes layer "{expected_source}" on shapes element "blobs_circles".',)
+    assert spec.lines == (f'Created colored layer "{expected_source}" on shapes element "blobs_circles".',)
 
 
 def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("instance_id"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="instance",
@@ -314,21 +269,17 @@ def test_build_styled_shapes_card_spec_reports_table_backed_instance_coloring() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("instance_id"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "success"
     assert spec.lines == (
-        'Created styled shapes layer "obs: instance_id" on shapes element "blobs_circles".',
+        'Created colored layer "obs: instance_id" on shapes element "blobs_circles".',
         "Used instance colors.",
     )
 
 
 def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=_obs_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="categorical",
@@ -340,12 +291,12 @@ def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() 
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec("blobs_circles", _obs_source("cell_type"), result)
 
-    assert spec.title == "Styled Shapes Created"
+    assert spec.title == "Colored Layer Created"
     assert spec.kind == "info"
     assert spec.lines == (
-        'Created styled shapes layer "obs: cell_type" on shapes element "blobs_circles".',
+        'Created colored layer "obs: cell_type" on shapes element "blobs_circles".',
         "Used the stored categorical palette.",
         "Rendered 2 shapes transparent because 1 source shape has no row in the linked table.",
     )
@@ -353,10 +304,6 @@ def test_build_styled_shapes_card_spec_reports_partial_table_coverage_as_info() 
 
 def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> None:
     shapes_name = "shapes_" + "x" * 80
-    request = SimpleNamespace(
-        shapes_name=shapes_name,
-        selected_color_source=_shape_column_source("cell_type"),
-    )
     result = SimpleNamespace(
         created=True,
         value_kind="continuous",
@@ -366,27 +313,42 @@ def test_build_styled_shapes_card_spec_uses_tooltip_for_shortened_names() -> Non
         shapes_rendering_mode="shapes",
     )
 
-    spec = build_styled_shapes_card_spec(request, result)
+    spec = build_styled_shapes_card_spec(shapes_name, _shape_column_source("cell_type"), result)
 
     assert shapes_name not in spec.lines[0]
-    assert spec.tooltip_message == f'Created styled shapes layer "column: cell_type" on shapes element "{shapes_name}".'
+    assert spec.tooltip_message == f'Created colored layer "column: cell_type" on shapes element "{shapes_name}".'
 
 
-def test_build_styled_shapes_card_spec_rejects_missing_color_source() -> None:
-    request = SimpleNamespace(
-        shapes_name="blobs_circles",
-        selected_color_source=None,
+def test_build_styled_shapes_removed_card_spec_names_each_removed_layer_and_its_error() -> None:
+    spec = build_styled_shapes_removed_card_spec("cells", [(_obs_source("cell_type"), "Table `table` is stale.")])
+
+    assert spec.title == "Colored Layer Removed"
+    assert spec.kind == "warning"
+    assert spec.lines == (
+        'Could not rebuild 1 colored layer(s) of shapes element "cells" after it was saved or reloaded.',
+        'Removed "obs: cell_type": Table `table` is stale.',
+        "Pick a removed source again once its data matches the shapes.",
     )
-    result = SimpleNamespace(
-        created=True,
-        value_kind="categorical",
-        palette_source="stored",
-        coercion_applied=False,
-        skipped_geometry_count=0,
+    assert spec.tooltip_message is None
+
+    spec = build_styled_shapes_removed_card_spec(
+        "cells",
+        [(_obs_source("cell_type"), "first error"), (_shape_column_source("score"), "second error")],
     )
 
-    with pytest.raises(ValueError, match="Styled shapes status requires a selected color source"):
-        build_styled_shapes_card_spec(request, result)
+    assert spec.title == "Colored Layers Removed"
+    assert spec.lines[1:3] == ('Removed "obs: cell_type": first error', 'Removed "column: score": second error')
+
+
+def test_build_styled_shapes_removed_card_spec_uses_tooltip_for_shortened_names() -> None:
+    shapes_name = "shapes_" + "x" * 80
+
+    spec = build_styled_shapes_removed_card_spec(shapes_name, [(_shape_column_source("score"), "error")])
+
+    assert shapes_name not in spec.lines[0]
+    assert spec.tooltip_message == (
+        f'Could not rebuild 1 colored layer(s) of shapes element "{shapes_name}" after it was saved or reloaded.'
+    )
 
 
 def test_build_image_loaded_card_spec_reports_overlay_channels() -> None:

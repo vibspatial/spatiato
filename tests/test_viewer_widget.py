@@ -5,6 +5,7 @@ from dataclasses import replace
 from html import unescape
 from types import SimpleNamespace
 
+import anndata as ad
 import dask
 import dask.array as da
 import dask.dataframe as dd
@@ -13,19 +14,22 @@ import numpy as np
 import pandas as pd
 import pytest
 from matplotlib.colors import to_rgba
-from napari.layers import Image, Shapes
+from napari.layers import Image, Labels, Points, Shapes
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QCheckBox, QComboBox, QCompleter, QLabel
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from spatialdata import SpatialData
-from spatialdata.models import ShapesModel
+from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity
 
 import spatiato._app_state as app_state_module
 import spatiato.widgets.overlay_color_button as overlay_color_button_module
 import spatiato.widgets.viewer.widget as viewer_widget_module
 from spatiato._app_state import (
+    OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+    SPATIAL_QUERY_ANNOTATION_SOURCE,
+    PrimaryShapesLayerRemovalRequest,
     ShapesElementReloadedEvent,
     ShapesElementWrittenEvent,
     TableChangeKind,
@@ -47,7 +51,6 @@ from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _ElidedToolButton
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
 from spatiato.widgets.viewer.points_controller import PointsController, PointsLoadRequest
-from spatiato.widgets.viewer.shapes_widget import ShapesLoadRequest
 from spatiato.widgets.viewer.tiled_points_controller import TiledPointsController
 from spatiato.widgets.viewer.widget import ViewerWidget
 
@@ -58,12 +61,13 @@ def _table_event(
     table_name: str = "table",
     source: str = "test",
     change_kind: TableChangeKind = "updated",
+    regions: tuple[str, ...] = (),
 ) -> TableStateChangedEvent:
     return TableStateChangedEvent(
         sdata=sdata,
         table_name=table_name,
         paths=frozenset(paths),
-        regions=(),
+        regions=regions,
         change_kind=change_kind,
         source=source,
     )
@@ -97,6 +101,11 @@ class DummyLayers(list):
 
     def _select_only(self, layer: object) -> None:
         self.selection.active = layer
+
+    def insert(self, index: int, layer: object) -> None:
+        # Napari's layer list emits `inserted`; `list.insert` emits nothing.
+        super().insert(index, layer)
+        self.events.inserted.emit(layer)
 
 
 class DummyViewer:
@@ -139,7 +148,7 @@ def _combo_texts(combo: QComboBox) -> list[str]:
 
 
 def _color_source_kinds(card: object) -> list[str | None]:
-    """Return the source kind of each "Color source" entry; `None` for "No color source"."""
+    """Return the source kind of each "Color source" entry; `None` for a placeholder such as "No color sources"."""
     combo = card.color_source_kind_combo
     source_kinds: list[str | None] = []
     for index in range(combo.count()):
@@ -250,9 +259,29 @@ def _make_colorable_shapes_sdata(
     return _make_shapes_sdata(geodataframe, shapes_name=shapes_name)
 
 
-def _select_shape_column(card: object, value_key: str) -> None:
-    _select_color_source_kind(card, "shape_column")
-    card.color_source_value_input.setText(value_key)
+def _add_color_source(card: object, source_kind: str, value_text: str) -> None:
+    """Type `value_text` in a labels or shapes card's search field for `source_kind` and press Enter."""
+    _select_color_source_kind(card, source_kind)
+    card.color_source_value_input.setText(value_text)
+    card.color_source_value_input.returnPressed.emit()
+
+
+def _add_shape_column(card: object, value_key: str) -> None:
+    """Add the styled layer of one of a shapes element's own columns through its card."""
+    _add_color_source(card, "shape_column", value_key)
+
+
+def _row_labels(rows: list[object]) -> list[str]:
+    """Return the full labels of layer rows; the shown text is elided in a narrow widget."""
+    return [row.display_label for row in rows]
+
+
+def _add_cell_type_column(sdata: SpatialData, *, colors: list[str] | None = None) -> None:
+    table = sdata["table"]
+    table.obs["cell_type"] = ["odd" if instance_id % 2 else "even" for instance_id in table.obs["instance_id"]]
+    table.obs["cell_type"] = table.obs["cell_type"].astype("category")
+    if colors is not None:
+        table.uns["cell_type_colors"] = colors
 
 
 def _make_points_load_request(sdata: object) -> PointsLoadRequest:
@@ -671,6 +700,49 @@ def test_image_card_reconciles_membership_atomically_and_tracks_appearances(qtbo
     assert card.stack_toggle.isChecked()
 
 
+def test_image_card_rejects_bindings_of_another_image_before_changing_rows(qtbot) -> None:
+    overlay_binding = ImageLayerBinding(
+        layer=Image(np.zeros((8, 8))),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="overlay",
+        channel_index=0,
+        channel_name="DAPI",
+    )
+    other_overlay_binding = ImageLayerBinding(
+        layer=Image(np.zeros((8, 8))),
+        element_name="other_image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="overlay",
+        channel_index=1,
+        channel_name="CD3",
+    )
+    other_stack_binding = ImageLayerBinding(
+        layer=Image(np.zeros((2, 8, 8))),
+        element_name="other_image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="stack",
+    )
+    card = _ImageCardWidget(image_name="image", channel_names=["DAPI", "CD3"])
+    qtbot.addWidget(card)
+    card.set_loaded_image_bindings(stack_binding=None, overlay_bindings=[overlay_binding])
+    overlay_row = card.overlay_rows[0]
+
+    with pytest.raises(ValueError, match="An overlay binding is not for image `image`"):
+        card.set_loaded_image_bindings(
+            stack_binding=None,
+            overlay_bindings=[overlay_binding, other_overlay_binding],
+        )
+    with pytest.raises(ValueError, match="The stack binding is not for image `image`"):
+        card.set_loaded_image_bindings(stack_binding=other_stack_binding, overlay_bindings=())
+
+    assert card.loaded_stack_binding is None
+    assert card.overlay_rows == [overlay_row]
+
+
 def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_blobs) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
@@ -715,8 +787,9 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
     assert widget.image_rows[0].detail_widget.isHidden()
     assert widget.labels_rows[0].detail_widget.isHidden()
     assert widget.shape_rows[0].detail_widget.isHidden()
-    assert widget.shape_cards[0].action_hint_label.text() == "Action: add/update primary shapes layer"
-    assert widget.shape_cards[0].add_update_button.isEnabled()
+    assert widget.shape_cards[0].primary_row is None
+    assert not widget.shape_cards[0].primary_load_button.isHidden()
+    assert widget.shape_cards[0].primary_load_button.isEnabled()
     assert widget.labels_cards[0].linked_table_combo.count() == 1
     assert widget.labels_cards[0].linked_table_combo.itemText(0) == "table"
     assert widget.labels_cards[0].linked_table_combo.sizeAdjustPolicy() == (
@@ -758,14 +831,8 @@ def test_viewer_widget_summary_card_shortens_long_coordinate_system(
     assert 'In coordinate system "' in tooltip
 
 
-def test_viewer_widget_points_section_populates_and_starts_value_loading(qtbot, monkeypatch) -> None:
-    viewer = DummyViewer()
-    widget = ViewerWidget(viewer)
-    fake_sdata = _make_points_sdata()
-    load_value_calls = 0
-
-    qtbot.addWidget(widget)
-
+def _patch_points_only_sdata(monkeypatch) -> None:
+    """Make the Viewer widget see one points element, `transcripts`, and no other element."""
     _patch_coordinate_system_names(monkeypatch, ["global"])
     monkeypatch.setattr(viewer_widget_module, "_get_images_in_coordinate_system", lambda sdata, coordinate_system: [])
     monkeypatch.setattr(viewer_widget_module, "_get_labels_in_coordinate_system", lambda sdata, coordinate_system: [])
@@ -774,12 +841,33 @@ def test_viewer_widget_points_section_populates_and_starts_value_loading(qtbot, 
         viewer_widget_module, "_get_points_in_coordinate_system", lambda sdata, coordinate_system: ["transcripts"]
     )
 
+
+def _record_points_value_loading(monkeypatch, widget: ViewerWidget) -> list[str]:
+    """Record each points value load of `widget`; a recorded load leaves the values ready."""
+    loads: list[str] = []
+    value_source = object()
+
     def record_value_loading() -> bool:
-        nonlocal load_value_calls
-        load_value_calls += 1
+        loads.append(widget.points_widget.selected_points_name())
         return True
 
     monkeypatch.setattr(widget._points_controller, "load_value_source", record_value_loading)
+    monkeypatch.setattr(
+        PointsController,
+        "current_value_source",
+        property(lambda controller: value_source if loads else None),
+    )
+    return loads
+
+
+def test_viewer_widget_points_section_loads_values_only_when_opened(qtbot, monkeypatch) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    fake_sdata = _make_points_sdata()
+
+    qtbot.addWidget(widget)
+    _patch_points_only_sdata(monkeypatch)
+    loads = _record_points_value_loading(monkeypatch, widget)
 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
@@ -793,7 +881,35 @@ def test_viewer_widget_points_section_populates_and_starts_value_loading(qtbot, 
         widget.points_widget.index_column_combo.itemText(index)
         for index in range(widget.points_widget.index_column_combo.count())
     ] == ["gene", "target"]
-    assert load_value_calls == 1
+    assert not widget.points_group.is_expanded()
+    assert loads == []
+
+    widget.points_section_toggle.click()
+
+    assert loads == ["transcripts"]
+
+    widget.points_section_toggle.click()
+    widget.points_section_toggle.click()
+
+    assert loads == ["transcripts"]
+
+
+def test_viewer_widget_open_points_section_loads_values_with_the_spatialdata_object(qtbot, monkeypatch) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    fake_sdata = _make_points_sdata()
+
+    qtbot.addWidget(widget)
+    _patch_points_only_sdata(monkeypatch)
+    loads = _record_points_value_loading(monkeypatch, widget)
+    widget.points_section_toggle.click()
+
+    assert loads == []
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(fake_sdata)
+
+    assert loads == ["transcripts"]
 
 
 def test_viewer_widget_opt_in_tiled_points_starts_cache_descriptor_loading(qtbot, monkeypatch) -> None:
@@ -989,7 +1105,7 @@ def test_viewer_widget_progressive_disclosure_expands_sections_and_elements(qtbo
     assert widget.shapes_group.is_expanded()
     assert first_shape_row.is_expanded()
     assert not first_shape_row.detail_widget.isHidden()
-    assert widget.shape_cards[0].add_update_button.isEnabled()
+    assert widget.shape_cards[0].primary_load_button.isEnabled()
 
 
 def test_viewer_widget_expanded_detail_panels_fit_current_minimum_width(qtbot, monkeypatch, sdata_blobs) -> None:
@@ -1047,14 +1163,14 @@ def test_viewer_widget_progressive_disclosure_actions_still_load_layers(qtbot, s
 
     widget.labels_section_toggle.click()
     widget.labels_rows[0].toggle_button.click()
-    widget.labels_cards[0].add_update_button.click()
+    widget.labels_cards[0].primary_load_button.click()
 
     assert len(viewer.layers) == 2
     assert viewer.layers[1].name == "blobs_labels"
 
     widget.shapes_section_toggle.click()
     widget.shape_rows[0].toggle_button.click()
-    widget.shape_cards[0].add_update_button.click()
+    widget.shape_cards[0].primary_load_button.click()
 
     assert len(viewer.layers) == 3
     assert viewer.layers[2].name == "blobs_circles"
@@ -1116,31 +1232,33 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
     first_card = widget.labels_cards[0]
     second_card = widget.labels_cards[1]
 
-    assert first_card.color_source_kind_combo.count() == 3
-    assert [first_card.color_source_kind_combo.itemText(index) for index in range(3)] == [
-        "No color source",
-        "Observations",
-        "Vars (X)",
-    ]
-    assert first_card.color_source_kind_combo.isEnabled()
-    assert first_card.color_source_value_input.completer() is not None
-    assert not first_card.color_source_value_input.isEnabled()
-    assert first_card.action_hint_label.text() == "Action: add/update primary labels layer"
+    assert not hasattr(first_card, "add_update_button")
+    assert not hasattr(first_card, "action_hint_label")
+    assert not first_card.primary_load_button.isHidden()
+    assert first_card.primary_row is None
+    assert first_card.styled_layer_list.count_label.text() == "0 colored layers"
+    assert not first_card.styled_layer_list.empty_label.isHidden()
+    assert first_card.styled_layer_list.empty_label.text() == "No colored layers in viewer"
+    assert first_card.styled_layer_list.remove_all_button.isHidden()
 
-    _select_color_source_kind(first_card, "obs_column")
+    # "Observations" is selected first; there is no "No color source" entry.
+    assert _combo_texts(first_card.color_source_kind_combo) == ["Observations", "Vars (X)"]
+    assert first_card.color_source_kind_combo.isEnabled()
+    assert first_card.selected_source_kind == "obs_column"
+    assert first_card.color_source_value_label.text() == "Observation"
     assert first_card.color_source_value_input.isEnabled()
     assert first_card.color_source_value_input.text() == ""
-    assert first_card.color_source_value_input.placeholderText() == "Select obs column"
+    assert first_card.color_source_value_input.placeholderText() == "Search and add obs columns"
     assert first_card.color_source_value_input.completer().model().stringList() == ["instance_id"]
     assert first_card.color_source_value_input.completer().completionMode() == QCompleter.CompletionMode.PopupCompletion
     assert first_card.color_source_value_input.completer().maxVisibleItems() == 10
     assert first_card.selected_color_source is None
-    assert first_card.action_hint_label.text() == "Action: select an observation column for a colored overlay"
 
     _select_color_source_kind(first_card, "var")
+    assert first_card.color_source_value_label.text() == "Var"
     assert first_card.color_source_value_input.isEnabled()
     assert first_card.color_source_value_input.text() == ""
-    assert first_card.color_source_value_input.placeholderText() == "Select var"
+    assert first_card.color_source_value_input.placeholderText() == "Search and add vars"
     assert first_card.color_source_value_input.completer().model().stringList() == [
         "channel_0_sum",
         "channel_1_sum",
@@ -1151,17 +1269,21 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
     assert first_card.color_source_value_input.completer().completionModel().rowCount() == 3
     first_card.color_source_value_input.completer().popup().hide()
     assert first_card.selected_color_source is None
-    assert first_card.action_hint_label.text() == "Action: select a var for a colored overlay"
 
     first_card.color_source_value_input.setText("channel_1_sum")
-    assert first_card.action_hint_label.text() == 'Action: add/update colored overlay "vars (X): channel_1_sum"'
+    assert first_card.selected_color_source == TableColorSourceSpec(
+        table_name="table", source_kind="var", value_key="channel_1_sum"
+    )
+    # Typing a value loads nothing until it is accepted.
+    assert len(viewer.layers) == 0
 
-    assert _combo_texts(second_card.color_source_kind_combo) == ["No color source"]
+    assert _combo_texts(second_card.color_source_kind_combo) == ["No color sources"]
     assert not second_card.color_source_kind_combo.isEnabled()
     assert "var" not in _color_source_kinds(second_card)
     assert second_card.selected_source_kind is None
     assert second_card.selected_color_source is None
-    assert second_card.action_hint_label.text() == "Action: add/update primary labels layer"
+    assert not second_card.color_source_value_input.isEnabled()
+    assert not second_card.primary_load_button.isHidden()
 
 
 def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_blobs) -> None:
@@ -1177,14 +1299,13 @@ def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_
 
     card = widget.labels_cards[0]
     assert _combo_texts(card.color_source_kind_combo) == [
-        "No color source",
         "Observations",
         "Vars (X)",
         "Vars (counts)",
         "Vars (raw)",
     ]
 
-    card.color_source_kind_combo.setCurrentIndex(3)
+    card.color_source_kind_combo.setCurrentIndex(2)
     assert card.selected_source_kind == "var"
     assert card.selected_kind_entry.var_layer == "counts"
     # Every matrix has the same vars.
@@ -1200,19 +1321,17 @@ def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_
         value_key="channel_1_sum",
         var_layer="counts",
     )
-    assert card.action_hint_label.text() == 'Action: add/update colored overlay "vars (counts): channel_1_sum"'
 
-    # Choosing another matrix keeps the selected var.
-    card.color_source_kind_combo.setCurrentIndex(2)
+    # Choosing another matrix keeps the typed var.
+    card.color_source_kind_combo.setCurrentIndex(1)
     assert card.selected_kind_entry.label == "Vars (X)"
     assert card.selected_kind_entry.var_layer is None
     assert card.color_source_value_input.text() == "channel_1_sum"
     assert card.selected_color_source.var_layer is None
-    assert card.action_hint_label.text() == 'Action: add/update colored overlay "vars (X): channel_1_sum"'
 
     # A refresh of the linked tables keeps the matrix and the var.
-    card.color_source_kind_combo.setCurrentIndex(4)
-    widget._refresh_labels_card_linked_tables({})
+    card.color_source_kind_combo.setCurrentIndex(3)
+    widget._refresh_cards_linked_tables("table", {})
     assert card.selected_kind_entry.var_layer == "raw"
     assert card.color_source_value_input.text() == "channel_1_sum"
     assert card.selected_color_source.var_layer == "raw"
@@ -1230,7 +1349,7 @@ def test_viewer_widget_labels_card_offers_only_the_layers_of_a_table_without_x(q
         widget.app_state.set_sdata(sdata_blobs)
 
     card = widget.labels_cards[0]
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Observations", "Vars (counts)"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Observations", "Vars (counts)"]
 
     _select_color_source_kind(card, "var")
     card.color_source_value_input.setText("channel_0_sum")
@@ -1266,34 +1385,29 @@ def test_viewer_widget_labels_card_repopulates_color_sources_when_linked_table_c
 
     card = widget.labels_cards[0]
 
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Observations"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Observations"]
     assert "var" not in _color_source_kinds(card)
-
-    _select_color_source_kind(card, "obs_column")
+    assert card.selected_source_kind == "obs_column"
     assert card.color_source_value_input.isEnabled()
     assert card.color_source_value_input.completer().model().stringList() == ["cell_type"]
     assert card.color_source_value_input.text() == ""
-    assert card.color_source_value_input.placeholderText() == "Select obs column"
+    assert card.color_source_value_input.placeholderText() == "Search and add obs columns"
     assert card.selected_color_source is None
-    assert card.action_hint_label.text() == "Action: select an observation column for a colored overlay"
 
     card.linked_table_combo.setCurrentIndex(1)
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Vars (X)"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Vars (X)"]
     assert "obs_column" not in _color_source_kinds(card)
-    assert card.selected_source_kind is None
-    assert not card.color_source_value_input.isEnabled()
-    assert card.action_hint_label.text() == "Action: add/update primary labels layer"
-
-    _select_color_source_kind(card, "var")
+    assert card.selected_source_kind == "var"
     assert card.color_source_value_input.isEnabled()
     assert card.color_source_value_input.completer().model().stringList() == ["GeneA"]
     assert card.color_source_value_input.text() == ""
-    assert card.color_source_value_input.placeholderText() == "Select var"
+    assert card.color_source_value_input.placeholderText() == "Search and add vars"
     assert card.selected_color_source is None
-    assert card.action_hint_label.text() == "Action: select a var for a colored overlay"
 
     card.color_source_value_input.setText("GeneA")
-    assert card.action_hint_label.text() == 'Action: add/update colored overlay "vars (X): GeneA"'
+    assert card.selected_color_source == TableColorSourceSpec(
+        table_name="table_b", source_kind="var", value_key="GeneA"
+    )
 
 
 def test_viewer_widget_ignores_non_feature_matrix_write_events(qtbot, monkeypatch) -> None:
@@ -1420,7 +1534,7 @@ def test_viewer_widget_selects_first_linked_table_when_event_creates_first_table
     assert _combo_texts(card.linked_table_combo) == ["No linked tables"]
     assert card.selected_table_name is None
     assert not card.linked_table_combo.isEnabled()
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source"]
+    assert _combo_texts(card.color_source_kind_combo) == ["No color sources"]
     assert not card.color_source_kind_combo.isEnabled()
     assert card.selected_source_kind is None
 
@@ -1444,9 +1558,9 @@ def test_viewer_widget_selects_first_linked_table_when_event_creates_first_table
     assert _combo_texts(card.linked_table_combo) == ["new_table"]
     assert card.linked_table_combo.isEnabled()
     assert card.selected_table_name == "new_table"
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Observations"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Observations"]
     assert card.color_source_kind_combo.isEnabled()
-    assert card.selected_source_kind is None
+    assert card.selected_source_kind == "obs_column"
     assert len(viewer.layers) == 0
 
 
@@ -1503,7 +1617,7 @@ def test_viewer_widget_preserves_labels_card_color_source_selection_after_event(
     assert card.selected_table_name == "table"
     assert card.selected_source_kind == "obs_column"
     assert card.selected_color_source == color_sources_by_table["table"][0]
-    assert card.action_hint_label.text() == 'Action: add/update colored overlay "obs: cell_type"'
+    assert card.color_source_value_input.text() == "cell_type"
 
 
 def test_viewer_widget_refreshes_table_color_sources_when_user_class_is_created(qtbot, monkeypatch) -> None:
@@ -1552,7 +1666,7 @@ def test_viewer_widget_refreshes_table_color_sources_when_user_class_is_created(
             fake_sdata,
             TableComponentPath("obs", ("user_class",)),
             TableComponentPath("uns", ("user_class_colors",)),
-            source="object_classification_annotation",
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
             change_kind="created",
         )
     )
@@ -1574,13 +1688,8 @@ def test_viewer_widget_skips_linked_table_refresh_for_updated_user_class_annotat
     widget.app_state.sdata = fake_sdata
     monkeypatch.setattr(
         widget,
-        "_refresh_labels_card_linked_tables",
-        lambda discovered_tables: refresh_calls.append("labels"),
-    )
-    monkeypatch.setattr(
-        widget,
-        "_refresh_shapes_card_linked_tables",
-        lambda discovered_tables: refresh_calls.append("shapes"),
+        "_refresh_cards_linked_tables",
+        lambda changed_table_name, discovered_tables: refresh_calls.append(changed_table_name),
     )
     widget.app_state.table_state_changed.connect(emitted_events.append)
 
@@ -1588,7 +1697,7 @@ def test_viewer_widget_skips_linked_table_refresh_for_updated_user_class_annotat
         fake_sdata,
         TableComponentPath("obs", ("user_class",)),
         TableComponentPath("uns", ("user_class_colors",)),
-        source="object_classification_annotation",
+        source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
     )
     widget.app_state.record_table_mutation(event)
 
@@ -1652,8 +1761,8 @@ def test_viewer_widget_discovers_each_linked_table_once_per_pass(qtbot, monkeypa
     """The labels and shapes cards of one rebuild or refresh share the color sources of each linked table.
 
     A table is discovered once per pass, however many elements it annotates,
-    and every card linked to it holds the same object. The next pass discovers
-    the tables again.
+    and every card linked to it holds the same object. A rebuild discovers the
+    tables again; a table change discovers again only the table it names.
     """
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
@@ -1709,14 +1818,16 @@ def test_viewer_widget_discovers_each_linked_table_once_per_pass(qtbot, monkeypa
 
     assert sorted(discovered_tables) == ["other_table", "table"]
     built_table_sources = assert_cards_share_table()
+    built_other_table_sources = widget.labels_cards[1].linked_tables["other_table"]
 
-    # Refreshing the labels and shapes cards after a table change.
+    # Refreshing the labels and shapes cards after a change to `table`.
     discovered_tables.clear()
     widget.app_state.record_table_mutation(_table_event(fake_sdata, TableComponentPath("obs", ("cell_type",))))
 
-    assert sorted(discovered_tables) == ["other_table", "table"]
+    assert discovered_tables == ["table"]
     refreshed_table_sources = assert_cards_share_table()
     assert refreshed_table_sources is not built_table_sources
+    assert widget.labels_cards[1].linked_tables["other_table"] is built_other_table_sources
 
     # Rebuilding only the shapes cards after a shapes write.
     discovered_tables.clear()
@@ -2388,7 +2499,10 @@ def test_viewer_widget_open_spatialdata_shows_error_when_loading_fails(
     assert not widget.global_action_feedback_label.isHidden()
 
 
-def test_viewer_widget_add_update_labels_loads_and_activates_layer(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_primary_labels_load_button_loads_and_activates_layer(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -2399,46 +2513,80 @@ def test_viewer_widget_add_update_labels_loads_and_activates_layer(qtbot, sdata_
 
     first_card = widget.labels_cards[0]
 
-    first_card.add_update_button.click()
+    first_card.primary_load_button.click()
 
     assert len(viewer.layers) == 1
+    assert viewer.layers.selection.active is viewer.layers[0]
     _assert_action_feedback_card(widget, title="Labels Layer Created", kind="success")
     assert 'Created labels layer for "blobs_labels"' in widget.global_action_feedback_label.text()
+    assert first_card.primary_row is not None
+    assert first_card.primary_row.binding.layer is viewer.layers[0]
+    assert first_card.primary_load_button.isHidden()
+    # Loading the primary layer adds no colored layer.
+    assert first_card.styled_rows == []
 
 
-def test_viewer_widget_add_update_labels_dispatches_to_styled_overlay_path(qtbot, monkeypatch, sdata_blobs) -> None:
+def test_viewer_widget_labels_completer_requests_one_styled_source(qtbot, monkeypatch, sdata_blobs) -> None:
+    """Accepting a completion loads the source at once, without any button click."""
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
-    recorded_requests: list[object] = []
+    fake_layer = object()
+    recorded_calls: list[tuple[object, str, str, TableColorSourceSpec]] = []
+    activated_layers: list[object] = []
 
     qtbot.addWidget(widget)
 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata_blobs)
 
-    monkeypatch.setattr(widget, "_add_or_update_styled_labels_layer", lambda request: recorded_requests.append(request))
+    monkeypatch.setattr(
+        widget.app_state.viewer_adapter,
+        "ensure_styled_labels_loaded",
+        lambda sdata, labels_name, coordinate_system, style_spec: (
+            recorded_calls.append((sdata, labels_name, coordinate_system, style_spec))
+            or SimpleNamespace(
+                layer=fake_layer,
+                created=True,
+                value_kind="continuous",
+                palette_source=None,
+                coercion_applied=False,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        widget.app_state.viewer_adapter,
+        "activate_layer",
+        lambda layer: activated_layers.append(layer) or True,
+    )
 
     first_card = widget.labels_cards[0]
     _select_color_source_kind(first_card, "var")
+    first_card.color_source_value_input.setText("channel_1")
+    first_card.color_source_value_input.completer().activated[str].emit("channel_1_sum")
+    # Match Cocoa Qt's final write after activated callbacks return.
     first_card.color_source_value_input.setText("channel_1_sum")
-    first_card.add_update_button.click()
+    first_card.color_source_value_input._completion_clear_timer.timeout.emit()
 
-    assert len(recorded_requests) == 1
-    request = recorded_requests[0]
-    assert request.labels_name == "blobs_labels"
-    assert request.table_name == "table"
-    assert request.selected_source_kind == "var"
-    assert request.selected_color_source is not None
-    assert request.selected_color_source.value_key == "channel_1_sum"
+    assert recorded_calls == [
+        (
+            sdata_blobs,
+            "blobs_labels",
+            "global",
+            TableColorSourceSpec(table_name="table", source_kind="var", value_key="channel_1_sum"),
+        )
+    ]
+    assert activated_layers == [fake_layer]
+    assert first_card.color_source_value_input.text() == ""
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
 
 
-def test_viewer_widget_add_update_labels_creates_and_updates_styled_overlay(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_labels_accepted_source_loads_its_layer_and_row(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
-    table = sdata_blobs["table"]
-    table.obs["cell_type"] = ["odd" if instance_id % 2 else "even" for instance_id in table.obs["instance_id"]]
-    table.obs["cell_type"] = table.obs["cell_type"].astype("category")
-    table.uns["cell_type_colors"] = ["#ff0000", "#00ff00"]
+    _add_cell_type_column(sdata_blobs, colors=["#ff0000", "#00ff00"])
 
     qtbot.addWidget(widget)
 
@@ -2446,29 +2594,41 @@ def test_viewer_widget_add_update_labels_creates_and_updates_styled_overlay(qtbo
         widget.app_state.set_sdata(sdata_blobs)
 
     first_card = widget.labels_cards[0]
-    _select_color_source_kind(first_card, "obs_column")
-    first_card.color_source_value_input.setText("cell_type")
+    assert first_card.available_source_names == ("instance_id", "cell_type")
 
-    first_card.add_update_button.click()
+    _add_color_source(first_card, "obs_column", "cell_type")
 
     assert len(viewer.layers) == 1
     layer = viewer.layers[0]
+    assert layer.name == "blobs_labels[obs: cell_type]"
+    assert viewer.layers.selection.active is layer
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(layer)
     assert binding is not None
-    assert binding.labels_role == "styled"
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
-    assert 'Created colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
+    assert binding.role == "styled"
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert "stored categorical palette" in widget.global_action_feedback_label.text()
+    assert first_card.color_source_value_input.text() == ""
+    assert _row_labels(first_card.styled_rows) == ["cell_type · obs"]
+    assert first_card.styled_rows[0].binding is binding
+    assert first_card.styled_layer_list.count_label.text() == "1 colored layer"
+    assert first_card.styled_layer_list.empty_label.isHidden()
+    assert not first_card.styled_layer_list.remove_all_button.isHidden()
+    # The primary layer is not loaded as a side effect.
+    assert first_card.primary_row is None
+    # A loaded source is no longer offered, so it cannot be accepted again.
+    assert first_card.available_source_names == ("instance_id",)
 
-    first_card.add_update_button.click()
+    _add_color_source(first_card, "obs_column", "cell_type")
 
-    assert len(viewer.layers) == 1
-    assert viewer.layers[0] is layer
-    _assert_action_feedback_card(widget, title="Colored Overlay Updated", kind="success")
-    assert 'Updated colored overlay "obs: cell_type"' in widget.global_action_feedback_label.text()
+    assert list(viewer.layers) == [layer]
+    assert first_card.color_source_value_input.text() == "cell_type"
 
 
-def test_viewer_widget_styled_overlay_missing_palette_uses_info_card(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_styled_overlay_missing_palette_uses_info_card(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     table = sdata_blobs["table"]
@@ -2484,13 +2644,16 @@ def test_viewer_widget_styled_overlay_missing_palette_uses_info_card(qtbot, sdat
     _select_color_source_kind(first_card, "obs_column")
     first_card.color_source_value_input.setText("cell_type")
 
-    first_card.add_update_button.click()
+    first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="info")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
     assert "no stored palette was present" in widget.global_action_feedback_label.text()
 
 
-def test_viewer_widget_styled_overlay_instance_key_uses_success_card(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_styled_overlay_instance_key_uses_success_card(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -2503,10 +2666,10 @@ def test_viewer_widget_styled_overlay_instance_key_uses_success_card(qtbot, sdat
     _select_color_source_kind(first_card, "obs_column")
     first_card.color_source_value_input.setText("instance_id")
 
-    first_card.add_update_button.click()
+    first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created", kind="success")
-    assert 'Created colored overlay "obs: instance_id"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "obs: instance_id"' in widget.global_action_feedback_label.text()
     assert "Used instance colors." in widget.global_action_feedback_label.text()
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(viewer.layers[0])
     assert binding is not None
@@ -2517,7 +2680,10 @@ def test_viewer_widget_styled_overlay_instance_key_uses_success_card(qtbot, sdat
     )
 
 
-def test_viewer_widget_styled_overlay_invalid_palette_uses_warning_card(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_styled_overlay_invalid_palette_uses_warning_card(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     table = sdata_blobs["table"]
@@ -2534,13 +2700,16 @@ def test_viewer_widget_styled_overlay_invalid_palette_uses_warning_card(qtbot, s
     _select_color_source_kind(first_card, "obs_column")
     first_card.color_source_value_input.setText("cell_type")
 
-    first_card.add_update_button.click()
+    first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "stored categorical palette was invalid" in widget.global_action_feedback_label.text()
 
 
-def test_viewer_widget_styled_overlay_string_coercion_uses_warning_card(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_styled_overlay_string_coercion_uses_warning_card(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     table = sdata_blobs["table"]
@@ -2555,13 +2724,16 @@ def test_viewer_widget_styled_overlay_string_coercion_uses_warning_card(qtbot, s
     _select_color_source_kind(first_card, "obs_column")
     first_card.color_source_value_input.setText("sample_type")
 
-    first_card.add_update_button.click()
+    first_card.color_source_value_input.returnPressed.emit()
 
-    _assert_action_feedback_card(widget, title="Colored Overlay Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Coerced string values to categorical" in widget.global_action_feedback_label.text()
 
 
-def test_viewer_widget_styled_overlay_precondition_error_uses_error_card(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_labels_search_ignores_text_that_names_no_offered_source(
+    qtbot,
+    sdata_blobs,
+) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -2571,13 +2743,960 @@ def test_viewer_widget_styled_overlay_precondition_error_uses_error_card(qtbot, 
         widget.app_state.set_sdata(sdata_blobs)
 
     first_card = widget.labels_cards[0]
-    _select_color_source_kind(first_card, "obs_column")
-    first_card.color_source_value_input.setText("not_a_column")
+    _add_color_source(first_card, "obs_column", "not_a_column")
 
-    first_card.add_update_button.click()
+    assert len(viewer.layers) == 0
+    assert first_card.color_source_value_input.text() == "not_a_column"
+    assert widget.global_action_feedback_label.isHidden()
 
-    _assert_action_feedback_card(widget, title="Styled Labels Error", kind="error")
-    assert "The selected observation column is not available" in widget.global_action_feedback_label.text()
+    # A unique case-insensitive match is accepted.
+    _add_color_source(first_card, "obs_column", "INSTANCE_ID")
+
+    assert [layer.name for layer in viewer.layers] == ["blobs_labels[obs: instance_id]"]
+
+
+def test_viewer_widget_failed_first_styled_labels_load_shows_error_and_no_row(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    """A source whose first coloring fails leaves no layer and no row, and stays offered."""
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    table = sdata_blobs["table"]
+    table.obs["score"] = np.linspace(0.0, 1.0, table.n_obs)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    first_card = widget.labels_cards[0]
+    assert "score" in first_card.available_source_names
+    # The column changes after it was discovered, and can no longer color a layer.
+    table.obs["score"] = np.nan
+
+    _add_color_source(first_card, "obs_column", "score")
+
+    assert len(viewer.layers) == 0
+    assert first_card.styled_rows == []
+    assert "score" in first_card.available_source_names
+    assert first_card.color_source_value_input.text() == "score"
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
+
+
+def test_viewer_widget_labels_loaded_source_returns_to_the_completer_after_removal(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    _add_cell_type_column(sdata_blobs)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    _add_color_source(card, "obs_column", "cell_type")
+    _add_color_source(card, "var", "channel_0_sum")
+
+    assert _row_labels(card.styled_rows) == ["cell_type · obs", "channel_0_sum · vars (X)"]
+    assert card.available_source_names == ("channel_1_sum", "channel_2_sum")
+    _select_color_source_kind(card, "obs_column")
+    assert card.available_source_names == ("instance_id",)
+
+    card.styled_rows[0].remove_button.click()
+
+    assert [layer.name for layer in viewer.layers] == ["blobs_labels[vars (X): channel_0_sum]"]
+    assert _row_labels(card.styled_rows) == ["channel_0_sum · vars (X)"]
+    assert card.available_source_names == ("instance_id", "cell_type")
+    _assert_action_feedback_card(widget, title="Colored Layer Removed", kind="success")
+    assert 'Removed colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
+
+
+def test_viewer_widget_labels_rows_follow_napari_removal_and_reorder(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    _add_cell_type_column(sdata_blobs)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    _add_color_source(card, "obs_column", "cell_type")
+    _add_color_source(card, "obs_column", "instance_id")
+    cell_type_layer, instance_layer = viewer.layers
+    cell_type_row, instance_row = card.styled_rows
+
+    viewer.layers[:] = [instance_layer, cell_type_layer]
+    viewer.layers.events.reordered.emit()
+
+    assert _row_labels(card.styled_rows) == ["instance_id · obs", "cell_type · obs"]
+    # Rows whose binding is unchanged are kept.
+    assert card.styled_rows == [instance_row, cell_type_row]
+
+    viewer.layers.remove(instance_layer)
+    viewer.layers.events.removed.emit(instance_layer)
+
+    assert card.styled_rows == [cell_type_row]
+    assert "instance_id" in card.available_source_names
+
+
+def test_viewer_widget_labels_remove_all_removes_only_styled_layers(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    _add_cell_type_column(sdata_blobs)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    _add_color_source(card, "obs_column", "cell_type")
+    _add_color_source(card, "var", "channel_0_sum")
+    primary_row = card.primary_row
+
+    card.styled_layer_list.remove_all_button.click()
+
+    assert list(viewer.layers) == [primary_layer]
+    assert card.styled_rows == []
+    assert card.primary_row is primary_row
+    assert card.styled_layer_list.count_label.text() == "0 colored layers"
+    assert not card.styled_layer_list.empty_label.isHidden()
+    _assert_action_feedback_card(widget, title="Colored Layers Removed", kind="success")
+
+
+def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    row = card.primary_row
+
+    # The row shows the element name, not the layer name.
+    layer.name = "renamed in napari"
+    assert row.display_label == "blobs_labels"
+    assert row.remove_button.accessibleName() == "Remove labels layer blobs_labels from viewer"
+
+    row.visibility_button.click()
+    assert layer.visible is False
+    assert not row.visibility_button.isChecked()
+
+    layer.visible = True
+    assert row.visibility_button.isChecked()
+
+    row.remove_button.click()
+
+    assert len(viewer.layers) == 0
+    assert card.primary_row is None
+    assert not card.primary_load_button.isHidden()
+    _assert_action_feedback_card(widget, title="Labels Layer Removed", kind="success")
+
+    # A primary layer removed in napari also brings the load button back.
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    assert card.primary_row is not None
+    viewer.layers.remove(layer)
+    viewer.layers.events.removed.emit(layer)
+
+    assert card.primary_row is None
+    assert not card.primary_load_button.isHidden()
+
+
+def test_viewer_widget_labels_styled_row_visibility_follows_intent_and_napari(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    _add_color_source(card, "obs_column", "instance_id")
+    layer = viewer.layers[0]
+    row = card.styled_rows[0]
+
+    row.visibility_button.click()
+
+    assert layer.visible is False
+    assert not row.visibility_button.isChecked()
+    assert "Show colored layer instance_id · obs" in _tooltip_text(row.visibility_button)
+
+    layer.visible = True
+
+    assert row.visibility_button.isChecked()
+
+
+def test_viewer_widget_labels_cards_show_layers_loaded_before_the_widget(qtbot, sdata_blobs) -> None:
+    viewer = DummyViewer()
+    app_state = app_state_module.get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    spec = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="instance_id")
+    primary_layer = app_state.viewer_adapter.ensure_labels_loaded(sdata_blobs, "blobs_labels", "global").layer
+    styled_layer = app_state.viewer_adapter.ensure_styled_labels_loaded(
+        sdata_blobs, "blobs_labels", "global", spec
+    ).layer
+
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    card = widget.labels_cards[0]
+
+    assert card.primary_row is not None
+    assert card.primary_row.binding.layer is primary_layer
+    assert card.primary_load_button.isHidden()
+    assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
+    assert card.loaded_styled_specs == (spec,)
+    assert "instance_id" not in card.available_source_names
+
+
+def test_viewer_widget_rebuild_and_clear_dispose_labels_rows(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    card.primary_load_button.click()
+    _add_color_source(card, "obs_column", "instance_id")
+    primary_layer, styled_layer = viewer.layers
+    stale_primary_row = card.primary_row
+    stale_styled_row = card.styled_rows[0]
+
+    widget._rebuild_labels_cards(sdata_blobs, ["blobs_labels", "blobs_multiscale_labels"], {})
+    current_card = widget.labels_cards[0]
+    primary_layer.visible = False
+    styled_layer.visible = False
+
+    assert stale_primary_row.visibility_button.isChecked()
+    assert stale_styled_row.visibility_button.isChecked()
+    assert not current_card.primary_row.visibility_button.isChecked()
+    assert not current_card.styled_rows[0].visibility_button.isChecked()
+
+    current_primary_row = current_card.primary_row
+    current_styled_row = current_card.styled_rows[0]
+    widget._clear_cards()
+    primary_layer.visible = True
+    styled_layer.visible = True
+
+    assert not current_primary_row.visibility_button.isChecked()
+    assert not current_styled_row.visibility_button.isChecked()
+
+
+def test_viewer_widget_reports_duplicate_styled_labels_membership_without_replacing_rows(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    _add_color_source(card, "obs_column", "instance_id")
+    first_row = card.styled_rows[0]
+    spec = first_row.binding.style_spec
+
+    duplicate_layer = Labels(np.zeros((8, 8), dtype=np.int32), name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_labels_layer(
+        duplicate_layer,
+        sdata=sdata_blobs,
+        labels_name="blobs_labels",
+        coordinate_system="global",
+        role="styled",
+        style_spec=spec,
+    )
+
+    assert card.styled_rows == [first_row]
+    assert not card.membership_warning_label.isHidden()
+    assert "multiple live styled layers" in card.membership_warning_label.text()
+    assert not card.styled_layer_list.isEnabled()
+    assert not card.color_source_value_input.isEnabled()
+    assert "multiple live styled layers" in widget.global_action_feedback_label.text()
+
+    viewer.layers.remove(duplicate_layer)
+    viewer.layers.events.removed.emit(duplicate_layer)
+
+    assert card.membership_warning_label.isHidden()
+    assert card.styled_layer_list.isEnabled()
+    assert card.color_source_value_input.isEnabled()
+
+
+def test_viewer_widget_primary_labels_removal_removes_neither_of_two_live_primary_layers(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+
+    qtbot.addWidget(widget)
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+
+    card = widget.labels_cards[0]
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    duplicate_layer = Labels(np.zeros((8, 8), dtype=np.int32), name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_labels_layer(
+        duplicate_layer,
+        sdata=sdata_blobs,
+        labels_name="blobs_labels",
+        coordinate_system="global",
+    )
+
+    # The membership error disables the primary row, so send the intent as a
+    # row clicked just before the duplicate appeared would.
+    card.primary_remove_requested.emit("blobs_labels")
+
+    assert list(viewer.layers) == [primary_layer, duplicate_layer]
+    _assert_action_feedback_card(widget, title="Labels Layer Error", kind="error")
+    assert "multiple live primary layers" in widget.global_action_feedback_label.text()
+
+
+_CELL_TYPE_PATH = TableComponentPath("obs", ("cell_type",))
+
+
+def _show_labels_with_styled_layers(
+    qtbot,
+    sdata: SpatialData,
+    *sources: tuple[str, str],
+) -> tuple[DummyViewer, ViewerWidget, object]:
+    """Show `sdata` in a Viewer widget, and load a styled layer of `blobs_labels` for each source kind and name."""
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    card = widget.labels_cards[0]
+    for source_kind, value_text in sources:
+        _add_color_source(card, source_kind, value_text)
+    return viewer, widget, card
+
+
+def _layer_named(viewer: DummyViewer, name: str) -> Labels:
+    return next(layer for layer in viewer.layers if layer.name == name)
+
+
+def _record_styled_labels_restyles(monkeypatch, widget: ViewerWidget) -> list[str]:
+    """Record the value key of each `ensure_styled_labels_loaded(...)` call of the widget's adapter."""
+    calls: list[str] = []
+    adapter = widget.app_state.viewer_adapter
+    ensure_styled_labels_loaded = adapter.ensure_styled_labels_loaded
+
+    def record(sdata, labels_name, coordinate_system, style_spec):
+        calls.append(style_spec.value_key)
+        return ensure_styled_labels_loaded(sdata, labels_name, coordinate_system, style_spec)
+
+    monkeypatch.setattr(adapter, "ensure_styled_labels_loaded", record)
+    return calls
+
+
+def test_viewer_widget_restyles_a_styled_labels_layer_when_its_obs_column_changes(qtbot, sdata_blobs) -> None:
+    _add_cell_type_column(sdata_blobs)
+    table = sdata_blobs["table"]
+    table.obs["score"] = np.linspace(0.0, 1.0, table.n_obs)
+    viewer, widget, card = _show_labels_with_styled_layers(
+        qtbot, sdata_blobs, ("obs_column", "cell_type"), ("obs_column", "score")
+    )
+    cell_type_layer = _layer_named(viewer, "blobs_labels[obs: cell_type]")
+    score_layer = _layer_named(viewer, "blobs_labels[obs: score]")
+    cell_type_colormap = cell_type_layer.colormap
+    score_colormap = score_layer.colormap
+    rows = card.styled_rows
+    feedback = widget.global_action_feedback_label.text()
+
+    table.obs["cell_type"] = pd.Categorical(["odd"] * table.n_obs)
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("blobs_labels",)))
+
+    assert cell_type_layer.colormap is not cell_type_colormap
+    assert set(cell_type_layer.features["cell_type"].dropna()) == {"odd"}
+    assert score_layer.colormap is score_colormap
+    assert list(viewer.layers) == [cell_type_layer, score_layer]
+    assert card.styled_rows == rows
+    # A successful restyle shows no feedback.
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_leaves_styled_labels_layers_alone_for_table_changes_they_do_not_read(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs)
+    _viewer, widget, _card = _show_labels_with_styled_layers(
+        qtbot, sdata_blobs, ("obs_column", "cell_type"), ("var", "channel_0_sum")
+    )
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    for event in (
+        # Another column.
+        _table_event(sdata_blobs, TableComponentPath("obs", ("instance_id",)), regions=("blobs_labels",)),
+        # The column, for another labels element.
+        _table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("other_labels",)),
+        # The column, in another table.
+        _table_event(sdata_blobs, _CELL_TYPE_PATH, table_name="other_table", regions=("blobs_labels",)),
+        # Paths that no styled layer reads, whatever the kind of change.
+        _table_event(
+            sdata_blobs,
+            TableComponentPath("obsm", ("canonical_centers",)),
+            TableComponentPath("uns", ("spatial_coordinates", "canonical_centers")),
+            change_kind="rebuilt",
+            regions=("blobs_labels",),
+        ),
+        _table_event(sdata_blobs, TableComponentPath("obsm", ("features",)), change_kind="removed"),
+        # A var source reads no path that a table event can report.
+        _table_event(sdata_blobs, TableComponentPath("obs", ("channel_0_sum",)), regions=("blobs_labels",)),
+    ):
+        widget.app_state.record_table_mutation(event)
+
+    assert restyles == []
+
+
+def test_viewer_widget_restyles_a_styled_labels_layer_when_the_palette_of_its_column_changes(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs, colors=["#ff0000", "#00ff00"])
+    table = sdata_blobs["table"]
+    odd_instance = int(next(instance_id for instance_id in table.obs["instance_id"] if instance_id % 2))
+    viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    layer = viewer.layers[0]
+
+    assert np.allclose(layer.colormap.map(odd_instance), to_rgba("#00ff00"))
+
+    table.uns["cell_type_colors"] = ["#0000ff", "#ffff00"]
+    # A palette change has no regions: the stored colors are shared by every element.
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, TableComponentPath("uns", ("cell_type_colors",))))
+
+    assert np.allclose(layer.colormap.map(odd_instance), to_rgba("#ffff00"))
+
+
+def test_viewer_widget_restyles_a_styled_labels_layer_when_the_palette_changes_with_rows_of_another_element(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs)
+    _viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    # As an annotation of another element with an existing class: no row of
+    # `blobs_labels` changed.
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("other_labels",)))
+    assert restyles == []
+
+    # As an annotation of another element with a new class: no row of
+    # `blobs_labels` changed either, but the palette they share did.
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            TableComponentPath("uns", ("cell_type_colors",)),
+            regions=("other_labels",),
+        )
+    )
+    assert restyles == ["cell_type"]
+
+
+def test_viewer_widget_restyles_a_styled_labels_layer_in_place_when_its_column_changes_kind(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs)
+    table = sdata_blobs["table"]
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    layer = viewer.layers[0]
+    row = card.styled_rows[0]
+
+    table.obs["cell_type"] = np.linspace(0.0, 1.0, table.n_obs)
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("blobs_labels",)))
+
+    assert list(viewer.layers) == [layer]
+    assert card.styled_rows == [row]
+    assert layer.features["cell_type"].dtype == np.float64
+
+
+def test_viewer_widget_table_restyle_keeps_a_name_the_user_gave_the_layer(qtbot, sdata_blobs) -> None:
+    _add_cell_type_column(sdata_blobs)
+    viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    layer = viewer.layers[0]
+    colormap = layer.colormap
+    layer.name = "my cell types"
+
+    widget.app_state.record_table_mutation(_table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("blobs_labels",)))
+
+    assert layer.colormap is not colormap
+    assert layer.name == "my cell types"
+
+
+def test_viewer_widget_warns_on_the_row_when_a_table_restyle_fails_and_clears_it_after_a_restyle(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    _add_cell_type_column(sdata_blobs)
+    table = sdata_blobs["table"]
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    layer = viewer.layers[0]
+    colormap = layer.colormap
+    style_spec = card.styled_rows[0].binding.style_spec
+    feedback = widget.global_action_feedback_label.text()
+    cell_types = table.obs["cell_type"].copy()
+    event = _table_event(sdata_blobs, _CELL_TYPE_PATH, regions=("blobs_labels",))
+
+    # A column that holds only missing values can no longer color a layer.
+    table.obs["cell_type"] = np.nan
+    widget.app_state.record_table_mutation(event)
+
+    assert list(viewer.layers) == [layer]
+    assert layer.colormap is colormap
+    warning = card.styled_layer_list.warning_for(style_spec)
+    assert warning is not None
+    assert "cannot color a layer" in warning
+    assert card.styled_rows[0].warning_message == warning
+    # A failed restyle shows no feedback card either: the row warning is enough.
+    assert widget.global_action_feedback_label.text() == feedback
+
+    table.obs["cell_type"] = cell_types
+    widget.app_state.record_table_mutation(event)
+
+    assert card.styled_layer_list.warning_for(style_spec) is None
+    assert card.styled_rows[0].warning_message is None
+    assert layer.colormap is not colormap
+
+
+def test_viewer_widget_warns_on_the_row_when_a_reported_column_is_gone(qtbot, sdata_blobs) -> None:
+    _add_cell_type_column(sdata_blobs)
+    table = sdata_blobs["table"]
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    layer = viewer.layers[0]
+    style_spec = card.styled_rows[0].binding.style_spec
+
+    del table.obs["cell_type"]
+    widget.app_state.record_table_mutation(
+        _table_event(sdata_blobs, _CELL_TYPE_PATH, change_kind="reloaded", regions=("blobs_labels",))
+    )
+
+    assert list(viewer.layers) == [layer]
+    warning = card.styled_layer_list.warning_for(style_spec)
+    assert warning is not None
+    assert "not available" in warning
+
+
+def test_viewer_widget_restyles_annotation_changes_once_after_the_last_click(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    _add_cell_type_column(sdata_blobs)
+    _viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    # Three clicks before the delay ends restyle the layer once, after the last one.
+    for _ in range(3):
+        widget.app_state.record_table_mutation(
+            _table_event(
+                sdata_blobs,
+                _CELL_TYPE_PATH,
+                source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+                regions=("blobs_labels",),
+            )
+        )
+
+    assert restyles == []
+    qtbot.waitUntil(lambda: restyles == ["cell_type"])
+    qtbot.wait(20)
+    assert restyles == ["cell_type"]
+
+    # Events from other sources restyle at once.
+    widget.app_state.record_table_mutation(
+        _table_event(sdata_blobs, _CELL_TYPE_PATH, source=SPATIAL_QUERY_ANNOTATION_SOURCE, regions=("blobs_labels",))
+    )
+
+    assert restyles == ["cell_type", "cell_type"]
+
+
+def test_viewer_widget_skips_a_pending_annotation_restyle_of_a_removed_layer(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    _add_cell_type_column(sdata_blobs)
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+            regions=("blobs_labels",),
+        )
+    )
+    card.styled_rows[0].remove_button.click()
+
+    assert len(viewer.layers) == 0
+    qtbot.wait(20)
+    # Restyling the removed layer would load a new one.
+    assert restyles == []
+    assert len(viewer.layers) == 0
+
+
+def test_viewer_widget_shapes_save_keeps_a_pending_labels_restyle(
+    qtbot,
+    monkeypatch,
+    sdata_blobs,
+) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    _add_cell_type_column(sdata_blobs)
+    _viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+            regions=("blobs_labels",),
+        )
+    )
+    # A save in Shapes Annotation before the delay ends rebuilds the shapes cards.
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata_blobs, shapes_name="blobs_polygons", coordinate_system="global")
+    )
+
+    assert restyles == []
+    qtbot.waitUntil(lambda: restyles == ["cell_type"])
+
+
+def test_viewer_widget_full_refresh_drops_a_pending_labels_restyle(qtbot, monkeypatch, sdata_blobs) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    _add_cell_type_column(sdata_blobs)
+    viewer, widget, _card = _show_labels_with_styled_layers(qtbot, sdata_blobs, ("obs_column", "cell_type"))
+    restyles = _record_styled_labels_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata_blobs,
+            _CELL_TYPE_PATH,
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+            regions=("blobs_labels",),
+        )
+    )
+    # The full refresh, as after a coordinate-system change or a new SpatialData
+    # object. Those usually also remove the layer; here it stays, so a restyle
+    # that was not dropped would still find it.
+    widget._refresh_coordinate_system_content()
+
+    assert len(viewer.layers) == 1
+    qtbot.wait(20)
+    assert restyles == []
+
+
+class _SpatialDataWithTables(SimpleNamespace):
+    """A fake SpatialData object that reads a table by name, as `sdata[table_name]`."""
+
+    def __getitem__(self, key: str) -> object:
+        return self.tables[key]
+
+
+_TABLE_CELL_TYPE = TableColorSourceSpec(table_name="table", source_kind="obs_column", value_key="cell_type")
+
+
+def _make_table_backed_shapes_sdata(shapes_name: str = "cells") -> _SpatialDataWithTables:
+    """Return a fake SpatialData object whose table `table` annotates the two polygons of `shapes_name`.
+
+    The table's `obs["cell_type"]` puts them in `T` and `B`, with the stored
+    palette `uns["cell_type_colors"]`: red and green. The polygons have a
+    `score` column of their own.
+    """
+    geodataframe = gpd.GeoDataFrame(
+        {"instance_id": ["cell_1", "cell_2"], "score": [0.0, 1.0]},
+        geometry=[
+            Polygon([(0, 0), (4, 0), (4, 4), (0, 4), (0, 0)]),
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+        ],
+        index=["cell_1", "cell_2"],
+    )
+    geodataframe.index.name = "instance_id"
+    table = TableModel.parse(
+        ad.AnnData(
+            obs=pd.DataFrame(
+                {
+                    "region": pd.Categorical([shapes_name, shapes_name]),
+                    "instance_id": ["cell_1", "cell_2"],
+                    "cell_type": pd.Categorical(["T", "B"], categories=["T", "B"]),
+                },
+                index=["obs_1", "obs_2"],
+            )
+        ),
+        region=shapes_name,
+        region_key="region",
+        instance_key="instance_id",
+    )
+    table.uns["cell_type_colors"] = ["#ff0000", "#00ff00"]
+    return _SpatialDataWithTables(
+        shapes={shapes_name: ShapesModel.parse(geodataframe, transformations={"global": Identity()})},
+        tables={"table": table},
+    )
+
+
+def _record_styled_shapes_restyles(monkeypatch, widget: ViewerWidget) -> list[bool]:
+    """Record the `fill` of each `ensure_styled_shapes_loaded(...)` call of the widget's adapter."""
+    calls: list[bool] = []
+    adapter = widget.app_state.viewer_adapter
+    ensure_styled_shapes_loaded = adapter.ensure_styled_shapes_loaded
+
+    def record(sdata, shapes_name, coordinate_system, style_spec, *, fill=False):
+        calls.append(fill)
+        return ensure_styled_shapes_loaded(sdata, shapes_name, coordinate_system, style_spec, fill=fill)
+
+    monkeypatch.setattr(adapter, "ensure_styled_shapes_loaded", record)
+    return calls
+
+
+def _annotation_event(sdata: object, regions: tuple[str, ...]) -> TableStateChangedEvent:
+    """Return the event of an annotation click in Object Classification, which changes `obs/cell_type` here."""
+    return _table_event(sdata, _CELL_TYPE_PATH, source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE, regions=regions)
+
+
+def test_viewer_widget_restyles_a_styled_shapes_layer_when_its_obs_column_changes_and_keeps_its_fill(qtbot) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).click()
+    binding = adapter.layer_bindings.get_binding(layer)
+    assert binding.fill is True
+    rows = card.styled_rows
+    face_color = layer.face_color.copy()
+    feedback = widget.global_action_feedback_label.text()
+
+    # Both cells become `B`, green.
+    sdata.tables["table"].obs["cell_type"] = pd.Categorical(["B", "B"], categories=["T", "B"])
+    # An event for the rows of another element leaves the layer alone.
+    widget.app_state.record_table_mutation(_table_event(sdata, _CELL_TYPE_PATH, regions=("nuclei",)))
+
+    np.testing.assert_allclose(layer.face_color, face_color)
+
+    widget.app_state.record_table_mutation(_table_event(sdata, _CELL_TYPE_PATH, regions=("cells",)))
+
+    assert list(viewer.layers) == [layer]
+    np.testing.assert_allclose(layer.face_color[:, :3], np.tile(to_rgba("#00ff00")[:3], (2, 1)))
+    # The layer keeps its Fill, and with it its binding and its row.
+    np.testing.assert_allclose(layer.face_color[:, 3], np.full(len(layer.data), SHAPES_FACE_ALPHA))
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert card.styled_rows == rows
+    # A successful restyle shows no feedback.
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_table_events_leave_shapes_column_layers_alone(qtbot, monkeypatch) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    linked_table = card.linked_tables["table"]
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    # Even an event for paths named like the shapes column: a shapes column is not table data.
+    widget.app_state.record_table_mutation(
+        _table_event(
+            sdata,
+            TableComponentPath("obs", ("score",)),
+            TableComponentPath("uns", ("score_colors",)),
+            regions=("cells",),
+        )
+    )
+
+    assert restyles == []
+    # The linked tables of the card are still refreshed after the restyle.
+    assert card.linked_tables["table"] is not linked_table
+
+
+def test_viewer_widget_warns_on_a_shapes_row_when_a_table_restyle_fails_and_clears_it_after_a_restyle(
+    qtbot,
+) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    face_color = layer.face_color.copy()
+    feedback = widget.global_action_feedback_label.text()
+    table = sdata.tables["table"]
+    cell_types = table.obs["cell_type"].copy()
+    event = _table_event(sdata, _CELL_TYPE_PATH, regions=("cells",))
+
+    # A column that holds only missing values can no longer color a layer.
+    table.obs["cell_type"] = np.nan
+    widget.app_state.record_table_mutation(event)
+
+    assert list(viewer.layers) == [layer]
+    np.testing.assert_allclose(layer.face_color, face_color)
+    warning = card.styled_layer_list.warning_for(_TABLE_CELL_TYPE)
+    assert warning is not None
+    assert card.styled_rows[0].warning_message == warning
+    # A failed restyle shows no feedback card either: the row warning is enough.
+    assert widget.global_action_feedback_label.text() == feedback
+
+    table.obs["cell_type"] = cell_types
+    widget.app_state.record_table_mutation(event)
+
+    assert card.styled_layer_list.warning_for(_TABLE_CELL_TYPE) is None
+    assert card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_shapes_save_keeps_a_pending_shapes_restyle(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # A save in Shapes Annotation before the delay ends rebuilds the shapes cards,
+    # and the styled layer.
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    assert widget.shape_cards[0] is not card
+    assert restyles == []
+    rebuilt_layer = viewer.layers[0]
+    assert rebuilt_layer is not layer
+    # The pending restyle finds the rebuilt layer through the rebuilt card, and
+    # restyles it rather than loading another one.
+    qtbot.waitUntil(lambda: restyles == [False])
+    assert list(viewer.layers) == [rebuilt_layer]
+
+
+def test_viewer_widget_pending_annotation_restyle_keeps_a_fill_change_made_during_the_delay(
+    qtbot,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_color_source(card, "obs_column", "cell_type")
+    layer = viewer.layers[0]
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # The user fills the layer before the delay ends.
+    card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).click()
+
+    assert restyles == [True]
+    qtbot.waitUntil(lambda: len(restyles) == 2)
+    # The pending restyle reads `fill` from the binding when it runs.
+    assert restyles == [True, True]
+    assert adapter.layer_bindings.get_binding(layer).fill is True
+    np.testing.assert_allclose(layer.face_color[:, 3], np.full(len(layer.data), SHAPES_FACE_ALPHA))
+    assert card.styled_layer_list.fill_checkbox_for(_TABLE_CELL_TYPE).isChecked()
+
+
+def test_viewer_widget_skips_a_pending_annotation_restyle_of_a_removed_shapes_layer(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    card.styled_rows[0].remove_button.click()
+
+    assert len(viewer.layers) == 0
+    qtbot.wait(20)
+    # Restyling the removed layer would load a new one.
+    assert restyles == []
+    assert len(viewer.layers) == 0
+
+
+def test_viewer_widget_full_refresh_drops_a_pending_shapes_restyle(qtbot, monkeypatch) -> None:
+    monkeypatch.setattr(ViewerWidget, "_ANNOTATION_RESTYLE_DELAY_MS", 0)
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    restyles = _record_styled_shapes_restyles(monkeypatch, widget)
+
+    widget.app_state.record_table_mutation(_annotation_event(sdata, regions=("cells",)))
+    # As in the labels test: the layer stays, so a restyle that was not dropped would still find it.
+    widget._refresh_coordinate_system_content()
+
+    assert len(viewer.layers) == 1
+    qtbot.wait(20)
+    assert restyles == []
+
+
+def test_viewer_widget_refreshes_only_the_cards_linked_to_the_changed_table(qtbot, monkeypatch) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    fake_sdata = object()
+    table_names_by_label = {"labels_a": ["table", "old_table"], "labels_b": ["other_table"]}
+    qtbot.addWidget(widget)
+    _patch_coordinate_system_names(monkeypatch, ["global"])
+    _patch_viewer_widget_labels_tables(
+        monkeypatch,
+        labels_names=["labels_a", "labels_b"],
+        table_names_by_label=table_names_by_label,
+    )
+
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(fake_sdata)
+
+    labels_a, labels_b = widget.labels_cards
+    table_sources = labels_a.linked_tables["table"]
+    other_table_sources = labels_b.linked_tables["other_table"]
+
+    # `old_table` no longer annotates `labels_a`: it leaves that card, and the card keeps its other table.
+    table_names_by_label["labels_a"] = ["table"]
+    widget.app_state.record_table_mutation(
+        _table_event(fake_sdata, TableComponentPath("obs", ("cell_type",)), table_name="old_table")
+    )
+
+    assert list(labels_a.linked_tables) == ["table"]
+    assert labels_a.linked_tables["table"] is table_sources
+    # A card that the changed table does not annotate is not refreshed.
+    assert labels_b.linked_tables["other_table"] is other_table_sources
 
 
 def test_viewer_widget_load_image_stack_creates_layer_and_live_row(qtbot, sdata_blobs) -> None:
@@ -3467,48 +4586,29 @@ def test_viewer_widget_shapes_card_exposes_shape_column_controls(qtbot) -> None:
 
     card = widget.shape_cards[0]
 
-    assert [card.color_source_kind_combo.itemText(index) for index in range(card.color_source_kind_combo.count())] == [
-        "No color source",
-        "Shapes column",
-    ]
+    # Without a linked table, the card still offers the element's own columns,
+    # and opens on them.
+    assert _combo_texts(card.color_source_kind_combo) == ["Shapes column"]
     assert card.color_source_kind_combo.isEnabled()
-    assert "obs_column" not in _color_source_kinds(card)
-    assert "var" not in _color_source_kinds(card)
+    assert card.selected_source_kind == "shape_column"
     assert _combo_texts(card.linked_table_combo) == ["No linked tables"]
     assert not card.linked_table_combo.isEnabled()
-    assert card.color_source_value_label.text() == "Value source"
-    assert not card.color_source_value_input.isEnabled()
-    assert card.fill_toggle.text() == "Fill"
-    assert not card.fill_toggle.isEnabled()
-    assert not card.fill_toggle.isChecked()
-    assert card.action_hint_label.text() == "Action: add/update primary shapes layer"
-
-    _select_color_source_kind(card, "shape_column")
-
+    assert card.color_source_value_label.text() == "Shapes column"
     assert card.color_source_value_input.isEnabled()
     assert card.color_source_value_input.text() == ""
-    assert card.color_source_value_input.placeholderText() == "Select column"
-    assert not card.fill_toggle.isEnabled()
-    assert not card.fill_toggle.isChecked()
-    assert card._color_source_completer_model.stringList() == ["cell_type", "score", "free_text"]
+    assert card.color_source_value_input.placeholderText() == "Search and add shapes columns"
+    assert card.available_source_names == ("cell_type", "score", "free_text")
     assert card.color_source_value_input.completer().maxVisibleItems() == 10
     card.color_source_value_input.show_completion_popup()
     assert card.color_source_value_input.completer().completionPrefix() == ""
     assert card.color_source_value_input.completer().completionModel().rowCount() == 3
     card.color_source_value_input.completer().popup().hide()
-    assert card.action_hint_label.text() == "Action: select a shapes column for a styled shapes layer"
 
     card.color_source_value_input.setText("cell_type")
-    assert card.fill_toggle.isEnabled()
-    assert card.action_hint_label.text() == 'Action: add/update styled shapes layer "column: cell_type"'
+    assert card.selected_color_source == ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
 
-    card.fill_toggle.setChecked(True)
-    _select_color_source_kind(card, "shape_column")
     card.color_source_value_input.setText("not_a_shape_column")
-
-    assert not card.fill_toggle.isEnabled()
-    assert not card.fill_toggle.isChecked()
-    assert card.action_hint_label.text() == "Action: select a shapes column for a styled shapes layer"
+    assert card.selected_color_source is None
 
 
 def test_viewer_widget_shapes_card_disables_color_source_when_no_sources(qtbot) -> None:
@@ -3531,15 +4631,15 @@ def test_viewer_widget_shapes_card_disables_color_source_when_no_sources(qtbot) 
 
     assert _combo_texts(card.linked_table_combo) == ["No linked tables"]
     assert not card.linked_table_combo.isEnabled()
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source"]
+    assert _combo_texts(card.color_source_kind_combo) == ["No color sources"]
     assert not card.color_source_kind_combo.isEnabled()
     assert card.selected_source_kind is None
     assert card.selected_color_source is None
     assert not card.color_source_value_input.isEnabled()
-    assert card._color_source_completer_model.stringList() == []
-    assert not card.fill_toggle.isEnabled()
-    assert not card.fill_toggle.isChecked()
-    assert card.action_hint_label.text() == "Action: add/update primary shapes layer"
+    assert card.available_source_names == ()
+    # The primary layer can still be loaded.
+    assert not card.primary_load_button.isHidden()
+    assert card.primary_load_button.isEnabled()
 
 
 def test_viewer_widget_shapes_card_omits_shape_column_when_only_table_sources(qtbot, monkeypatch) -> None:
@@ -3571,15 +4671,12 @@ def test_viewer_widget_shapes_card_omits_shape_column_when_only_table_sources(qt
 
     card = widget.shape_cards[0]
 
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Observations"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Observations"]
     assert "shape_column" not in _color_source_kinds(card)
     assert card.color_source_kind_combo.isEnabled()
-
-    _select_color_source_kind(card, "obs_column")
-
+    assert card.selected_source_kind == "obs_column"
     assert card.color_source_value_input.isEnabled()
-    assert card._color_source_completer_model.stringList() == ["cell_type"]
-    assert card.action_hint_label.text() == "Action: select an observation column for a styled shapes layer"
+    assert card.available_source_names == ("cell_type",)
 
 
 def test_viewer_widget_shape_column_selector_hides_geometry_and_palette_columns(qtbot) -> None:
@@ -3635,39 +4732,38 @@ def test_viewer_widget_shapes_card_exposes_linked_table_sources(qtbot, monkeypat
 
     assert _combo_texts(card.linked_table_combo) == ["table_a", "table_b"]
     assert card.selected_table_name == "table_a"
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Shapes column", "Observations"]
+    # "Shapes column" comes first, whichever table is selected.
+    assert _combo_texts(card.color_source_kind_combo) == ["Shapes column", "Observations"]
+    assert card.selected_source_kind == "shape_column"
     assert "var" not in _color_source_kinds(card)
 
     _select_color_source_kind(card, "obs_column")
     assert card.color_source_value_label.text() == "Observation"
     assert card.color_source_value_input.isEnabled()
     assert card.color_source_value_input.text() == ""
-    assert card.color_source_value_input.placeholderText() == "Select obs column"
-    assert card._color_source_completer_model.stringList() == ["cell_type"]
+    assert card.color_source_value_input.placeholderText() == "Search and add obs columns"
+    assert card.available_source_names == ("cell_type",)
     assert card.color_source_value_input.completer().completionMode() == QCompleter.CompletionMode.PopupCompletion
     assert card.color_source_value_input.completer().maxVisibleItems() == 10
     assert card.selected_color_source is None
-    assert card.action_hint_label.text() == "Action: select an observation column for a styled shapes layer"
 
     card.color_source_value_input.setText("cell_type")
     assert card.selected_color_source == color_sources_by_table["table_a"][0]
-    assert card.action_hint_label.text() == 'Action: add/update styled shapes layer "obs: cell_type"'
 
     card.linked_table_combo.setCurrentIndex(1)
-    assert _combo_texts(card.color_source_kind_combo) == ["No color source", "Shapes column", "Vars (X)"]
+    assert _combo_texts(card.color_source_kind_combo) == ["Shapes column", "Vars (X)"]
     assert "obs_column" not in _color_source_kinds(card)
-    assert card.selected_source_kind is None
-    assert not card.color_source_value_input.isEnabled()
-    assert card.action_hint_label.text() == "Action: add/update primary shapes layer"
+    # The selected entry is gone, so the combo falls back to its first entry.
+    assert card.selected_source_kind == "shape_column"
+    assert card.selected_color_source is None
 
     _select_color_source_kind(card, "var")
     assert card.color_source_value_label.text() == "Var"
     assert card.color_source_value_input.isEnabled()
     assert card.color_source_value_input.text() == ""
-    assert card.color_source_value_input.placeholderText() == "Select var"
-    assert card._color_source_completer_model.stringList() == ["GeneA"]
+    assert card.color_source_value_input.placeholderText() == "Search and add vars"
+    assert card.available_source_names == ("GeneA",)
     assert card.selected_color_source is None
-    assert card.action_hint_label.text() == "Action: select a var for a styled shapes layer"
 
     card.color_source_value_input.show_completion_popup()
     assert card.color_source_value_input.completer().completionPrefix() == ""
@@ -3675,7 +4771,6 @@ def test_viewer_widget_shapes_card_exposes_linked_table_sources(qtbot, monkeypat
     card.color_source_value_input.completer().popup().hide()
     card.color_source_value_input.setText("GeneA")
     assert card.selected_color_source == color_sources_by_table["table_b"][0]
-    assert card.action_hint_label.text() == 'Action: add/update styled shapes layer "vars (X): GeneA"'
 
 
 def test_viewer_widget_shapes_card_reads_the_selected_var_from_the_selected_layer(qtbot, monkeypatch) -> None:
@@ -3696,21 +4791,19 @@ def test_viewer_widget_shapes_card_reads_the_selected_var_from_the_selected_laye
 
     card = widget.shape_cards[0]
     assert _combo_texts(card.color_source_kind_combo) == [
-        "No color source",
         "Shapes column",
         "Vars (X)",
         "Vars (counts)",
     ]
 
-    card.color_source_kind_combo.setCurrentIndex(3)
+    card.color_source_kind_combo.setCurrentIndex(2)
     card.color_source_value_input.setText("GeneA")
 
     assert card.selected_kind_entry.var_layer == "counts"
     assert card.selected_color_source == replace(var_source, var_layer="counts")
-    assert card.action_hint_label.text() == 'Action: add/update styled shapes layer "vars (counts): GeneA"'
 
 
-def test_viewer_widget_add_update_shapes_with_table_source_dispatches_to_styled_path(qtbot, monkeypatch) -> None:
+def test_viewer_widget_shapes_card_loads_a_table_source_on_pick(qtbot, monkeypatch) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
@@ -3720,7 +4813,7 @@ def test_viewer_widget_add_update_shapes_with_table_source_dispatches_to_styled_
         value_key="cell_type",
     )
     recorded_calls: list[tuple[object, str, str, TableColorSourceSpec, bool]] = []
-    result_layer = object()
+    adapter = widget.app_state.viewer_adapter
 
     monkeypatch.setattr(
         viewer_widget_module,
@@ -3737,9 +4830,20 @@ def test_viewer_widget_add_update_shapes_with_table_source_dispatches_to_styled_
         *,
         fill: bool = False,
     ) -> SimpleNamespace:
+        # The fake sdata has no table, so load a layer as the adapter would.
         recorded_calls.append((sdata_arg, shapes_name, coordinate_system, style_spec, fill))
+        layer = Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon")
+        viewer.layers.append(layer)
+        adapter.register_shapes_layer(
+            layer,
+            shapes_name=shapes_name,
+            coordinate_system=coordinate_system,
+            sdata=sdata_arg,
+            role="styled",
+            style_spec=style_spec,
+        )
         return SimpleNamespace(
-            layer=result_layer,
+            layer=layer,
             created=True,
             value_kind="categorical",
             palette_source="stored",
@@ -3750,22 +4854,23 @@ def test_viewer_widget_add_update_shapes_with_table_source_dispatches_to_styled_
             shapes_rendering_mode="points",
         )
 
-    monkeypatch.setattr(widget.app_state.viewer_adapter, "ensure_styled_shapes_loaded", ensure_styled_shapes_loaded)
+    monkeypatch.setattr(adapter, "ensure_styled_shapes_loaded", ensure_styled_shapes_loaded)
     qtbot.addWidget(widget)
 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
     card = widget.shape_cards[0]
-    _select_color_source_kind(card, "obs_column")
-    card.color_source_value_input.setText("cell_type")
-    card.fill_toggle.setChecked(True)
-    card.add_update_button.click()
+    _add_color_source(card, "obs_column", "cell_type")
 
-    assert recorded_calls == [(sdata, "cells", "global", table_source, True)]
-    assert viewer.layers.selection.active is result_layer
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="info")
-    assert 'Created styled shapes layer "obs: cell_type"' in widget.global_action_feedback_label.text()
+    # A new styled layer starts unfilled.
+    assert recorded_calls == [(sdata, "cells", "global", table_source, False)]
+    assert viewer.layers.selection.active is viewer.layers[0]
+    assert _row_labels(card.styled_rows) == ["cell_type · obs"]
+    assert card.color_source_value_input.text() == ""
+    assert card.available_source_names == ()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
+    assert 'Created colored layer "obs: cell_type"' in widget.global_action_feedback_label.text()
     assert (
         "Rendered point-radius shapes as napari points for faster display."
         in widget.global_action_feedback_label.text()
@@ -3776,37 +4881,26 @@ def test_viewer_widget_add_update_shapes_with_table_source_dispatches_to_styled_
     )
 
 
-def test_viewer_widget_add_update_shapes_with_shape_column_dispatches_to_styled_path(qtbot, monkeypatch) -> None:
+def test_viewer_widget_shapes_card_requests_the_shape_column_it_accepts(qtbot) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
-    recorded_requests: list[ShapesLoadRequest] = []
+    requests: list[tuple[str, object]] = []
 
     qtbot.addWidget(widget)
 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    monkeypatch.setattr(widget, "_add_or_update_styled_shapes_layer", lambda request: recorded_requests.append(request))
     card = widget.shape_cards[0]
-    _select_shape_column(card, "score")
-    card.fill_toggle.setChecked(True)
+    card.styled_source_add_requested.connect(lambda shapes_name, spec: requests.append((shapes_name, spec)))
 
-    card.add_update_button.click()
+    _add_shape_column(card, "score")
 
-    assert len(recorded_requests) == 1
-    request = recorded_requests[0]
-    assert request.shapes_name == "cells"
-    assert request.table_name is None
-    assert request.selected_source_kind == "shape_column"
-    assert request.selected_color_source == ShapeColumnColorSourceSpec(
-        source_kind="shape_column",
-        value_key="score",
-    )
-    assert request.fill_shapes is True
+    assert requests == [("cells", ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score"))]
 
 
-def test_viewer_widget_add_update_styled_shapes_creates_and_updates_layer(qtbot) -> None:
+def test_viewer_widget_shapes_card_loads_a_shape_column_and_shows_its_row(qtbot) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
@@ -3817,9 +4911,7 @@ def test_viewer_widget_add_update_styled_shapes_creates_and_updates_layer(qtbot)
         widget.app_state.set_sdata(sdata)
 
     card = widget.shape_cards[0]
-    _select_shape_column(card, "cell_type")
-
-    card.add_update_button.click()
+    _add_shape_column(card, "cell_type")
 
     assert len(viewer.layers) == 1
     layer = viewer.layers[0]
@@ -3827,24 +4919,21 @@ def test_viewer_widget_add_update_styled_shapes_creates_and_updates_layer(qtbot)
     binding = widget.app_state.viewer_adapter.layer_bindings.get_binding(layer)
     assert binding is not None
     assert binding.element_type == "shapes"
-    assert binding.shapes_role == "styled"
+    assert binding.role == "styled"
     assert binding.style_spec == ShapeColumnColorSourceSpec(
         source_kind="shape_column",
         value_key="cell_type",
     )
+    # A new styled layer starts unfilled.
+    assert binding.fill is False
     np.testing.assert_allclose(layer.face_color[:, 3], np.zeros(len(layer.data)))
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="success")
-    assert 'Created styled shapes layer "column: cell_type"' in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
+    assert 'Created colored layer "column: cell_type"' in widget.global_action_feedback_label.text()
     assert "Used the stored categorical palette." in widget.global_action_feedback_label.text()
-
-    card.fill_toggle.setChecked(True)
-    card.add_update_button.click()
-
-    assert len(viewer.layers) == 1
-    assert viewer.layers[0] is layer
-    np.testing.assert_allclose(layer.face_color[:, 3], np.full(len(layer.data), SHAPES_FACE_ALPHA))
-    _assert_action_feedback_card(widget, title="Styled Shapes Updated", kind="success")
-    assert 'Updated styled shapes layer "column: cell_type"' in widget.global_action_feedback_label.text()
+    # The row appears, and the loaded source is no longer offered.
+    assert _row_labels(card.styled_rows) == ["cell_type · column"]
+    assert card.color_source_value_input.text() == ""
+    assert card.available_source_names == ("score", "free_text")
 
 
 def test_viewer_widget_styled_shapes_feedback_reports_missing_palette(qtbot) -> None:
@@ -3857,10 +4946,9 @@ def test_viewer_widget_styled_shapes_feedback_reports_missing_palette(qtbot) -> 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    _select_shape_column(widget.shape_cards[0], "cell_type")
-    widget.shape_cards[0].add_update_button.click()
+    _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="info")
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="info")
     assert "no stored palette was present" in widget.global_action_feedback_label.text()
 
 
@@ -3874,10 +4962,9 @@ def test_viewer_widget_styled_shapes_feedback_reports_invalid_palette(qtbot) -> 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    _select_shape_column(widget.shape_cards[0], "cell_type")
-    widget.shape_cards[0].add_update_button.click()
+    _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "stored categorical palette was invalid" in widget.global_action_feedback_label.text()
 
 
@@ -3891,10 +4978,9 @@ def test_viewer_widget_styled_shapes_feedback_reports_string_coercion(qtbot) -> 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    _select_shape_column(widget.shape_cards[0], "free_text")
-    widget.shape_cards[0].add_update_button.click()
+    _add_shape_column(widget.shape_cards[0], "free_text")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Coerced string values to categorical" in widget.global_action_feedback_label.text()
 
 
@@ -3908,61 +4994,12 @@ def test_viewer_widget_styled_shapes_allows_duplicate_source_index(qtbot) -> Non
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    _select_shape_column(widget.shape_cards[0], "cell_type")
-    widget.shape_cards[0].add_update_button.click()
+    _add_shape_column(widget.shape_cards[0], "cell_type")
 
     assert len(viewer.layers) == 1
     assert viewer.layers[0].features["index"].to_list() == ["cell_1", "cell_1"]
     assert viewer.layers[0].features["cell_type"].to_list() == ["T", "B"]
-    _assert_action_feedback_card(widget, title="Styled Shapes Created", kind="success")
-
-
-def test_viewer_widget_table_backed_styled_shapes_without_linked_table_is_feedback(qtbot) -> None:
-    viewer = DummyViewer()
-    widget = ViewerWidget(viewer)
-    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
-
-    qtbot.addWidget(widget)
-
-    with qtbot.waitSignal(widget.app_state.sdata_changed):
-        widget.app_state.set_sdata(sdata)
-
-    request = ShapesLoadRequest(
-        shapes_name="cells",
-        table_name=None,
-        selected_source_kind="obs_column",
-        selected_color_source=None,
-        fill_shapes=False,
-    )
-
-    widget._add_or_update_shapes_layer(request)
-
-    _assert_action_feedback_card(widget, title="Styled Shapes Error", kind="error")
-    assert "has no linked table for table-driven coloring" in widget.global_action_feedback_label.text()
-
-
-def test_viewer_widget_table_backed_styled_shapes_missing_source_is_feedback(qtbot) -> None:
-    viewer = DummyViewer()
-    widget = ViewerWidget(viewer)
-    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
-
-    qtbot.addWidget(widget)
-
-    with qtbot.waitSignal(widget.app_state.sdata_changed):
-        widget.app_state.set_sdata(sdata)
-
-    request = ShapesLoadRequest(
-        shapes_name="cells",
-        table_name="table",
-        selected_source_kind="obs_column",
-        selected_color_source=None,
-        fill_shapes=False,
-    )
-
-    widget._add_or_update_shapes_layer(request)
-
-    _assert_action_feedback_card(widget, title="Styled Shapes Error", kind="error")
-    assert "The selected observation column is not available" in widget.global_action_feedback_label.text()
+    _assert_action_feedback_card(widget, title="Colored Layer Created", kind="success")
 
 
 def test_viewer_widget_table_backed_styled_shapes_alignment_error_is_feedback(qtbot, monkeypatch) -> None:
@@ -3978,24 +5015,27 @@ def test_viewer_widget_table_backed_styled_shapes_alignment_error_is_feedback(qt
     def raise_alignment_error(*args: object, **kwargs: object) -> None:
         raise ValueError("Every selected-region table instance must exist in the shapes instance column.")
 
+    monkeypatch.setattr(
+        viewer_widget_module,
+        "get_annotating_table_names",
+        lambda sdata, element_name: ["table"] if element_name == "cells" else [],
+    )
+    _patch_linked_tables(monkeypatch, lambda table_name: [style_spec])
     monkeypatch.setattr(widget.app_state.viewer_adapter, "ensure_styled_shapes_loaded", raise_alignment_error)
     qtbot.addWidget(widget)
 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    request = ShapesLoadRequest(
-        shapes_name="cells",
-        table_name="table",
-        selected_source_kind="obs_column",
-        selected_color_source=style_spec,
-        fill_shapes=False,
-    )
+    card = widget.shape_cards[0]
+    _add_color_source(card, "obs_column", "cell_type")
 
-    widget._add_or_update_shapes_layer(request)
-
-    _assert_action_feedback_card(widget, title="Styled Shapes Error", kind="error")
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
     assert "Every selected-region table instance must exist" in widget.global_action_feedback_label.text()
+    # The source stays offered, and the search field keeps its text.
+    assert card.styled_rows == []
+    assert card.available_source_names == ("cell_type",)
+    assert card.color_source_value_input.text() == "cell_type"
 
 
 def test_viewer_widget_styled_shapes_feedback_reports_skipped_geometry(qtbot) -> None:
@@ -4011,14 +5051,13 @@ def test_viewer_widget_styled_shapes_feedback_reports_skipped_geometry(qtbot) ->
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
 
-    _select_shape_column(widget.shape_cards[0], "cell_type")
-    widget.shape_cards[0].add_update_button.click()
+    _add_shape_column(widget.shape_cards[0], "cell_type")
 
-    _assert_action_feedback_card(widget, title="Styled Shapes Created With Warning", kind="warning")
+    _assert_action_feedback_card(widget, title="Colored Layer Created With Warning", kind="warning")
     assert "Skipped 1 empty, invalid, or unsupported geometries" in widget.global_action_feedback_label.text()
 
 
-def test_viewer_widget_add_update_shapes_loads_layer(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_primary_shapes_load_button_loads_and_activates_layer(qtbot, sdata_blobs) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -4028,9 +5067,8 @@ def test_viewer_widget_add_update_shapes_loads_layer(qtbot, sdata_blobs) -> None
         widget.app_state.set_sdata(sdata_blobs)
 
     first_card = widget.shape_cards[0]
-    first_card.fill_toggle.setChecked(True)
 
-    first_card.add_update_button.click()
+    first_card.primary_load_button.click()
 
     assert len(viewer.layers) == 1
     layer = viewer.layers[0]
@@ -4047,9 +5085,14 @@ def test_viewer_widget_add_update_shapes_loads_layer(qtbot, sdata_blobs) -> None
     assert "Rendered point-radius shapes as napari points for faster display." in (
         widget.global_action_feedback_label.text()
     )
+    # The point-radius layer is a napari `Points` layer, and it gets the primary row.
+    assert binding.shapes_rendering_mode == "points"
+    assert first_card.primary_row is not None
+    assert first_card.primary_row.binding is binding
+    assert first_card.primary_load_button.isHidden()
 
 
-def test_viewer_widget_add_update_shapes_reuses_existing_layer(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_load_primary_shapes_layer_reuses_existing_layer(qtbot, sdata_blobs) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -4060,16 +5103,19 @@ def test_viewer_widget_add_update_shapes_reuses_existing_layer(qtbot, sdata_blob
 
     first_card = widget.shape_cards[0]
 
-    first_card.add_update_button.click()
+    first_card.primary_load_button.click()
     first_layer = viewer.layers[0]
+    first_row = first_card.primary_row
 
-    first_card.add_update_button.click()
+    widget._load_primary_layer("blobs_circles")
 
     assert len(viewer.layers) == 1
     assert viewer.layers[0] is first_layer
+    assert first_card.primary_row is first_row
+    _assert_action_feedback_card(widget, title="Shapes Layer Updated", kind="success")
 
 
-def test_viewer_widget_add_update_shapes_uses_selected_coordinate_system(qtbot, monkeypatch) -> None:
+def test_viewer_widget_primary_shapes_load_uses_selected_coordinate_system(qtbot, monkeypatch) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     fake_sdata = object()
@@ -4118,13 +5164,13 @@ def test_viewer_widget_add_update_shapes_uses_selected_coordinate_system(qtbot, 
     widget.coordinate_system_combo.setCurrentIndex(1)
     shape_card = widget.shape_cards[0]
 
-    shape_card.add_update_button.click()
+    shape_card.primary_load_button.click()
 
     assert recorded_calls == [(fake_sdata, "shape_local", "local")]
     assert activated_layers == [fake_layer]
 
 
-def test_viewer_widget_add_update_shapes_reports_skipped_geometry_warning(qtbot, monkeypatch) -> None:
+def test_viewer_widget_primary_shapes_load_reports_skipped_geometry_warning(qtbot, monkeypatch) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
     fake_sdata = object()
@@ -4166,11 +5212,699 @@ def test_viewer_widget_add_update_shapes_reports_skipped_geometry_warning(qtbot,
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    widget.shape_cards[0].add_update_button.click()
+    widget.shape_cards[0].primary_load_button.click()
 
     _assert_action_feedback_card(widget, title="Shapes Layer Created With Warning", kind="warning")
     assert "point-radius shapes as napari points" not in widget.global_action_feedback_label.text()
     assert "Skipped 2 empty, invalid, or unsupported geometries" in widget.global_action_feedback_label.text()
+
+
+def _show_shapes_card(qtbot, sdata: object) -> tuple[DummyViewer, ViewerWidget, object]:
+    """Show `sdata` in a Viewer widget, and return its first shapes card."""
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    return viewer, widget, widget.shape_cards[0]
+
+
+class _RecordingRemovalParticipant:
+    """A primary shapes layer removal participant that records each request and answers with `answer(request)`."""
+
+    def __init__(self, answer: Callable[[PrimaryShapesLayerRemovalRequest], bool]) -> None:
+        self.requests: list[PrimaryShapesLayerRemovalRequest] = []
+        self._answer = answer
+
+    def prepare_primary_shapes_layer_removal(self, request: PrimaryShapesLayerRemovalRequest) -> bool:
+        self.requests.append(request)
+        return self._answer(request)
+
+
+def _register_removal_participant(
+    widget: ViewerWidget,
+    answer: Callable[[PrimaryShapesLayerRemovalRequest], bool],
+) -> _RecordingRemovalParticipant:
+    """Register a recording removal participant on the widget's app state, in place of the Annotation widget."""
+    participant = _RecordingRemovalParticipant(answer)
+    widget.app_state.register_primary_shapes_layer_removal_participant(participant)
+    return participant
+
+
+def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    row = card.primary_row
+
+    # The row shows the element name, not the layer name.
+    layer.name = "renamed in napari"
+    assert row.display_label == "cells"
+    assert row.remove_button.accessibleName() == "Remove shapes layer cells from viewer"
+
+    row.visibility_button.click()
+    assert layer.visible is False
+    assert not row.visibility_button.isChecked()
+
+    layer.visible = True
+    assert row.visibility_button.isChecked()
+
+    row.remove_button.click()
+
+    assert len(viewer.layers) == 0
+    assert card.primary_row is None
+    assert not card.primary_load_button.isHidden()
+    _assert_action_feedback_card(widget, title="Shapes Layer Removed", kind="success")
+    assert 'Removed shapes layer for "cells" from the viewer.' in widget.global_action_feedback_label.text()
+
+    # A primary layer removed in napari also brings the load button back.
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    assert card.primary_row is not None
+    viewer.layers.remove(layer)
+    viewer.layers.events.removed.emit(layer)
+
+    assert card.primary_row is None
+    assert not card.primary_load_button.isHidden()
+
+
+def test_viewer_widget_shapes_styled_rows_follow_visibility_removal_and_remove_all(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"]))
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    primary_row = card.primary_row
+    _add_shape_column(card, "cell_type")
+    _add_shape_column(card, "score")
+    cell_type_layer = viewer.layers[1]
+
+    assert _row_labels(card.styled_rows) == ["cell_type · column", "score · column"]
+    assert card.available_source_names == ("free_text",)
+
+    row = card.styled_rows[0]
+    row.visibility_button.click()
+    assert cell_type_layer.visible is False
+    assert not row.visibility_button.isChecked()
+    cell_type_layer.visible = True
+    assert row.visibility_button.isChecked()
+
+    row.remove_button.click()
+
+    assert [layer.name for layer in viewer.layers] == ["cells", "cells[column: score]"]
+    assert _row_labels(card.styled_rows) == ["score · column"]
+    assert card.available_source_names == ("cell_type", "free_text")
+    _assert_action_feedback_card(widget, title="Colored Layer Removed", kind="success")
+    assert 'Removed colored layer "column: cell_type" from shapes element "cells".' in (
+        widget.global_action_feedback_label.text()
+    )
+
+    card.styled_layer_list.remove_all_button.click()
+
+    assert list(viewer.layers) == [primary_layer]
+    assert card.styled_rows == []
+    assert card.primary_row is primary_row
+    _assert_action_feedback_card(widget, title="Colored Layers Removed", kind="success")
+    assert 'Removed all colored layers of shapes element "cells".' in widget.global_action_feedback_label.text()
+
+
+def test_viewer_widget_failed_first_styled_shapes_load_shows_error_and_no_row(qtbot) -> None:
+    """A column whose first coloring fails leaves no layer and no row, and stays offered."""
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    assert "score" in card.available_source_names
+    # The column changes after it was discovered, and can no longer color a layer.
+    sdata.shapes["cells"]["score"] = np.nan
+
+    _add_shape_column(card, "score")
+
+    assert len(viewer.layers) == 0
+    assert card.styled_rows == []
+    assert "score" in card.available_source_names
+    assert card.color_source_value_input.text() == "score"
+    _assert_action_feedback_card(widget, title="Colored Layer Error", kind="error")
+
+
+def test_viewer_widget_shapes_cards_show_layers_loaded_before_the_widget(qtbot) -> None:
+    viewer = DummyViewer()
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    app_state = app_state_module.get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata)
+    spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    primary_layer = app_state.viewer_adapter.ensure_shapes_loaded(sdata, "cells", "global").layer
+    styled_layer = app_state.viewer_adapter.ensure_styled_shapes_loaded(sdata, "cells", "global", spec).layer
+
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    card = widget.shape_cards[0]
+
+    assert card.primary_row is not None
+    assert card.primary_row.binding.layer is primary_layer
+    assert card.primary_load_button.isHidden()
+    assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
+    assert card.loaded_styled_specs == (spec,)
+    assert "cell_type" not in card.available_source_names
+
+
+def test_viewer_widget_shapes_card_shows_rows_of_point_radius_layers(qtbot) -> None:
+    geodataframe = gpd.GeoDataFrame(
+        {"radius": [1.0, 2.0], "cell_type": pd.Categorical(["T", "B"], categories=["T", "B"])},
+        geometry=[Point(0, 0), Point(5, 5)],
+        index=["cell_1", "cell_2"],
+    )
+    viewer, _widget, card = _show_shapes_card(qtbot, _make_shapes_sdata(geodataframe))
+
+    card.primary_load_button.click()
+    _add_shape_column(card, "cell_type")
+
+    primary_layer, styled_layer = viewer.layers
+    assert isinstance(primary_layer, Points)
+    assert isinstance(styled_layer, Points)
+    assert card.primary_row.binding.layer is primary_layer
+    assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
+    assert _row_labels(card.styled_rows) == ["cell_type · column"]
+    # A layer rendered as `Points` is always filled, so its row has no Fill checkbox.
+    spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
+    assert card.styled_layer_list.fill_checkbox_for(spec) is None
+
+
+def test_viewer_widget_reports_duplicate_primary_shapes_membership_without_replacing_rows(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    primary_row = card.primary_row
+
+    duplicate_layer = Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon", name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_shapes_layer(
+        duplicate_layer,
+        sdata=widget.app_state.sdata,
+        shapes_name="cells",
+        coordinate_system="global",
+    )
+
+    assert card.primary_row is primary_row
+    assert not card.membership_warning_label.isHidden()
+    assert "multiple live primary layers" in card.membership_warning_label.text()
+    assert not card.primary_container.isEnabled()
+    assert not card.styled_layer_list.isEnabled()
+    assert not card.color_source_value_input.isEnabled()
+    _assert_action_feedback_card(widget, title="Shapes Membership Error", kind="error")
+
+    viewer.layers.remove(duplicate_layer)
+    viewer.layers.events.removed.emit(duplicate_layer)
+
+    assert card.membership_warning_label.isHidden()
+    assert card.primary_container.isEnabled()
+    assert card.color_source_value_input.isEnabled()
+
+
+def test_viewer_widget_primary_shapes_removal_removes_neither_of_two_live_primary_layers(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    primary_layer = viewer.layers[0]
+    duplicate_layer = Shapes([np.array([[0.0, 0.0], [0.0, 2.0], [2.0, 2.0]])], shape_type="polygon", name="duplicate")
+    viewer.layers.append(duplicate_layer)
+    widget.app_state.viewer_adapter.register_shapes_layer(
+        duplicate_layer,
+        sdata=widget.app_state.sdata,
+        shapes_name="cells",
+        coordinate_system="global",
+    )
+
+    participant = _register_removal_participant(widget, lambda _request: True)
+
+    # The membership error disables the primary row, so send the intent as a
+    # row clicked just before the duplicate appeared would.
+    card.primary_remove_requested.emit("cells")
+
+    assert list(viewer.layers) == [primary_layer, duplicate_layer]
+    _assert_action_feedback_card(widget, title="Shapes Layer Error", kind="error")
+    assert "multiple live primary layers" in widget.global_action_feedback_label.text()
+    # The error comes before the question: nobody is asked about a layer that is not removed.
+    assert participant.requests == []
+
+
+def test_viewer_widget_primary_shapes_removal_asks_the_removal_participant_first(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    row = card.primary_row
+    answers = [False, True]
+    participant = _register_removal_participant(widget, lambda _request: answers.pop(0))
+    feedback = widget.global_action_feedback_label.text()
+
+    row.remove_button.click()
+
+    (request,) = participant.requests
+    assert request.sdata is widget.app_state.sdata
+    assert request.shapes_name == "cells"
+    assert request.coordinate_system == "global"
+    assert request.layer is layer
+    # A no keeps the layer and the row, and shows nothing.
+    assert list(viewer.layers) == [layer]
+    assert card.primary_row is row
+    assert widget.global_action_feedback_label.text() == feedback
+
+    row.remove_button.click()
+
+    assert len(participant.requests) == 2
+    assert len(viewer.layers) == 0
+    assert card.primary_row is None
+    _assert_action_feedback_card(widget, title="Shapes Layer Removed", kind="success")
+
+
+def test_viewer_widget_primary_shapes_removal_removes_nothing_when_the_layer_changes_during_the_question(
+    qtbot,
+) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    card.primary_load_button.click()
+    layer = viewer.layers[0]
+    adapter = widget.app_state.viewer_adapter
+    feedback = widget.global_action_feedback_label.text()
+    replacements: list[object] = []
+
+    def replace_layer_and_accept(request: PrimaryShapesLayerRemovalRequest) -> bool:
+        # The question's dialog runs an event loop, in which the primary layer can
+        # be replaced, as a reload does. The user then accepts removing the old one.
+        adapter.remove_shapes_layer(request.sdata, request.shapes_name, request.coordinate_system)
+        result = adapter.ensure_shapes_loaded(request.sdata, request.shapes_name, request.coordinate_system)
+        replacements.append(result.layer)
+        return True
+
+    _register_removal_participant(widget, replace_layer_and_accept)
+
+    card.primary_row.remove_button.click()
+
+    (replacement,) = replacements
+    assert replacement is not layer
+    assert list(viewer.layers) == [replacement]
+    assert card.primary_row.binding.layer is replacement
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_primary_shapes_removal_asks_nothing_without_a_live_primary_layer(qtbot) -> None:
+    _viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata())
+    participant = _register_removal_participant(widget, lambda _request: True)
+
+    # As a row clicked just before its layer was removed in napari.
+    card.primary_remove_requested.emit("cells")
+
+    assert participant.requests == []
+    assert card.primary_row is None
+
+
+def test_viewer_widget_primary_labels_removal_never_asks_the_removal_participant(qtbot, sdata_blobs) -> None:
+    viewer, widget, card = _show_labels_with_styled_layers(qtbot, sdata_blobs)
+    card.primary_load_button.click()
+    participant = _register_removal_participant(widget, lambda _request: False)
+
+    card.primary_row.remove_button.click()
+
+    assert participant.requests == []
+    assert len(viewer.layers) == 0
+    _assert_action_feedback_card(widget, title="Labels Layer Removed", kind="success")
+
+
+def test_viewer_widget_rebuilds_and_clear_dispose_shapes_rows(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    card.primary_load_button.click()
+    _add_shape_column(card, "cell_type")
+    primary_layer, styled_layer = viewer.layers
+    stale_rows = [card.primary_row, card.styled_rows[0]]
+
+    # The full rebuild, for example on a coordinate-system change.
+    widget._rebuild_shapes_cards(sdata, ["cells"], {})
+    rebuilt_card = widget.shape_cards[0]
+    primary_layer.visible = False
+    styled_layer.visible = False
+
+    assert all(row.visibility_button.isChecked() for row in stale_rows)
+    assert not rebuilt_card.primary_row.visibility_button.isChecked()
+    assert not rebuilt_card.styled_rows[0].visibility_button.isChecked()
+
+    # The rebuild of the shapes section alone, after a save in Shapes Annotation.
+    stale_rows = [rebuilt_card.primary_row, rebuilt_card.styled_rows[0]]
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+    written_card = widget.shape_cards[0]
+    # The save also replaces the styled layer with one rebuilt in its place.
+    assert viewer.layers[0] is primary_layer
+    assert viewer.layers[1] is not styled_layer
+    styled_layer = viewer.layers[1]
+    primary_layer.visible = True
+    styled_layer.visible = True
+
+    assert written_card is not rebuilt_card
+    assert not any(row.visibility_button.isChecked() for row in stale_rows)
+    assert written_card.primary_row.visibility_button.isChecked()
+    assert written_card.styled_rows[0].visibility_button.isChecked()
+
+    stale_rows = [written_card.primary_row, written_card.styled_rows[0]]
+    widget._clear_cards()
+    primary_layer.visible = False
+    styled_layer.visible = False
+
+    assert all(row.visibility_button.isChecked() for row in stale_rows)
+
+
+def _shape_column(value_key: str) -> ShapeColumnColorSourceSpec:
+    return ShapeColumnColorSourceSpec(source_kind="shape_column", value_key=value_key)
+
+
+def test_viewer_widget_fill_checkbox_fills_only_its_layer_and_keeps_it(qtbot) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"]))
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "cell_type")
+    _add_shape_column(card, "score")
+    cell_type_layer, score_layer = viewer.layers
+    # A restyle keeps a name the user gave the layer in napari.
+    cell_type_layer.name = "renamed in napari"
+    feedback = widget.global_action_feedback_label.text()
+
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+
+    assert list(viewer.layers) == [cell_type_layer, score_layer]
+    assert cell_type_layer.name == "renamed in napari"
+    assert adapter.layer_bindings.get_binding(cell_type_layer).fill is True
+    np.testing.assert_allclose(cell_type_layer.face_color[:, 3], np.full(len(cell_type_layer.data), SHAPES_FACE_ALPHA))
+    np.testing.assert_allclose(score_layer.face_color[:, 3], np.zeros(len(score_layer.data)))
+    # The binding was replaced, so the row was rebuilt with its new state.
+    assert card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("score")).isChecked()
+    # A Fill change shows no status card.
+    assert widget.global_action_feedback_label.text() == feedback
+
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+
+    assert adapter.layer_bindings.get_binding(cell_type_layer).fill is False
+    np.testing.assert_allclose(cell_type_layer.face_color[:, 3], np.zeros(len(cell_type_layer.data)))
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+
+
+def test_viewer_widget_failed_fill_change_keeps_the_layer_and_shows_the_row_warning(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "score")
+    layer = viewer.layers[0]
+    binding = adapter.layer_bindings.get_binding(layer)
+    feedback = widget.global_action_feedback_label.text()
+    # The column changes after it was loaded, and can no longer color a layer.
+    sdata.shapes["cells"]["score"] = np.nan
+    fill_checkbox = card.styled_layer_list.fill_checkbox_for(_shape_column("score"))
+
+    fill_checkbox.click()
+
+    assert list(viewer.layers) == [layer]
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert card.styled_layer_list.fill_checkbox_for(_shape_column("score")) is fill_checkbox
+    assert not fill_checkbox.isChecked()
+    assert card.styled_rows[0].warning_message is not None
+    assert widget.global_action_feedback_label.text() == feedback
+
+    # A later Fill change that succeeds clears the warning.
+    sdata.shapes["cells"]["score"] = [0.0, 1.0]
+    fill_checkbox.click()
+
+    assert adapter.layer_bindings.get_binding(layer).fill is True
+    assert card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_fill_intent_for_the_current_state_restyles_nothing(qtbot, monkeypatch) -> None:
+    viewer, widget, card = _show_shapes_card(qtbot, _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"]))
+    adapter = widget.app_state.viewer_adapter
+    _add_shape_column(card, "cell_type")
+    layer = viewer.layers[0]
+    binding = adapter.layer_bindings.get_binding(layer)
+    restyles: list[object] = []
+    monkeypatch.setattr(adapter, "ensure_styled_shapes_loaded", lambda *args, **kwargs: restyles.append(args))
+
+    card.styled_source_fill_requested.emit("cells", _shape_column("cell_type"), False)
+
+    assert restyles == []
+    assert adapter.layer_bindings.get_binding(layer) is binding
+    assert not card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+
+
+def _fail_a_fill_change(card: object, sdata: SimpleNamespace, shapes_name: str) -> None:
+    """Give the loaded `score` row of `shapes_name` a warning, through a Fill change that fails."""
+    sdata.shapes[shapes_name]["score"] = np.nan
+    card.styled_layer_list.fill_checkbox_for(_shape_column("score")).click()
+    assert card.styled_source_warnings
+
+
+@pytest.mark.parametrize(
+    ("event_type", "emitter_name"),
+    [
+        (ShapesElementWrittenEvent, "emit_shapes_element_written"),
+        (ShapesElementReloadedEvent, "emit_shapes_element_reloaded"),
+    ],
+)
+def test_viewer_widget_shapes_save_or_reload_keeps_the_row_warnings_of_loaded_layers(
+    qtbot,
+    event_type,
+    emitter_name,
+) -> None:
+    cells = _make_colorable_shapes_sdata(shapes_name="cells", cell_type_colors=["red", "blue"])
+    nuclei = _make_colorable_shapes_sdata(shapes_name="nuclei", cell_type_colors=["red", "blue"])
+    sdata = SimpleNamespace(shapes={**cells.shapes, **nuclei.shapes}, tables={})
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    cards = {card.shapes_name: card for card in widget.shape_cards}
+    for shapes_name, card in cards.items():
+        _add_shape_column(card, "score")
+        _fail_a_fill_change(card, sdata, shapes_name)
+    warnings = {shapes_name: card.styled_source_warnings for shapes_name, card in cards.items()}
+
+    # Saving or reloading `cells` rebuilds every shapes card.
+    getattr(widget.app_state, emitter_name)(event_type(sdata=sdata, shapes_name="cells", coordinate_system="global"))
+
+    new_cards = {card.shapes_name: card for card in widget.shape_cards}
+    assert all(new_cards[shapes_name] is not card for shapes_name, card in cards.items())
+    # The other element's warning is carried over.
+    assert new_cards["nuclei"].styled_source_warnings == warnings["nuclei"]
+    assert new_cards["nuclei"].styled_rows[0].warning_message == warnings["nuclei"][_shape_column("score")]
+    # The saved element's layer is rebuilt, and the rebuild fails as the Fill change
+    # did: its column still holds only missing values. So the layer is removed, and
+    # with it its row and its warning.
+    assert len(new_cards["cells"].styled_rows) == 0
+    assert new_cards["cells"].styled_source_warnings == {}
+
+
+def test_viewer_widget_full_refresh_drops_the_shapes_row_warnings(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    _fail_a_fill_change(card, sdata, "cells")
+
+    # The full refresh, as after a coordinate-system change or a new SpatialData
+    # object. Those also remove the layers; here the layer stays, which shows
+    # that the full refresh itself carries no warning over.
+    widget._refresh_coordinate_system_content()
+
+    new_card = widget.shape_cards[0]
+    assert new_card is not card
+    assert len(new_card.styled_rows) == 1
+    assert new_card.styled_source_warnings == {}
+
+
+def _make_edited_colorable_shapes_element() -> gpd.GeoDataFrame:
+    """Return the `cells` element of `_make_colorable_shapes_sdata()` after a save that deleted `cell_1` and added two shapes."""
+    geodataframe = gpd.GeoDataFrame(
+        {
+            "cell_type": pd.Categorical(["B", "T", "B"], categories=["T", "B"]),
+            "score": [1.0, 0.5, 0.0],
+            "free_text": ["beta", "gamma", "delta"],
+            "cell_type_colors": ["blue", "red", "blue"],
+        },
+        geometry=[
+            Polygon([(5, 0), (9, 0), (9, 4), (5, 4), (5, 0)]),
+            Polygon([(10, 0), (14, 0), (14, 4), (10, 4), (10, 0)]),
+            Polygon([(15, 0), (19, 0), (19, 4), (15, 4), (15, 0)]),
+        ],
+        index=["cell_2", "cell_3", "cell_4"],
+    )
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def _make_table_backed_shapes_element(instance_ids: list[str]) -> gpd.GeoDataFrame:
+    """Return the `cells` element of `_make_table_backed_shapes_sdata()` with one square per instance, as after a save."""
+    geodataframe = gpd.GeoDataFrame(
+        {"instance_id": instance_ids, "score": [float(position) for position in range(len(instance_ids))]},
+        geometry=[
+            Polygon([(5 * position, 0), (5 * position + 4, 0), (5 * position + 4, 4), (5 * position, 4)])
+            for position in range(len(instance_ids))
+        ],
+        index=instance_ids,
+    )
+    geodataframe.index.name = "instance_id"
+    return ShapesModel.parse(geodataframe, transformations={"global": Identity()})
+
+
+def _emit_cells_written(widget: ViewerWidget, sdata: object) -> None:
+    """Report a save of the `cells` element in Shapes Annotation."""
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "emitter_name"),
+    [
+        (ShapesElementWrittenEvent, "emit_shapes_element_written"),
+        (ShapesElementReloadedEvent, "emit_shapes_element_reloaded"),
+    ],
+)
+def test_viewer_widget_shapes_save_or_reload_rebuilds_the_styled_layers_of_the_element_in_their_place(
+    qtbot,
+    event_type,
+    emitter_name,
+) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    adapter = widget.app_state.viewer_adapter
+    card.primary_load_button.click()
+    _add_shape_column(card, "cell_type")
+    _add_shape_column(card, "score")
+    primary_layer, cell_type_layer, score_layer = viewer.layers
+    primary_binding = adapter.layer_bindings.get_binding(primary_layer)
+    card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).click()
+    # A name the user gave the layer in napari.
+    cell_type_layer.name = "my cell types"
+    feedback = widget.global_action_feedback_label.text()
+    sdata.shapes["cells"] = _make_edited_colorable_shapes_element()
+
+    getattr(widget.app_state, emitter_name)(event_type(sdata=sdata, shapes_name="cells", coordinate_system="global"))
+
+    new_card = widget.shape_cards[0]
+    rebuilt_cell_type_layer, rebuilt_score_layer = viewer.layers[1:]
+    assert rebuilt_cell_type_layer is not cell_type_layer
+    assert rebuilt_score_layer is not score_layer
+    # Built from the current geometry: one shape deleted and two added.
+    assert len(rebuilt_cell_type_layer.data) == 3
+    assert len(rebuilt_score_layer.data) == 3
+    assert rebuilt_cell_type_layer.name == "my cell types"
+    # The rows show the rebuilt layers, and the filled one keeps its Fill.
+    assert [row.binding.layer for row in new_card.styled_rows] == [rebuilt_cell_type_layer, rebuilt_score_layer]
+    assert adapter.layer_bindings.get_binding(rebuilt_cell_type_layer).fill is True
+    assert new_card.styled_layer_list.fill_checkbox_for(_shape_column("cell_type")).isChecked()
+    assert not new_card.styled_layer_list.fill_checkbox_for(_shape_column("score")).isChecked()
+    # The Viewer leaves the primary layer to Shapes Annotation.
+    assert viewer.layers[0] is primary_layer
+    assert adapter.layer_bindings.get_binding(primary_layer) is primary_binding
+    # A rebuild that succeeds shows no status card.
+    assert new_card.styled_source_warnings == {}
+    assert widget.global_action_feedback_label.text() == feedback
+
+
+def test_viewer_widget_shapes_save_rebuilds_a_table_backed_layer_or_removes_it_when_the_table_has_rows_of_deleted_shapes(
+    qtbot,
+) -> None:
+    sdata = _make_table_backed_shapes_sdata()
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_color_source(card, "obs_column", "cell_type")
+    _add_shape_column(card, "score")
+    table_layer, score_layer = viewer.layers
+
+    # A save that adds a shape, which has no table row.
+    sdata.shapes["cells"] = _make_table_backed_shapes_element(["cell_1", "cell_2", "cell_3"])
+    _emit_cells_written(widget, sdata)
+
+    rebuilt_table_layer, rebuilt_score_layer = viewer.layers
+    assert rebuilt_table_layer is not table_layer
+    assert len(rebuilt_table_layer.data) == 3
+    assert widget.shape_cards[0].styled_source_warnings == {}
+
+    # A save that deletes `cell_1`. Shapes Annotation does not update the table,
+    # which still has a row for it, so the table no longer matches the shapes.
+    sdata.shapes["cells"] = _make_table_backed_shapes_element(["cell_2", "cell_3"])
+    _emit_cells_written(widget, sdata)
+
+    new_card = widget.shape_cards[0]
+    # The table-backed layer cannot be rebuilt, so it is removed, and with it its row.
+    assert rebuilt_table_layer not in viewer.layers
+    assert [row.binding.style_spec for row in new_card.styled_rows] == [_shape_column("score")]
+    # The failure does not stop the element's shapes-column layer from being rebuilt.
+    assert len(viewer.layers) == 1
+    assert viewer.layers[0] is not rebuilt_score_layer
+    assert len(viewer.layers[0].data) == 2
+    assert new_card.styled_source_warnings == {}
+    # One status card names the removed layer and the table's error.
+    feedback = widget.global_action_feedback_label.text()
+    assert "Colored Layer Removed" in feedback
+    assert "not present" in feedback
+
+    # Once the table no longer has a row for `cell_1`, the source can be picked again.
+    table = sdata.tables["table"]
+    sdata.tables["table"] = table[(table.obs["instance_id"] != "cell_1").to_numpy()].copy()
+    _add_color_source(new_card, "obs_column", "cell_type")
+
+    assert len(viewer.layers) == 2
+    assert len(viewer.layers[1].data) == 2
+
+
+def test_viewer_widget_shapes_reload_without_the_colored_column_removes_the_layer_and_shows_a_status_card(
+    qtbot,
+) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    # A save in Shapes Annotation keeps every column, but a reload can lose one
+    # when the store changed on disk. `drop` keeps the element's transformations.
+    sdata.shapes["cells"] = sdata.shapes["cells"].drop(columns=["score"])
+
+    widget.app_state.emit_shapes_element_reloaded(
+        ShapesElementReloadedEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    new_card = widget.shape_cards[0]
+    assert list(viewer.layers) == []
+    assert len(new_card.styled_rows) == 0
+    assert new_card.styled_source_warnings == {}
+    feedback = widget.global_action_feedback_label.text()
+    assert "Colored Layer Removed" in feedback
+    assert "score" in feedback
+
+
+def test_viewer_widget_shapes_save_clears_the_warning_of_a_layer_it_rebuilds(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    _add_shape_column(card, "score")
+    _fail_a_fill_change(card, sdata, "cells")
+    layer = viewer.layers[0]
+    # The saved element's column has values again.
+    sdata.shapes["cells"]["score"] = [0.0, 1.0]
+
+    _emit_cells_written(widget, sdata)
+
+    new_card = widget.shape_cards[0]
+    assert viewer.layers[0] is not layer
+    # The carried-over warning is cleared by the rebuild.
+    assert new_card.styled_source_warnings == {}
+    assert new_card.styled_rows[0].warning_message is None
+
+
+def test_viewer_widget_shapes_save_leaves_the_styled_layers_of_other_elements_alone(qtbot) -> None:
+    cells = _make_colorable_shapes_sdata(shapes_name="cells", cell_type_colors=["red", "blue"])
+    nuclei = _make_colorable_shapes_sdata(shapes_name="nuclei", cell_type_colors=["red", "blue"])
+    sdata = SimpleNamespace(shapes={**cells.shapes, **nuclei.shapes}, tables={})
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata)
+    cards = {card.shapes_name: card for card in widget.shape_cards}
+    _add_shape_column(cards["cells"], "score")
+    _add_shape_column(cards["nuclei"], "score")
+    cells_layer, nuclei_layer = viewer.layers
+
+    _emit_cells_written(widget, sdata)
+
+    assert viewer.layers[0] is not cells_layer
+    assert viewer.layers[1] is nuclei_layer
 
 
 def test_viewer_widget_shares_app_state_for_same_viewer(qtbot) -> None:

@@ -1,11 +1,12 @@
 import pytest
-from qtpy.QtWidgets import QSizePolicy
+from qtpy.QtWidgets import QLineEdit, QSizePolicy
 
 from spatiato._resources import get_logo_path
 from spatiato.widgets.shared_styles import (
     HEADER_LOGO_WIDTH,
     LOGO_NAVY_COLOR,
     CompactComboBox,
+    CompactLineEdit,
     CompleterPopupLineEdit,
     build_input_control_stylesheet,
     create_header_logo,
@@ -79,6 +80,43 @@ def test_compact_combo_box_uses_placeholder_text_when_current_index_is_unbound(q
     assert combo.currentText() == ""
     assert combo._elided_current_text().startswith("Choose segmentation")
     assert combo.toolTip() == ""
+
+
+def test_compact_line_edit_default_preferred_contents_length_keeps_qt_width_hint(qtbot) -> None:
+    line_edit = CompactLineEdit()
+    plain_line_edit = QLineEdit()
+    qtbot.addWidget(line_edit)
+    qtbot.addWidget(plain_line_edit)
+
+    assert line_edit.sizeHint() == plain_line_edit.sizeHint()
+
+
+@pytest.mark.parametrize("line_edit_type", [CompactLineEdit, CompleterPopupLineEdit])
+def test_compact_line_edit_width_hint_makes_room_for_preferred_contents_length(qtbot, line_edit_type) -> None:
+    line_edit = line_edit_type(preferred_contents_length=12)
+    plain_line_edit = QLineEdit()
+    qtbot.addWidget(line_edit)
+    qtbot.addWidget(plain_line_edit)
+
+    # Qt's hint makes room for 17 "x" characters, so 5 fewer narrow it by 5 "x" widths.
+    x_width = line_edit.fontMetrics().horizontalAdvance("x")
+    assert line_edit.sizeHint().width() == plain_line_edit.sizeHint().width() - 5 * x_width
+    assert line_edit.sizeHint().height() == plain_line_edit.sizeHint().height()
+    assert line_edit.minimumSizeHint() == plain_line_edit.minimumSizeHint()
+
+
+def test_compact_line_edit_keeps_qt_width_hint_for_preferred_contents_length_above_qt_default(qtbot) -> None:
+    line_edit = CompactLineEdit(preferred_contents_length=30)
+    plain_line_edit = QLineEdit()
+    qtbot.addWidget(line_edit)
+    qtbot.addWidget(plain_line_edit)
+
+    assert line_edit.sizeHint() == plain_line_edit.sizeHint()
+
+
+def test_compact_line_edit_rejects_preferred_contents_length_below_one(qtbot) -> None:
+    with pytest.raises(ValueError, match="preferred_contents_length"):
+        CompactLineEdit(preferred_contents_length=0)
 
 
 def test_completer_line_edit_clears_text_reinserted_after_accepted_completion(qtbot) -> None:

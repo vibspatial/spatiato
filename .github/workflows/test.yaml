@@ -1,0 +1,77 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 5 1,15 * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # Fail on errors in multiline statements (-e), pipes (-o pipefail), and unset variables (-u).
+    shell: bash -euo pipefail {0}
+
+jobs:
+  test:
+    strategy:
+      # Run every job to the end, so that a failing stable job can be told apart from a failing locked one.
+      fail-fast: false
+      matrix:
+        # Python 3.14 with two dependency sets: locked, the environment of uv.lock, and stable, the newest
+        # versions that pyproject.toml allows, as a fresh pip install gets them. A stable job failing while
+        # the locked one passes points at an upstream release rather than a change in spatiato.
+        include:
+          - os: ubuntu-latest
+            python: "3.14"
+            deps: locked
+          - os: ubuntu-latest
+            python: "3.14"
+            deps: stable
+    runs-on: ${{ matrix.os }}
+
+    name: Python ${{ matrix.python }} (${{ matrix.deps }})
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            uv.lock
+            pyproject.toml
+
+      # System libraries Qt needs on a bare Ubuntu runner.
+      - name: Install Qt system libraries
+        uses: tlambert03/setup-qt-libs@v1
+
+      # locked: --locked fails immediately if uv.lock is out of date with pyproject.toml.
+      # stable: --upgrade re-resolves to the newest allowed versions, keeping the [tool.uv] settings,
+      # and changes uv.lock only in this checkout.
+      # The test extra, not dev: dev pulls in torch and its CUDA wheels, which the tests do not use.
+      - name: Sync env (${{ matrix.deps }})
+        run: uv sync ${{ matrix.deps == 'locked' && '--locked' || '--upgrade' }} --extra test --python ${{ matrix.python }}
+
+      - name: List installed package versions
+        run: uv pip list
+
+      # Runs pytest under a virtual display (xvfb) so vispy can create OpenGL contexts.
+      # -n auto: one pytest-xdist worker per CPU; worksteal rebalances uneven test durations.
+      - name: Run tests
+        uses: aganders3/headless-gui@v2
+        with:
+          run: uv run --no-sync pytest -q -n auto --dist worksteal --cov spatiato --cov-branch --cov-report=xml
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: vibspatial/spatiato
