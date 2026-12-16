@@ -6,6 +6,8 @@
 
 <p align="center">
   <a href="https://pypi.org/project/spatiato/"><img src="https://img.shields.io/pypi/v/spatiato.svg" alt="PyPI version"></a>
+  <a href="https://github.com/vibspatial/spatiato/actions/workflows/test.yaml"><img src="https://github.com/vibspatial/spatiato/actions/workflows/test.yaml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://codecov.io/gh/vibspatial/spatiato"><img src="https://codecov.io/gh/vibspatial/spatiato/graph/badge.svg" alt="Coverage"></a>
   <a href="https://github.com/vibspatial/spatiato/blob/main/LICENSE"><img src="https://img.shields.io/github/license/vibspatial/spatiato.svg" alt="License"></a>
 </p>
 
