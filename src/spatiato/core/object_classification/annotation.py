@@ -178,11 +178,7 @@ def _read_user_class_categories(values: pd.Series) -> list[int]:
 
     categories: list[int] = []
     for category in values.cat.categories:
-        if (
-            isinstance(category, (bool, np.bool_))
-            or not isinstance(category, (int, np.integer))
-            or int(category) <= 0
-        ):
+        if isinstance(category, (bool, np.bool_)) or not isinstance(category, (int, np.integer)) or int(category) <= 0:
             raise ValueError(
                 f"`{USER_CLASS_COLUMN}` must use a categorical dtype with positive integer categories before "
                 "annotation."

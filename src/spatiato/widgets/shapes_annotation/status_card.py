@@ -284,8 +284,7 @@ def build_annotation_reload_shapes_success_card_spec(
         max_length=_STATUS_IDENTIFIER_MAX_LENGTH,
     )
     tooltip_message = (
-        f'Reloaded "{shapes_name}" with {row_count} shape(s) from disk '
-        f'in coordinate system "{coordinate_system}".'
+        f'Reloaded "{shapes_name}" with {row_count} shape(s) from disk in coordinate system "{coordinate_system}".'
         if shapes_name_shortened or coordinate_system_shortened
         else None
     )

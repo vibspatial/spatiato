@@ -1,2 +1,1 @@
 """Shapes annotation widget package."""
-

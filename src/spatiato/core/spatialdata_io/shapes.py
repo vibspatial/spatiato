@@ -205,11 +205,7 @@ def write_shapes_element(
                 possibly_retained_paths=[
                     requested_path,
                     staging_path,
-                    *(
-                        [previous_element_recovery_path]
-                        if previous_element_recovery_path is not None
-                        else []
-                    ),
+                    *([previous_element_recovery_path] if previous_element_recovery_path is not None else []),
                     *([shapes_path] if not shapes_collection_existed_before_write else []),
                 ],
             )
@@ -244,11 +240,7 @@ def write_shapes_element(
                 possibly_retained_paths=[
                     requested_path,
                     staging_path,
-                    *(
-                        [previous_element_recovery_path]
-                        if previous_element_recovery_path is not None
-                        else []
-                    ),
+                    *([previous_element_recovery_path] if previous_element_recovery_path is not None else []),
                     *([shapes_path] if not shapes_collection_existed_before_write else []),
                 ],
             )
@@ -286,11 +278,7 @@ def _require_backed_path(sdata: SpatialData) -> Path:
 
 
 def _element_types_in_memory(sdata: SpatialData, element_name: str) -> set[str]:
-    return {
-        container_name
-        for container_name in _ELEMENT_CONTAINERS
-        if element_name in getattr(sdata, container_name)
-    }
+    return {container_name for container_name in _ELEMENT_CONTAINERS if element_name in getattr(sdata, container_name)}
 
 
 def _element_types_on_disk(sdata: SpatialData, element_name: str) -> set[str]:
@@ -468,9 +456,7 @@ def _raise_shapes_write_recovery_error(
     details = "; ".join(recovery_errors)
     retained_paths = [path for path in possibly_retained_paths if path.exists()]
     retained_message = (
-        " Retained paths: " + ", ".join(f"`{path}`" for path in retained_paths) + "."
-        if retained_paths
-        else ""
+        " Retained paths: " + ", ".join(f"`{path}`" for path in retained_paths) + "." if retained_paths else ""
     )
     raise RuntimeError(
         f"Writing Shapes element `{shapes_name}` failed and recovery could not complete. Original error: "

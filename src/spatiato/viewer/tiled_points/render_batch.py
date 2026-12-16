@@ -109,11 +109,7 @@ def pack_render_tiles(
     vertices = np.empty(point_count, dtype=TILED_POINTS_VERTEX_DTYPE)
     cursor = 0
     for tile_index, tile in enumerate(tiles):
-        if (
-            raise_if_cancelled is not None
-            and tile_index > 0
-            and tile_index % _CANCELLATION_CHECK_TILE_INTERVAL == 0
-        ):
+        if raise_if_cancelled is not None and tile_index > 0 and tile_index % _CANCELLATION_CHECK_TILE_INTERVAL == 0:
             raise_if_cancelled()
         stop = cursor + tile.point_count
         if stop > point_count:

@@ -794,7 +794,9 @@ def _validate_tile_indices(tile_indices: np.ndarray, column: str) -> None:
 
 
 def _row_identity_columns(points: pd.DataFrame) -> list[str]:
-    return [column for column in points.columns if column not in {_INTERNAL_X_COLUMN, _INTERNAL_Y_COLUMN, _GENE_ID_COLUMN}]
+    return [
+        column for column in points.columns if column not in {_INTERNAL_X_COLUMN, _INTERNAL_Y_COLUMN, _GENE_ID_COLUMN}
+    ]
 
 
 def _validate_column_name(column: Any, parameter_name: str) -> str:

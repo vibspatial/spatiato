@@ -304,22 +304,23 @@ def test_apply_create_holes_plan_rejects_invalid_plan_before_mutation() -> None:
 
 
 class TestCreateHolesTriangulationFailure:
-    """Characterize the Bermuda failure and specify Spatiato's rollback contract.
+    """Specify Spatiato's rollback contract when a Create-holes render fails.
 
     The checked-in fixture is the exact 570-by-2 ``float32`` napari polygon
-    path captured from the failed ``Create holes`` operation. Its exterior and
-    two holes render independently with Bermuda 0.1.7, but their valid combined
-    hole encoding causes Bermuda's face triangulator to panic. Napari converts
-    that panic into ``RuntimeError`` after replacing the live layer's private
-    shape view, which would leave the annotation layer empty without Spatiato's
-    transaction rollback.
+    path captured from a failed ``Create holes`` operation. Its exterior and
+    two holes render independently, but their valid combined hole encoding made
+    the face triangulator of Bermuda 0.1.7 panic
+    (https://github.com/napari/bermuda/issues/194); Bermuda 0.1.8 triangulates
+    it. Napari converts such a panic into ``RuntimeError`` after replacing the
+    live layer's private shape view, which would leave the annotation layer
+    empty without Spatiato's transaction rollback.
 
-    The first test retains the real upstream reproducer while Bermuda is
-    affected. The second test injects the same failure boundary only for the
-    combined candidate, so Spatiato's full-layer rollback remains covered after
-    Bermuda fixes this particular input. Both verify that the Create-holes
-    transaction consumes the application error after restoring every captured
-    layer property.
+    The tests inject failures instead of relying on Bermuda, so the rollback
+    stays covered whichever Bermuda version is installed. One fails the render
+    of the combined candidate and checks that the Create-holes transaction
+    restores every captured layer property and consumes the error. The other
+    also fails the rollback and checks that both errors are raised together in
+    an ``ExceptionGroup``.
     """
 
     _FIXTURE_PATH = Path(__file__).parent / "fixtures" / "create_holes_triangulation_failure.txt"
@@ -410,29 +411,6 @@ class TestCreateHolesTriangulationFailure:
         assert layer.mode == baseline["mode"]
         assert frozenset(layer.selected_data) == baseline["selected_data"]
         assert len(layer._data_view.shapes) == len(expected_data)
-
-    def test_full_geometry_bermuda_failure_restores_complete_layer(
-        self,
-        restore_triangulation_backend: None,
-    ) -> None:
-        configure_shapes_triangulation_backend("bermuda")
-        layer = self._make_layer()
-        baseline = self._capture_complete_layer_state(layer)
-        plan = create_holes_module._create_holes_plan_from_selection(layer)
-        failed_vertices = self._load_vertices()
-        np.testing.assert_array_equal(np.asarray(plan.vertices, dtype=np.float32), failed_vertices)
-
-        # Bermuda 0.1.7 panics for this exact valid candidate and napari wraps
-        # the panic in RuntimeError. The upstream failure is tracked at
-        # https://github.com/napari/bermuda/issues/194. The Create-holes
-        # transaction consumes that application error after restoring the
-        # baseline. When Bermuda fixes this input, this fixture-specific
-        # rollback is no longer necessary; the artificial-failure test below
-        # remains the permanent contract.
-        applied = create_holes_module._apply_create_holes_plan(layer, plan)
-
-        assert applied is False
-        self._assert_complete_layer_state_restored(layer, baseline)
 
     def test_artificial_render_failure_restores_complete_layer(
         self,
