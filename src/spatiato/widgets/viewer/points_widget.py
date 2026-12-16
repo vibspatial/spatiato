@@ -10,7 +10,6 @@ from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -27,6 +26,7 @@ from spatiato.widgets.shared_styles import (
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_MUTED_COLOR,
     CompactComboBox,
+    CompactLineEdit,
     CompleterPopupLineEdit,
     StatusCardKind,
     build_input_control_stylesheet,
@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 
 POINTS_RENDER_BUDGET_MIN = 1_000
 POINTS_RENDER_BUDGET_MAX = 100_000_000
+# Characters the Values and Render budget fields make room for in their width hint. Qt's default of 17
+# makes the panel wider than the Viewer widget's minimum width on Linux, whose default font is wider.
+_POINTS_INPUT_CONTENTS_LENGTH = 12
 _DETAIL_PANEL_STYLESHEET = (
     "QFrame[spatiatoViewerDetailPanel='true'] {"
     f"background-color: {WIDGET_PANEL_COLOR}; "
@@ -105,7 +108,7 @@ class PointsValueWidget(QFrame):
         self.index_column_combo.setObjectName("viewer_widget_points_index_column_combo")
         self.index_column_combo.setStyleSheet(build_input_control_stylesheet("QComboBox"))
 
-        self.value_input = CompleterPopupLineEdit()
+        self.value_input = CompleterPopupLineEdit(preferred_contents_length=_POINTS_INPUT_CONTENTS_LENGTH)
         self.value_input.setObjectName("viewer_widget_points_value_input")
         self.value_input.setStyleSheet(build_input_control_stylesheet("QLineEdit"))
         self.value_input.setPlaceholderText("Select value")
@@ -158,7 +161,8 @@ class PointsValueWidget(QFrame):
         self.all_values_checkbox.setObjectName("viewer_widget_points_all_values_checkbox")
         self.all_values_checkbox.setStyleSheet(CHECKBOX_STYLESHEET)
 
-        self.render_point_budget_input = QLineEdit(str(DEFAULT_RENDER_POINT_BUDGET))
+        self.render_point_budget_input = CompactLineEdit(preferred_contents_length=_POINTS_INPUT_CONTENTS_LENGTH)
+        self.render_point_budget_input.setText(str(DEFAULT_RENDER_POINT_BUDGET))
         self.render_point_budget_input.setObjectName("viewer_widget_points_render_point_budget_input")
         self.render_point_budget_input.setStyleSheet(build_input_control_stylesheet("QLineEdit"))
 

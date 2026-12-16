@@ -98,10 +98,12 @@ VIBSpatialCatalyst = "https://vib.be/en/technologies/technology-portfolio/spatia
 
 
 [tool.uv]
+# Supported platforms: Linux, Windows and Apple Silicon Macs.
 # harpy-analysis>=0.5.4 requires numba>=0.64.0, and numba ships no macOS x86_64
 # wheels from 0.63.0 on, so Intel Macs cannot be resolved.
 environments = [
-    "sys_platform != 'darwin'",
+    "sys_platform == 'linux'",
+    "sys_platform == 'win32'",
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 

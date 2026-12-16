@@ -397,11 +397,48 @@ class CompactComboBox(QComboBox):
         self.setToolTip(format_tooltip(current_text) if elided_text != current_text else "")
 
 
-class CompleterPopupLineEdit(QLineEdit):
+# QLineEdit.sizeHint makes room for this many "x" characters of text.
+_QT_LINE_EDIT_HINT_CHARACTERS = 17
+
+
+class CompactLineEdit(QLineEdit):
+    """Line edit whose width hint makes room for fewer characters than Qt's.
+
+    With `preferred_contents_length`, the width hint makes room for that many
+    "x" characters instead of Qt's 17, so a form of several fields fits a narrow
+    dock also with a wide default font. The line edit still grows into the
+    width its layout gives it. With None, the hint is Qt's.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        preferred_contents_length: int | None = None,
+    ) -> None:
+        if preferred_contents_length is not None and preferred_contents_length < 1:
+            raise ValueError("preferred_contents_length must be at least 1.")
+        super().__init__(parent)
+        self._preferred_contents_length = preferred_contents_length
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        if self._preferred_contents_length is None:
+            return hint
+        removed_characters = max(0, _QT_LINE_EDIT_HINT_CHARACTERS - self._preferred_contents_length)
+        return QSize(hint.width() - self.fontMetrics().horizontalAdvance("x") * removed_characters, hint.height())
+
+
+class CompleterPopupLineEdit(CompactLineEdit):
     """Line edit that can open its completer popup when entered."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        preferred_contents_length: int | None = None,
+    ) -> None:
+        super().__init__(parent, preferred_contents_length=preferred_contents_length)
         self._show_completion_popup_on_entry = False
         self._accepted_completion_text_to_clear: str | None = None
         self._completion_clear_timer = QTimer(self)
