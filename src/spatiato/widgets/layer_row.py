@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any, ClassVar
 
 from qtpy.QtCore import QSignalBlocker, QSize, Qt, Signal
+from qtpy.QtGui import QMouseEvent
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QToolButton, QWidget
 
 from spatiato.viewer.adapter import BaseLayerBinding
@@ -13,6 +14,7 @@ from spatiato.widgets.shared_styles import (
     WARNING_ICON_SIZE,
     WIDGET_BORDER_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
+    WIDGET_SELECTION_COLOR,
     WIDGET_TEXT_COLOR,
     _ElidedLabel,
     create_visibility_eye_icon,
@@ -29,6 +31,16 @@ _VISIBILITY_BUTTON_STYLESHEET = (
     f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; "
     f"border-color: {WIDGET_BORDER_COLOR}; }}"
     f"QToolButton:focus {{ border-color: {WIDGET_TEXT_COLOR}; }}"
+)
+
+# The dynamic property that marks the row of napari's active layer.
+_ACTIVE_PROPERTY = "spatiatoActiveLayer"
+# Only the row has the property, so the rules color the row and none of its
+# widgets. The rule for an inactive row also keeps out the background of an
+# outer style sheet.
+_ROW_STYLESHEET = (
+    f"QWidget[{_ACTIVE_PROPERTY}='false'] {{ background: transparent; }}"
+    f"QWidget[{_ACTIVE_PROPERTY}='true'] {{ background-color: {WIDGET_SELECTION_COLOR}; border-radius: 6px; }}"
 )
 
 
@@ -61,10 +73,18 @@ class _LayerRow(QWidget):
     no-op or rejected assignments, where no native property-change event may be
     emitted. Presentation updates use ``QSignalBlocker`` where needed so
     reflecting napari state cannot emit another user request.
+
+    A left click on the row, outside its buttons and controls, emits
+    ``activation_requested``: the owner makes the layer napari's active layer.
+    The row does not follow napari's selection itself, because the active
+    layer is viewer state, not a layer event. The owner calls
+    `set_active(...)` whenever the active layer changes, and the row of the
+    active layer is highlighted.
     """
 
     remove_requested = Signal()
     visibility_change_requested = Signal(bool)
+    activation_requested = Signal()
 
     # Prefix of the object names of the row and its widgets. A subclass sets its
     # own, so its rows keep object names of their own.
@@ -85,11 +105,19 @@ class _LayerRow(QWidget):
         self._warning_message: str | None = None
         self._controls: list[QWidget] = []
         self._disposed = False
+        self._active = False
         prefix = self._object_name_prefix
         self.setObjectName(f"{prefix}_row")
+        # A plain `QWidget` paints a style sheet background only with this attribute.
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setProperty(_ACTIVE_PROPERTY, False)
+        self.setStyleSheet(_ROW_STYLESHEET)
 
         self._row_layout = QHBoxLayout(self)
-        self._row_layout.setContentsMargins(0, 0, 0, 0)
+        # Inset the widgets from the row's edges. The highlight of the active row is
+        # the row's background, and without the inset the eye and remove buttons would
+        # cover it at both ends of the row.
+        self._row_layout.setContentsMargins(4, 2, 4, 2)
         self._row_layout.setSpacing(8)
 
         self.visibility_button = QToolButton(self)
@@ -129,6 +157,40 @@ class _LayerRow(QWidget):
     def warning_message(self) -> str | None:
         """Return the warning shown on the row, or `None` when there is none."""
         return self._warning_message
+
+    @property
+    def is_active(self) -> bool:
+        """Return whether the row is highlighted as the row of napari's active layer."""
+        return self._active
+
+    def set_active(self, active: bool) -> None:
+        """Highlight the row as the row of napari's active layer, or stop highlighting it."""
+        if active == self._active:
+            return
+        self._active = active
+        self.setProperty(_ACTIVE_PROPERTY, active)
+        # A style sheet applies a changed property only when the widget is polished again.
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.layer_label.setAccessibleDescription("Active layer" if active else "")
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        # The buttons and controls take their own presses, so a press here is on
+        # the label, the warning icon or the space between them. Accepting a
+        # left press makes the row receive its release.
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        # As for a button, a press counts as a click only when it is released over the row.
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            event.accept()
+            self.activation_requested.emit()
+            return
+        super().mouseReleaseEvent(event)
 
     def add_control(self, control: QWidget) -> None:
         """Add `control` to the row, between the label and the warning.
