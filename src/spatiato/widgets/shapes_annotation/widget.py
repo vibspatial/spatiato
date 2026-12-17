@@ -593,11 +593,7 @@ class ShapesAnnotation(QWidget):
         if not isinstance(binding, ShapesLayerBinding):
             return
 
-        active_layer = getattr(getattr(getattr(self._viewer, "layers", None), "selection", None), "active", None)
-        # napari may expose the active layer through a PublicOnlyProxy in
-        # plugin widgets; Spatiato bindings keep the real layer object.
-        active_layer = getattr(active_layer, "__wrapped__", active_layer)
-        if binding.layer is active_layer:
+        if binding.layer is self._app_state.viewer_adapter.get_active_layer():
             # Catch primary shapes loaded through the Viewer widget's "Load in
             # viewer" button. `ensure_shapes_loaded(...)` calls
             # `_add_layer_to_viewer(...)` before `register_shapes_layer(...)`.
@@ -1558,11 +1554,7 @@ class ShapesAnnotation(QWidget):
         if not self._annotation_layer_binding_matches():
             return False
 
-        active_layer = self._viewer.layers.selection.active
-        # napari may expose the active layer through a PublicOnlyProxy in
-        # plugin widgets; compare against the underlying layer when present.
-        active_layer = getattr(active_layer, "__wrapped__", active_layer)
-        return active_layer is layer
+        return self._app_state.viewer_adapter.get_active_layer() is layer
 
     def _apply_status_card_spec(self, spec: _ShapesAnnotationStatusCardSpec | None) -> None:
         if spec is None:
