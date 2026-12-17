@@ -1203,7 +1203,7 @@ class ViewerAdapter(QObject):
             self._emit_membership_signal("shapes_layers_changed")
 
     def activate_layer(self, layer: Layer | None) -> bool:
-        """Make a layer active in the viewer when supported."""
+        """Make a layer active in the napari viewer when supported."""
         if layer is None:
             return False
 
@@ -1224,6 +1224,21 @@ class ViewerAdapter(QObject):
             return True
 
         return False
+
+    def get_active_layer(self) -> Layer | None:
+        """Return the napari viewer's active layer, or `None` when it has none or the adapter has no viewer.
+
+        Read the active layer here, not from `viewer.layers.selection.active`,
+        wherever it is compared with a layer by identity. In a plugin widget,
+        napari hands out the viewer wrapped in a `PublicOnlyProxy`, and every
+        object of a napari class read through it comes back wrapped too: an
+        `Image`, `Labels` or `Points` layer, but not Spatiato's own shapes layer
+        classes. `is` never matches a proxy, so this returns the layer inside it.
+        """
+        if self._viewer is None:
+            return None
+        active_layer = self._viewer.layers.selection.active
+        return getattr(active_layer, "__wrapped__", active_layer)
 
     def get_loaded_primary_labels_layer(
         self,
@@ -2263,7 +2278,7 @@ class ViewerAdapter(QObject):
 
         # Napari makes an inserted layer active. Put back the layer that was
         # active, so a save or reload does not move the user's focus to this layer.
-        active_layer = self._get_active_layer()
+        active_layer = self.get_active_layer()
         index = self._get_layer_index_in_viewer(previous_layer)
         try:
             #   insert new layer    → no signal: the layer has no binding yet. Inserting at the index,
@@ -2523,16 +2538,9 @@ class ViewerAdapter(QObject):
                 return index
         raise ValueError(f"Layer `{getattr(layer, 'name', layer)}` is not loaded in the viewer.")
 
-    def _get_active_layer(self) -> Layer | None:
-        """Return the viewer's active layer, or `None` when it has none or reports none."""
-        layers = getattr(self._viewer, "layers", None)
-        selection = getattr(layers, "selection", None)
-        active_layer = getattr(selection, "active", None)
-        return active_layer if isinstance(active_layer, Layer) else None
-
     def _reactivate_layer(self, layer: Layer | None) -> None:
         """Make `layer` active again, unless it is already active or no longer in the viewer."""
-        if layer is None or self._get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
+        if layer is None or self.get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
             return
         self.activate_layer(layer)
 
