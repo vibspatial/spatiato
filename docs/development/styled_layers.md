@@ -417,12 +417,19 @@ Asking:
      `primary_visibility_requested` or `primary_remove_requested`. The Viewer
      widget finds the card by the element name and resolves the live binding
      again, from the viewer and the binding registry, before it changes the
-     layer.
-   - A click sends the binding itself, as `layer_activation_requested`.
-     There is no identity to resolve: making a layer active changes no
-     layer. The Viewer widget ignores the click when the binding is no longer
-     the one registered for its layer, for example because the layer was
-     removed and the card's refresh is still to come.
+     layer. The eye, × and Fill keep the identity contract of their cards:
+     the Viewer widget looks the layer up again in the current SpatialData
+     object and coordinate system, and refreshes the card when the layer is
+     gone.
+   - A click sends the binding itself, as `layer_activation_requested`. Every
+     card sends a click the same way, image cards included, so one handler
+     serves them all: it takes the layer from the binding, and ignores the
+     click when the binding is no longer the one registered for its layer,
+     for example because the layer was removed and the card's refresh is
+     still to come. The difference from the eye, × and Fill is deliberate:
+     both ways act only on a live layer, and moving those to the binding as
+     well would change the signals of every card and drop the card refresh
+     when the layer is gone.
 
 The way back depends on the action:
 
