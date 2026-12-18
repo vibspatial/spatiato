@@ -365,6 +365,7 @@ class ShapesAnnotation(QWidget):
         self.content_layout.addWidget(self.status_label)
 
         self._app_state.viewer_adapter.primary_shapes_layer_registered.connect(self._on_primary_shapes_layer_registered)
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
         self.name_edit.textChanged.connect(self._on_shapes_name_changed)
         self.create_layer_button.clicked.connect(self._on_create_layer_clicked)
         self.create_holes_button.clicked.connect(self._on_create_holes_clicked)
@@ -380,11 +381,6 @@ class ShapesAnnotation(QWidget):
         layer_removed_connect = getattr(layer_removed_event, "connect", None)
         if callable(layer_removed_connect):
             layer_removed_connect(self._on_viewer_layer_removed)
-        selection = getattr(viewer_layers, "selection", None)
-        active_layer_event = getattr(getattr(selection, "events", None), "active", None)
-        active_layer_connect = getattr(active_layer_event, "connect", None)
-        if callable(active_layer_connect):
-            active_layer_connect(self._on_active_layer_changed)
         self._set_create_name_controls_visible(False)
         self._refresh_create_layer_state()
 
@@ -501,7 +497,7 @@ class ShapesAnnotation(QWidget):
         """Show why the parent rejected an existing Shapes target."""
         self._apply_status_card_spec(build_annotation_open_shapes_error_card_spec(message))
 
-    def _on_active_layer_changed(self, event: object) -> None:
+    def _on_active_layer_changed(self, layer: napari.layers.Layer | None) -> None:
         """Observe every active-layer change; later adoption only cares about compatible Shapes layers."""
         if self._is_handling_active_layer_change:
             return
@@ -513,7 +509,6 @@ class ShapesAnnotation(QWidget):
             # user-driven active-layer switch.
             return
 
-        layer = getattr(event, "value", None)
         if layer is None or layer is self._annotation_layer:
             return
 

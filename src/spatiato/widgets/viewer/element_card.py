@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from qtpy.QtCore import QSignalBlocker, QStringListModel, Qt, Signal
 from qtpy.QtWidgets import (
@@ -41,6 +41,9 @@ from spatiato.widgets.viewer.styles import (
     INPUT_CONTROL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
 )
+
+if TYPE_CHECKING:
+    from napari.layers import Layer
 
 type ColorSourceKind = ShapeColorSourceKind | TableColorSourceKind
 
@@ -82,14 +85,51 @@ class _ElementCardWidget(QFrame):
       is no apply button;
     - ``styled_source_remove_requested``, ``styled_sources_remove_all_requested``
       and ``styled_source_visibility_requested`` carry intent for the rows of
-      the loaded list.
+      the loaded list;
+    - ``layer_activation_requested`` carries the binding of the primary or
+      styled row the user clicked, to make its layer napari's active layer.
+
+    The Viewer passes napari's active layer to `set_active_layer(...)`
+    whenever it changes, and the card highlights the row of that layer, also a
+    row built later.
 
     The "Linked table" and "Color source" combos only choose which sources the
     search field offers. Sources that are already loaded are left out.
 
-    Rows capture their construction-time binding, and the card, or its loaded
-    list, forwards a row's intent only while that row still holds the binding.
-    This rejects delayed signals from a disposed or replaced row.
+    The card holds its rows in two places, and whoever builds a row also
+    connects its signals::
+
+        _ElementCardWidget
+        ├── primary_container: the primary row, built by the card,
+        │   or the "Load in viewer" button
+        └── styled_layer_list (_StyledLayerList): one row per loaded
+            styled layer, built by the list
+
+    A row is built for one binding: when the binding changes, the row is
+    disposed and a new one is built. So a row's signals are connected once,
+    when it is built, and ``partial`` adds the binding it was built for. The
+    card, or its loaded list, forwards a row's intent only while that row
+    still holds that binding. This rejects delayed signals from a disposed or
+    replaced row.
+
+    A click on a row reaches ``layer_activation_requested`` in one of two
+    ways::
+
+        primary row: activation_requested()
+            → card: _emit_primary_activation_requested(binding) checks the row
+            → card: layer_activation_requested(binding)
+
+        loaded row: activation_requested()
+            → list: _emit_activation_requested(binding) checks the row
+            → list: activation_requested(binding)
+            → card: layer_activation_requested(binding), forwarded unchanged
+
+    The card cannot connect the primary row to the list's
+    ``activation_requested``: the primary row is not in the list, so the list
+    never sees its clicks. The row's own ``activation_requested`` carries no
+    binding, so the card checks the click and adds the binding itself. The
+    eye and × buttons are connected the same way; for those, the card also
+    adds the element name when it forwards the list's signals.
 
     ``ViewerWidget`` validates the active context and performs each mutation.
     Visibility changes return through the layer's native ``visible`` event to
@@ -113,6 +153,7 @@ class _ElementCardWidget(QFrame):
     styled_source_remove_requested = Signal(str, object)
     styled_sources_remove_all_requested = Signal(str)
     styled_source_visibility_requested = Signal(str, object, bool)
+    layer_activation_requested = Signal(object)
 
     # "labels" or "shapes", used in the primary row's accessible name and in
     # validation errors.
@@ -136,6 +177,7 @@ class _ElementCardWidget(QFrame):
         self._active_source_kind: ColorSourceKind | None = None
         self._primary_row: _LayerRow | None = None
         self._membership_error: str | None = None
+        self._active_layer: Layer | None = None
         object_names = self._object_names
         self.setObjectName(f"{object_names.card}{element_name}")
         self.setProperty("spatiatoViewerDetailPanel", True)
@@ -224,6 +266,7 @@ class _ElementCardWidget(QFrame):
         self.styled_layer_list.remove_requested.connect(self._emit_styled_source_remove_requested)
         self.styled_layer_list.remove_all_requested.connect(self._emit_styled_sources_remove_all_requested)
         self.styled_layer_list.visibility_requested.connect(self._emit_styled_source_visibility_requested)
+        self.styled_layer_list.activation_requested.connect(self.layer_activation_requested)
 
     @property
     def element_kind(self) -> str:
@@ -332,6 +375,8 @@ class _ElementCardWidget(QFrame):
 
         if primary_binding is not None:
             if self._primary_row is None:
+                # Build the row for this binding and connect its signals once, now. A kept
+                # row keeps its connections; a new binding gets a new row.
                 row = _LayerRow(
                     primary_binding,
                     display_label=self.element_name,
@@ -342,8 +387,10 @@ class _ElementCardWidget(QFrame):
                 row.visibility_change_requested.connect(
                     partial(self._emit_primary_visibility_requested, primary_binding)
                 )
+                row.activation_requested.connect(partial(self._emit_primary_activation_requested, primary_binding))
                 self._primary_row = row
                 self.primary_layout.addWidget(row)
+                self._apply_active_layer_to_primary_row()
             else:
                 self._primary_row.refresh_presentation()
 
@@ -369,6 +416,12 @@ class _ElementCardWidget(QFrame):
     def set_styled_source_warning(self, style_spec: StyleSpec, message: str | None) -> None:
         """Show `message` on the row of `style_spec`, or clear its warning for `None`."""
         self.styled_layer_list.set_styled_source_warning(style_spec, message)
+
+    def set_active_layer(self, layer: Layer | None) -> None:
+        """Highlight the row of `layer`, napari's active layer, and no other; `None` highlights none."""
+        self._active_layer = layer
+        self._apply_active_layer_to_primary_row()
+        self.styled_layer_list.set_active_layer(layer)
 
     def refresh_primary_presentation(self, binding: StyledLayerBinding) -> None:
         """Refresh the primary row only when it holds `binding`."""
@@ -519,6 +572,11 @@ class _ElementCardWidget(QFrame):
     def _refresh_primary_presentation(self) -> None:
         self.primary_load_button.setVisible(self._primary_row is None)
 
+    def _apply_active_layer_to_primary_row(self) -> None:
+        row = self._primary_row
+        if row is not None:
+            row.set_active(self._active_layer is not None and row.binding.layer is self._active_layer)
+
     def _selected_linked_table(self) -> LinkedTableColorSources | None:
         table_name = self.selected_table_name
         return None if table_name is None else self._linked_tables[table_name]
@@ -586,6 +644,11 @@ class _ElementCardWidget(QFrame):
         if self._primary_row is None or self._primary_row.binding is not expected_binding:
             return
         self.primary_visibility_requested.emit(self.element_name, visible)
+
+    def _emit_primary_activation_requested(self, expected_binding: StyledLayerBinding) -> None:
+        if self._primary_row is None or self._primary_row.binding is not expected_binding:
+            return
+        self.layer_activation_requested.emit(expected_binding)
 
     def _emit_styled_source_remove_requested(self, style_spec: StyleSpec) -> None:
         self.styled_source_remove_requested.emit(self.element_name, style_spec)

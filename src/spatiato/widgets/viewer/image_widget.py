@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import partial
+from typing import TYPE_CHECKING
 
 from qtpy.QtCore import QSignalBlocker, QStringListModel, Qt, Signal
 from qtpy.QtWidgets import (
@@ -44,6 +45,9 @@ from spatiato.widgets.viewer.styles import (
     TRANSPARENT_PANEL_STYLESHEET,
 )
 
+if TYPE_CHECKING:
+    from napari.layers import Layer
+
 _CHANNEL_WARNING_STYLESHEET = f"color: {WIDGET_WARNING_TEXT_COLOR}; font-weight: 600;"
 _MAX_VISIBLE_OVERLAY_CHANNELS = 10
 
@@ -71,6 +75,12 @@ class _ImageCardWidget(QFrame):
     - ``stack_remove_requested``, ``stack_visibility_requested``, and
       ``stack_color_requested`` carry focused intent for the one reconciled
       Stack row.
+    - ``layer_activation_requested`` carries the binding of the Stack or
+      Overlay row the user clicked, to make its layer napari's active layer.
+
+    The Viewer passes napari's active layer to `set_active_layer(...)`
+    whenever it changes, and the card highlights the row of that layer, also a
+    row built later.
 
     When connecting a live row's intent signals, the card uses ``partial`` to
     capture that row's construction-time binding as ``expected_binding``. Each
@@ -98,6 +108,7 @@ class _ImageCardWidget(QFrame):
     stack_remove_requested = Signal(str)
     stack_visibility_requested = Signal(str, bool)
     stack_color_requested = Signal(str, str)
+    layer_activation_requested = Signal(object)
 
     def __init__(
         self,
@@ -116,6 +127,7 @@ class _ImageCardWidget(QFrame):
         self._stack_row: _ImageLayerRow | None = None
         self._membership_initialized = False
         self._membership_error: str | None = None
+        self._active_layer: Layer | None = None
         self._channel_names_by_casefold: dict[str, list[tuple[int, str]]] = {}
         for channel_index, channel_name in enumerate(channel_names):
             self._channel_names_by_casefold.setdefault(channel_name.casefold(), []).append(
@@ -361,6 +373,7 @@ class _ImageCardWidget(QFrame):
                 row.remove_requested.connect(partial(self._emit_stack_remove_requested, stack_binding))
                 row.visibility_change_requested.connect(partial(self._emit_stack_visibility_requested, stack_binding))
                 row.color_change_requested.connect(partial(self._emit_stack_color_requested, stack_binding))
+                row.activation_requested.connect(partial(self._emit_stack_activation_requested, stack_binding))
                 self._stack_row = row
                 self.stack_row_layout.addWidget(row)
             else:
@@ -410,6 +423,7 @@ class _ImageCardWidget(QFrame):
                         binding,
                     )
                 )
+                row.activation_requested.connect(partial(self._emit_overlay_channel_activation_requested, binding))
                 self._overlay_rows_by_channel_index[channel_index] = row
             else:
                 row.refresh_presentation()
@@ -420,6 +434,7 @@ class _ImageCardWidget(QFrame):
             self.channel_list_layout.addWidget(self._overlay_rows_by_channel_index[channel_index])
 
         self._overlay_channel_order = next_channel_indices
+        self._apply_active_layer()
         self._refresh_search_model()
         self._refresh_membership_presentation()
 
@@ -456,6 +471,11 @@ class _ImageCardWidget(QFrame):
             self._stack_row.dispose()
         for row in self._overlay_rows_by_channel_index.values():
             row.dispose()
+
+    def set_active_layer(self, layer: Layer | None) -> None:
+        """Highlight the row of `layer`, napari's active layer, and no other; `None` highlights none."""
+        self._active_layer = layer
+        self._apply_active_layer()
 
     def set_image_membership_error(self, message: str | None) -> None:
         """Set or clear a card-scoped binding invariant error."""
@@ -640,6 +660,24 @@ class _ImageCardWidget(QFrame):
             channel_index,
             color,
         )
+
+    def _emit_overlay_channel_activation_requested(self, expected_binding: ImageLayerBinding) -> None:
+        row = self._overlay_rows_by_channel_index.get(_binding_channel_index(expected_binding))
+        if row is None or row.binding is not expected_binding:
+            return
+        self.layer_activation_requested.emit(expected_binding)
+
+    def _emit_stack_activation_requested(self, expected_binding: ImageLayerBinding) -> None:
+        if self._stack_row is None or self._stack_row.binding is not expected_binding:
+            return
+        self.layer_activation_requested.emit(expected_binding)
+
+    def _apply_active_layer(self) -> None:
+        rows = list(self._overlay_rows_by_channel_index.values())
+        if self._stack_row is not None:
+            rows.append(self._stack_row)
+        for row in rows:
+            row.set_active(self._active_layer is not None and row.binding.layer is self._active_layer)
 
     def _emit_stack_remove_requested(self, expected_binding: ImageLayerBinding) -> None:
         if self._stack_row is None or self._stack_row.binding is not expected_binding:
