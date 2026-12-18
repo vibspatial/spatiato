@@ -9,9 +9,11 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
 from napari.layers import Image, Labels, Points, Shapes
+from napari.utils._proxies import PublicOnlyProxy
 from napari.utils.colormaps import CyclicLabelColormap
 from shapely.geometry import LineString, Point, Polygon
 from spatialdata.models import PointsModel, ShapesModel, TableModel
@@ -46,31 +48,15 @@ from spatiato.viewer.shapes_styling import (
 )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self, layers: list[object] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def insert(self, index: int, layer: object) -> None:
         # As napari's layer list, emit `inserted` and make the inserted layer
@@ -123,11 +109,6 @@ class UniqueNameDummyViewer(DummyViewer):
                     candidate_name = f"{name} [{suffix}]"
                 layer.name = candidate_name
         return super().add_layer(layer)
-
-
-class UnsupportedViewer:
-    def __init__(self) -> None:
-        self.layers = None
 
 
 class ShapesSpatialDataWithTables(SimpleNamespace):
@@ -780,28 +761,64 @@ def test_viewer_adapter_activate_layer_selects_only_matching_layer() -> None:
     assert viewer.layers.selection.active is image_layer
 
 
-def test_viewer_adapter_emits_active_layer_changed_on_activation() -> None:
-    image_layer = make_image_layer(name="image")
-    viewer = DummyViewer([image_layer])
+def test_viewer_adapter_reports_napari_active_layer_whoever_changes_it() -> None:
+    viewer = ViewerModel()
+    first_layer = Image(np.zeros((4, 4)), name="first")
+    second_layer = Image(np.zeros((4, 4)), name="second")
+    viewer.add_layer(first_layer)
+    viewer.add_layer(second_layer)
     adapter = ViewerAdapter(viewer)
     active_layers: list[object] = []
-
     adapter.active_layer_changed.connect(active_layers.append)
 
-    adapter.activate_layer(image_layer)
+    # napari can report an empty selection on the way from one layer to the
+    # next, so check the last report.
+    assert adapter.activate_layer(first_layer) is True
+    assert active_layers[-1] is first_layer
 
-    assert active_layers == [image_layer]
+    # napari reports only a change: activating the active layer again reports nothing.
+    active_layers.clear()
+    adapter.activate_layer(first_layer)
+    assert active_layers == []
+
+    # A layer made active in napari's layer list is reported too.
+    viewer.layers.selection.active = second_layer
+    assert active_layers[-1] is second_layer
+
+    viewer.layers.selection.clear()
+    assert active_layers[-1] is None
 
 
-def test_viewer_adapter_ensure_labels_loaded_rejects_unsupported_viewer(sdata_blobs) -> None:
-    adapter = ViewerAdapter(UnsupportedViewer())
+def test_viewer_adapter_reports_the_active_layer_inside_napari_plugin_proxy() -> None:
+    viewer = ViewerModel()
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    viewer.layers.selection.active = None
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer))
+    active_layers: list[object] = []
+    adapter.active_layer_changed.connect(active_layers.append)
 
-    try:
-        adapter.ensure_labels_loaded(sdata_blobs, "blobs_labels", "global")
-    except ValueError as error:
-        assert "does not expose napari-compatible layer APIs" in str(error)
-    else:  # pragma: no cover - defensive assertion
-        raise AssertionError("Expected ensure_labels_loaded to reject an unsupported viewer.")
+    viewer.layers.selection.active = image_layer
+
+    assert active_layers[-1] is image_layer
+
+
+def test_viewer_adapter_returns_the_active_layer_inside_napari_plugin_proxy() -> None:
+    viewer = ViewerModel()
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    # napari hands a plugin widget, and so the adapter, its viewer wrapped in a `PublicOnlyProxy`.
+    proxy = PublicOnlyProxy(viewer)
+    adapter = ViewerAdapter(proxy)
+
+    # Read through the proxy, the active layer is a proxy, which `is` does not match.
+    assert proxy.layers.selection.active is not image_layer
+    assert adapter.get_active_layer() is image_layer
+
+    viewer.layers.selection.active = None
+
+    assert adapter.get_active_layer() is None
+    assert ViewerAdapter().get_active_layer() is None
 
 
 def test_viewer_adapter_finds_registered_labels_layer(sdata_blobs) -> None:
@@ -4294,12 +4311,15 @@ def test_viewer_adapter_rebuild_styled_shapes_layer_replaces_the_layer_in_its_pl
     assert layers_seen_on_signal == [[primary_layer, replacement_layer, score_layer]]
 
 
-def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer() -> (
-    None
-):
+@pytest.mark.parametrize("through_plugin_proxy", [False, True], ids=["napari-viewer", "plugin-proxy"])
+def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer(
+    through_plugin_proxy: bool,
+) -> None:
     sdata = make_colorable_shapes_sdata()
     viewer = ViewerModel()
-    adapter = ViewerAdapter(viewer)
+    # napari hands a plugin widget, and so the adapter, its viewer wrapped in a
+    # `PublicOnlyProxy`, which wraps every napari object read through it.
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer) if through_plugin_proxy else viewer)
     cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
     score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
     primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
@@ -4326,6 +4346,15 @@ def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_r
     assert list(viewer.layers) == [primary_layer, second, score_layer]
     assert viewer.layers.selection.active is second
     assert reorders == []
+
+    # The proxy wraps layers of napari's own classes, such as an image, but not
+    # Spatiato's shapes layers. Such a layer stays active too.
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    viewer.layers.selection.active = image_layer
+    adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec)
+
+    assert viewer.layers.selection.active is image_layer
 
 
 def test_viewer_adapter_rebuild_styled_shapes_layer_follows_a_change_to_points_and_records_no_fill() -> None:

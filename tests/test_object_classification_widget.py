@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import zarr
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table._metadata import _FEATURE_MATRICES_KEY
 from matplotlib.colors import to_rgba
 from napari.layers import Image, Labels
@@ -108,31 +108,15 @@ def _spatial_query_annotation_event(
     )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self, layers: list[Labels] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: Labels) -> None:
-        self.selection.active = layer
 
 
 class DummyViewer:
@@ -180,6 +164,11 @@ class DummyViewer:
                     labels_name=element_name,
                     coordinate_system=coordinate_system if isinstance(coordinate_system, str) else None,
                 )
+
+    def add_layer(self, layer: Labels) -> Labels:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
 
 
 def make_viewer_with_shared_sdata(sdata: SpatialData, layers: list[Labels] | None = None) -> DummyViewer:

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from matplotlib.colors import to_rgba
 
 from spatiato.viewer._styling import MISSING_CATEGORICAL_COLOR
@@ -17,31 +17,15 @@ from spatiato.widgets.spatial_query.viewer_styling import (
 )
 
 
-class _EventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class _Layers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=_EventEmitter(),
-            removed=_EventEmitter(),
-            reordered=_EventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
 
 class _Viewer:

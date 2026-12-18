@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
 from napari.layers import Labels, Shapes
@@ -41,39 +41,14 @@ from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
 
 
-class _EventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def disconnect(self, callback: Callable[[object], None]) -> None:
-        if callback in self._callbacks:
-            self._callbacks.remove(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in tuple(self._callbacks):
-            callback(event)
-
-
-class _Selection:
-    def __init__(self) -> None:
-        self.active: object | None = None
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
 class _Layers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = _Selection()
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=_EventEmitter(),
-            removed=_EventEmitter(),
-            reordered=_EventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
 
     def insert(self, index: int, layer: object) -> None:
@@ -96,35 +71,8 @@ class _Viewer:
         return layer
 
 
-class _ActiveLayerSelection:
-    """A selection that reports a change of the active layer, as napari's does."""
-
-    def __init__(self) -> None:
-        self.events = SimpleNamespace(active=_EventEmitter())
-        self._active: object | None = None
-
-    @property
-    def active(self) -> object | None:
-        return self._active
-
-    @active.setter
-    def active(self, layer: object | None) -> None:
-        # napari reports only a change: making the active layer active again sends nothing.
-        if layer is self._active:
-            return
-        self._active = layer
-        self.events.active.emit(layer)
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
 class _NapariLikeLayers(_Layers):
-    """A layer list that, as napari's, makes an inserted layer active and reports active-layer changes."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.selection = _ActiveLayerSelection()
+    """A layer list that, as napari's, makes an inserted layer active."""
 
     def insert(self, index: int, layer: object) -> None:
         super().insert(index, layer)
@@ -132,10 +80,10 @@ class _NapariLikeLayers(_Layers):
 
 
 class _NapariLikeViewer(_Viewer):
-    """A viewer that, as napari does, makes a newly added layer active and reports active-layer changes.
+    """A viewer that, as napari does, makes a newly added layer active.
 
     Shapes Annotation learns which layer is active only from
-    `layers.selection.events.active`.
+    `layers.selection.events.active`, through the adapter.
     """
 
     def __init__(self) -> None:

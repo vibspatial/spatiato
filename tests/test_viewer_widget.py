@@ -13,8 +13,11 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from matplotlib.colors import to_rgba
+from napari.components import ViewerModel
 from napari.layers import Image, Labels, Points, Shapes
+from napari.utils._proxies import PublicOnlyProxy
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QCheckBox, QComboBox, QCompleter, QLabel
@@ -73,34 +76,15 @@ def _table_event(
     )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def disconnect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.remove(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def insert(self, index: int, layer: object) -> None:
         # Napari's layer list emits `inserted`; `list.insert` emits nothing.
@@ -111,6 +95,11 @@ class DummyLayers(list):
 class DummyViewer:
     def __init__(self) -> None:
         self.layers = DummyLayers()
+
+    def add_layer(self, layer: object) -> object:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
 
 
 _FEEDBACK_BACKGROUND_BY_KIND = {kind: palette["background"] for kind, palette in STATUS_CARD_PALETTE.items()}
@@ -602,6 +591,55 @@ def test_image_card_reconstructs_overlay_row_for_replacement_binding(
 
     assert not second_row.visibility_button.isChecked()
     assert second_row.color_button.gradient_name == "viridis"
+
+
+def _overlay_binding(channel_index: int, channel_name: str) -> ImageLayerBinding:
+    return ImageLayerBinding(
+        layer=Image(np.zeros((8, 8))),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="overlay",
+        channel_index=channel_index,
+        channel_name=channel_name,
+    )
+
+
+def test_image_card_forwards_row_clicks_and_highlights_the_row_of_the_active_layer(qtbot) -> None:
+    dapi = _overlay_binding(0, "DAPI")
+    cd3 = _overlay_binding(1, "CD3")
+    stack = ImageLayerBinding(
+        layer=Image(np.zeros((2, 8, 8))),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="stack",
+    )
+    card = _ImageCardWidget(image_name="image", channel_names=["DAPI", "CD3"])
+    qtbot.addWidget(card)
+    activations: list[ImageLayerBinding] = []
+    card.layer_activation_requested.connect(activations.append)
+    card.set_active_layer(cd3.layer)
+
+    card.set_loaded_image_bindings(stack_binding=None, overlay_bindings=[dapi, cd3])
+    dapi_row, cd3_row = card.overlay_rows
+
+    assert [row.is_active for row in card.overlay_rows] == [False, True]
+
+    dapi_row.activation_requested.emit()
+    card.set_active_layer(dapi.layer)
+
+    assert activations == [dapi]
+    assert [row.is_active for row in card.overlay_rows] == [True, False]
+
+    # The Stack row replaces the channel rows; a click on a removed row is dropped.
+    card.set_active_layer(stack.layer)
+    card.set_loaded_image_bindings(stack_binding=stack, overlay_bindings=())
+    dapi_row.activation_requested.emit()
+    card.stack_row.activation_requested.emit()
+
+    assert card.stack_row.is_active
+    assert activations == [dapi, stack]
 
 
 def test_image_card_reconciles_membership_atomically_and_tracks_appearances(qtbot) -> None:
@@ -4016,6 +4054,69 @@ def test_viewer_widget_overlay_row_syncs_visibility_and_colormap_bidirectionally
     assert visibility_presentations == [False, True]
 
 
+def test_viewer_widget_overlay_row_click_activates_its_layer_and_highlights_the_active_row(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+    image_card = widget.image_cards[0]
+    image_card.overlay_toggle.setChecked(True)
+    for channel_name in ("0", "2"):
+        image_card.channel_search_input.setText(channel_name)
+        image_card.channel_search_input.returnPressed.emit()
+    first_row, second_row = image_card.overlay_rows
+    first_layer, second_layer = first_row.binding.layer, second_row.binding.layer
+
+    # The channel loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is second_layer
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_layer
+    assert [row.is_active for row in image_card.overlay_rows] == [True, False]
+    # A click changes nothing else.
+    assert list(viewer.layers) == [first_layer, second_layer]
+    assert first_layer.visible and second_layer.visible
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(second_layer)
+
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+
+def test_viewer_widget_highlights_the_active_channel_row_behind_napari_plugin_proxy(qtbot, sdata_blobs) -> None:
+    viewer = ViewerModel()
+    # napari hands a plugin widget its viewer wrapped in a `PublicOnlyProxy`,
+    # which wraps every napari object read through it, such as an image layer.
+    widget = ViewerWidget(PublicOnlyProxy(viewer))
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+    image_card = widget.image_cards[0]
+    image_card.overlay_toggle.setChecked(True)
+    for channel_name in ("0", "2"):
+        image_card.channel_search_input.setText(channel_name)
+        image_card.channel_search_input.returnPressed.emit()
+    first_row, second_row = image_card.overlay_rows
+
+    assert viewer.layers.selection.active is second_row.binding.layer
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_row.binding.layer
+    assert [row.is_active for row in image_card.overlay_rows] == [True, False]
+
+    viewer.layers.selection.active = second_row.binding.layer
+
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+
 def test_viewer_widget_overlay_property_intent_skips_equal_live_values(
     qtbot,
     sdata_blobs,
@@ -4060,8 +4161,8 @@ def test_viewer_widget_overlay_property_failure_restores_live_row_state(
     class _RejectingPresentationLayer:
         def __init__(self) -> None:
             self.events = SimpleNamespace(
-                visible=DummyEventEmitter(),
-                colormap=DummyEventEmitter(),
+                visible=EventEmitter(),
+                colormap=EventEmitter(),
             )
             self._visible = True
             self._colormap = SimpleNamespace(
@@ -4443,8 +4544,8 @@ def test_viewer_widget_stack_property_failure_restores_live_row_state(
 
         def __init__(self) -> None:
             self.events = SimpleNamespace(
-                visible=DummyEventEmitter(),
-                colormap=DummyEventEmitter(),
+                visible=EventEmitter(),
+                colormap=EventEmitter(),
             )
             self._visible = True
             self._colormap = SimpleNamespace(
@@ -5227,6 +5328,55 @@ def _show_shapes_card(qtbot, sdata: object) -> tuple[DummyViewer, ViewerWidget, 
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(sdata)
     return viewer, widget, widget.shape_cards[0]
+
+
+def test_viewer_widget_shapes_row_click_activates_its_layer_and_highlights_the_active_row(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    card.primary_load_button.click()
+    _add_shape_column(card, "score")
+    primary_row = card.primary_row
+    score_row = card.styled_rows[0]
+
+    # The layer loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is score_row.binding.layer
+    assert not primary_row.is_active
+    assert score_row.is_active
+
+    primary_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is primary_row.binding.layer
+    assert primary_row.is_active
+    assert not score_row.is_active
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(score_row.binding.layer)
+
+    assert not primary_row.is_active
+    assert score_row.is_active
+
+    # A click whose binding is no longer the one registered for its layer is dropped.
+    card.layer_activation_requested.emit(replace(primary_row.binding))
+
+    assert viewer.layers.selection.active is score_row.binding.layer
+
+
+def test_viewer_widget_shapes_cards_rebuilt_after_a_save_highlight_the_active_layer(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    card.primary_load_button.click()
+    _add_shape_column(card, "score")
+    card.primary_row.activation_requested.emit()
+
+    # The save rebuilds the shapes cards, and the colored layer; the primary layer stays active.
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    new_card = widget.shape_cards[0]
+    assert new_card is not card
+    assert new_card.primary_row.is_active
+    assert [row.is_active for row in new_card.styled_rows] == [False]
 
 
 class _RecordingRemovalParticipant:

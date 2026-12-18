@@ -140,6 +140,91 @@ def test_styled_layer_list_forwards_intent_only_from_the_current_row(qtbot) -> N
     assert removals == [CELL_TYPE]
 
 
+def test_styled_layer_list_forwards_a_row_click_with_its_binding_only_from_the_current_row(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    activations: list[LabelsLayerBinding] = []
+    styled_list.activation_requested.connect(activations.append)
+    binding = _styled_binding(CELL_TYPE)
+    styled_list.set_styled_bindings([binding])
+    stale_row = styled_list.rows[0]
+
+    stale_row.activation_requested.emit()
+
+    assert activations == [binding]
+
+    styled_list.set_styled_bindings([replace(binding)])
+    stale_row.activation_requested.emit()
+
+    assert activations == [binding]
+
+
+def test_styled_layer_list_highlights_the_row_of_the_active_layer_also_when_built_later(qtbot) -> None:
+    styled_list = _StyledLayerList(element_name="cells")
+    qtbot.addWidget(styled_list)
+    cell_type = _styled_binding(CELL_TYPE)
+    gene_a = _styled_binding(GENE_A)
+    styled_list.set_styled_bindings([cell_type])
+
+    styled_list.set_active_layer(gene_a.layer)
+
+    assert [row.is_active for row in styled_list.rows] == [False]
+
+    styled_list.set_styled_bindings([cell_type, gene_a])
+
+    assert [row.is_active for row in styled_list.rows] == [False, True]
+
+    styled_list.set_active_layer(cell_type.layer)
+
+    assert [row.is_active for row in styled_list.rows] == [True, False]
+
+    # A rebuilt row is highlighted when its layer is the active one.
+    styled_list.set_styled_bindings([replace(cell_type), gene_a])
+
+    assert [row.is_active for row in styled_list.rows] == [True, False]
+
+    styled_list.set_active_layer(None)
+
+    assert [row.is_active for row in styled_list.rows] == [False, False]
+
+
+def test_labels_card_forwards_row_clicks_and_highlights_the_row_of_the_active_layer(qtbot) -> None:
+    card = _LabelsCardWidget(labels_name="cells", linked_tables={})
+    qtbot.addWidget(card)
+    activations: list[LabelsLayerBinding] = []
+    card.layer_activation_requested.connect(activations.append)
+    primary = LabelsLayerBinding(
+        layer=Labels(np.zeros((4, 4), dtype=np.int32)),
+        element_name="cells",
+        coordinate_system="global",
+        sdata_id=1,
+    )
+    styled = _styled_binding(CELL_TYPE)
+    card.set_active_layer(primary.layer)
+
+    card.set_loaded_bindings(primary_binding=primary, styled_bindings=[styled])
+
+    assert card.primary_row.is_active
+    assert [row.is_active for row in card.styled_rows] == [False]
+
+    card.primary_row.activation_requested.emit()
+    card.styled_rows[0].activation_requested.emit()
+
+    assert activations == [primary, styled]
+
+    card.set_active_layer(styled.layer)
+
+    assert not card.primary_row.is_active
+    assert [row.is_active for row in card.styled_rows] == [True]
+
+    # A click on a replaced primary row is dropped.
+    stale_primary_row = card.primary_row
+    card.set_loaded_bindings(primary_binding=replace(primary), styled_bindings=[styled])
+    stale_primary_row.activation_requested.emit()
+
+    assert activations == [primary, styled]
+
+
 def test_styled_layer_list_keeps_warnings_by_source_across_row_rebuilds(qtbot) -> None:
     styled_list = _StyledLayerList(element_name="cells")
     qtbot.addWidget(styled_list)

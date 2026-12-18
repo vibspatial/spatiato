@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
 from html import unescape
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
 from qtpy.QtCore import QObject, Qt, Signal
@@ -39,35 +39,14 @@ from spatiato.widgets.spatial_query.widget import (
 )
 
 
-class _EventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
-class _Selection:
-    def __init__(self) -> None:
-        self.active: object | None = None
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
 class _Layers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = _Selection()
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=_EventEmitter(),
-            removed=_EventEmitter(),
-            reordered=_EventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
 
 

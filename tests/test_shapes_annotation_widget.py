@@ -12,6 +12,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from _shapes_regression_fixtures import (
     TRIANGULATION_REGRESSION_FAILED_MOVE_COORDINATE,
     TRIANGULATION_REGRESSION_HOLE_ANCHOR_INDICES,
@@ -76,52 +77,25 @@ def _rgba(color: str) -> np.ndarray:
     return np.asarray(to_rgba(color), dtype=float)
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
+class ProxyActiveDummySelection(ActiveLayerSelection):
+    """A layer selection whose active layer reads back wrapped, as through napari's plugin proxy."""
 
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
-class DummySelection:
-    def __init__(self) -> None:
-        self.events = SimpleNamespace(active=DummyEventEmitter())
-        self._active: object | None = None
-
-    @property
-    def active(self) -> object | None:
-        return self._active
-
-    @active.setter
+    @ActiveLayerSelection.active.setter
     def active(self, layer: object | None) -> None:
-        self._active = layer
-        self.events.active.emit(layer)
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
-class ProxyActiveDummySelection(DummySelection):
-    @DummySelection.active.setter
-    def active(self, layer: object | None) -> None:
+        if layer is getattr(self._active, "__wrapped__", None):
+            return
         self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
         self.events.active.emit(layer)
 
 
 class DummyLayers(list):
-    def __init__(self, *, selection: DummySelection | None = None) -> None:
+    def __init__(self, *, selection: ActiveLayerSelection | None = None) -> None:
         super().__init__()
-        self.selection = DummySelection() if selection is None else selection
+        self.selection = ActiveLayerSelection() if selection is None else selection
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
 
     def remove(self, layer: object) -> None:
@@ -577,17 +551,22 @@ def test_shapes_annotation_child_rejects_context_for_another_coordinate_system(
         widget.apply_annotation_context(context)
 
 
-def test_shapes_annotation_widget_connects_to_napari_active_layer_event(qtbot) -> None:
+def test_shapes_annotation_widget_follows_the_active_layer_through_the_viewer_adapter(qtbot, monkeypatch) -> None:
     viewer = DummyViewer()
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    layer = Shapes([], ndim=2)
+    routed_layers: list[object] = []
+    monkeypatch.setattr(widget, "_maybe_adopt_active_shapes_layer", routed_layers.append)
 
-    callbacks = viewer.layers.selection.events.active._callbacks
-
-    assert any(
-        getattr(callback, "__self__", None) is widget
-        and getattr(callback, "__name__", "") == "_on_active_layer_changed"
-        for callback in callbacks
+    # The widget listens to the adapter, not to napari's selection directly.
+    assert all(
+        getattr(callback, "__self__", None) is not widget
+        for callback in viewer.layers.selection.events.active._callbacks
     )
+
+    widget.app_state.viewer_adapter.active_layer_changed.emit(layer)
+
+    assert routed_layers == [layer]
 
 
 def test_shapes_annotation_widget_active_layer_event_routes_to_placeholder(qtbot, monkeypatch) -> None:
@@ -612,10 +591,10 @@ def test_shapes_annotation_widget_active_layer_event_ignores_current_layer_and_r
     monkeypatch.setattr(widget, "_maybe_adopt_active_shapes_layer", routed_layers.append)
 
     widget._annotation_layer = layer
-    widget._on_active_layer_changed(SimpleNamespace(value=layer))
+    widget._on_active_layer_changed(layer)
     widget._annotation_layer = None
     widget._is_handling_active_layer_change = True
-    widget._on_active_layer_changed(SimpleNamespace(value=layer))
+    widget._on_active_layer_changed(layer)
 
     assert routed_layers == []
 
