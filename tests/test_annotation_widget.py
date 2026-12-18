@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from html import unescape
-from types import SimpleNamespace
 
 import numpy as np
-from _napari_fakes import ActiveLayerSelection, EventEmitter
+from _napari_fakes import NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
 from napari.layers import Shapes
 from qtpy.QtWidgets import QComboBox, QLabel
 from spatialdata import SpatialData
@@ -21,55 +20,6 @@ from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 _SPACE_PAN_TIP_TEXT = (
     "Tip: while drawing in polygon, path, polyline or lasso mode, hold Space and drag to pan without ending the shape."
 )
-
-
-class ProxyActiveDummySelection(ActiveLayerSelection):
-    """A layer selection whose active layer reads back wrapped, as through napari's plugin proxy."""
-
-    @ActiveLayerSelection.active.setter
-    def active(self, layer: object | None) -> None:
-        if layer is getattr(self._active, "__wrapped__", None):
-            return
-        self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
-        self.events.active.emit(layer)
-
-
-class DummyLayers(list):
-    def __init__(self, *, selection: ActiveLayerSelection | None = None) -> None:
-        super().__init__()
-        self.selection = ActiveLayerSelection() if selection is None else selection
-        self.events = SimpleNamespace(
-            inserted=EventEmitter(),
-            removed=EventEmitter(),
-            reordered=EventEmitter(),
-        )
-
-    def remove(self, layer: object) -> None:
-        super().remove(layer)
-        self.events.removed.emit(layer)
-
-
-class DummyViewer:
-    def __init__(self) -> None:
-        self.layers = DummyLayers()
-
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        return layer
-
-
-class AutoActivatingDummyViewer(DummyViewer):
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        self.layers.selection.active = layer
-        return layer
-
-
-class ProxyActiveAutoActivatingDummyViewer(AutoActivatingDummyViewer):
-    def __init__(self) -> None:
-        self.layers = DummyLayers(selection=ProxyActiveDummySelection())
 
 
 def _combo_texts(combo: QComboBox) -> list[str]:
@@ -113,7 +63,7 @@ def _patch_coordinate_system_names(monkeypatch, coordinate_systems: list[str]) -
     )
 
 
-def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None) -> ShapesAnnotation:
+def _create_embedded_shapes_annotation(qtbot, viewer: NonActivatingDummyViewer | None = None) -> ShapesAnnotation:
     parent = AnnotationWidget(viewer)
     qtbot.addWidget(parent)
     child = parent.shapes_annotation
@@ -123,7 +73,7 @@ def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None)
     return child
 
 
-def _create_ready_annotation_widget(qtbot, viewer: DummyViewer, sdata: SpatialData) -> ShapesAnnotation:
+def _create_ready_annotation_widget(qtbot, viewer: NonActivatingDummyViewer, sdata: SpatialData) -> ShapesAnnotation:
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -185,7 +135,7 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
 
 def test_annotation_widget_destruction_unregisters_its_participants(qtbot) -> None:
     """Ensure Qt destruction cannot leave a stale parent-owned participant."""
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     widget = AnnotationWidget(viewer)
 
@@ -205,7 +155,7 @@ def test_annotation_widget_refreshes_when_shared_sdata_changes(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     app_state.set_sdata(sdata_blobs)
@@ -239,7 +189,7 @@ def test_annotation_widget_shapes_context_updates_reuse_spatial_query_centers_st
         return real_status(*args, **kwargs)
 
     monkeypatch.setattr(spatial_query_widget_module, "canonical_centers_status", record_inspection)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     parent = AnnotationWidget(viewer)
@@ -288,7 +238,7 @@ def test_annotation_widget_spatial_query_labels_activation_preserves_shapes_sess
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     parent = AnnotationWidget(viewer)
@@ -312,7 +262,7 @@ def test_annotation_widget_shapes_selector_auto_opens_existing_target(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -343,7 +293,7 @@ def test_annotation_widget_shapes_selector_defaults_back_to_create_when_existing
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -368,7 +318,7 @@ def test_annotation_widget_coordinate_change_updates_app_state_and_clears_spatia
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -401,7 +351,7 @@ def test_annotation_widget_external_coordinate_system_change_updates_selector(
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -415,7 +365,7 @@ def test_annotation_widget_disables_create_when_coordinate_system_is_cleared(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -434,7 +384,7 @@ def test_annotation_widget_cancelling_coordinate_change_preserves_annotation_lay
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -481,7 +431,7 @@ def test_annotation_widget_accepted_dirty_coordinate_change_publishes_only_final
     newly accepted coordinate system and the child's final clean state.
     """
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     _add_polygon(viewer.layers[0])
@@ -505,7 +455,7 @@ def test_annotation_widget_rejects_external_coordinate_change_before_losing_unsa
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -540,7 +490,7 @@ def test_annotation_widget_clean_coordinate_change_closes_empty_create_layer_wit
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -574,7 +524,7 @@ def test_annotation_widget_cancelling_target_change_preserves_annotation_layer(
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -611,7 +561,7 @@ def test_annotation_widget_clean_target_change_closes_empty_create_layer_without
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -650,7 +600,7 @@ def test_annotation_widget_clean_saved_target_change_keeps_saved_layer_without_w
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     spatial_query = widget._test_parent.spatial_query
     labels_index = spatial_query.labels_combo.findData("blobs_labels")
@@ -693,7 +643,7 @@ def test_annotation_widget_clean_existing_target_switch_preserves_layer_order(
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)

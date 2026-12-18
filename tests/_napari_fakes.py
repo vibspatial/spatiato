@@ -1,4 +1,4 @@
-"""Fakes of napari's event emitter and layer selection, for the test fakes of napari's viewer."""
+"""Fakes of napari's event emitter, layer selection, layer list and viewer, shared by the tests."""
 
 from __future__ import annotations
 
@@ -52,3 +52,67 @@ class ActiveLayerSelection:
 
     def select_only(self, layer: object) -> None:
         self.active = layer
+
+
+class ProxyActiveDummySelection(ActiveLayerSelection):
+    """A layer selection whose active layer reads back wrapped, as through napari's plugin proxy."""
+
+    @ActiveLayerSelection.active.setter
+    def active(self, layer: object | None) -> None:
+        if layer is getattr(self._active, "__wrapped__", None):
+            return
+        self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
+        self.events.active.emit(layer)
+
+
+class SilentInsertDummyLayers(list):
+    """A layer list that, as napari's, reports a removed layer in `events.removed`.
+
+    Unlike napari's, `insert` and `append` report nothing: the viewer's
+    `add_layer` reports an added layer.
+    """
+
+    def __init__(self, *, selection: ActiveLayerSelection | None = None) -> None:
+        super().__init__()
+        self.selection = ActiveLayerSelection() if selection is None else selection
+        self.events = SimpleNamespace(
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
+        )
+
+    def remove(self, layer: object) -> None:
+        super().remove(layer)
+        self.events.removed.emit(layer)
+
+
+class NonActivatingDummyViewer:
+    """A viewer whose `add_layer` reports the new layer in `layers.events.inserted`.
+
+    Unlike napari's, it does not make the new layer active.
+    """
+
+    def __init__(self) -> None:
+        self.layers = SilentInsertDummyLayers()
+
+    def add_layer(self, layer: object) -> object:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
+
+
+class AutoActivatingDummyViewer(NonActivatingDummyViewer):
+    """A viewer whose `add_layer` also makes the new layer active, as napari's does."""
+
+    def add_layer(self, layer: object) -> object:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        self.layers.selection.active = layer
+        return layer
+
+
+class ProxyActiveAutoActivatingDummyViewer(AutoActivatingDummyViewer):
+    """An `AutoActivatingDummyViewer` whose active layer reads back wrapped, as through napari's plugin proxy."""
+
+    def __init__(self) -> None:
+        self.layers = SilentInsertDummyLayers(selection=ProxyActiveDummySelection())
