@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
@@ -11,7 +12,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from napari.layers import Image, Labels, Layer, Points, Shapes
-from qtpy.QtCore import QObject, Signal
+from qtpy.QtCore import QObject, QTimer, Signal
 from shapely import make_valid
 from shapely.errors import GEOSException
 from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon
@@ -838,6 +839,17 @@ class ViewerAdapter(QObject):
     ``replace_primary_shapes_layer(...)`` adds the replacement before it removes
     the old layer, and emits ``shapes_layers_changed`` once, at the end, so a
     consumer never sees both layers.
+
+    Unbound layers
+    --------------
+    ``unbound_layer_inserted`` reports a layer that was inserted into the viewer
+    without a binding, such as one the user created or imported through napari.
+    It waits one event-loop turn after napari's ``inserted`` event, for two
+    reasons. napari makes an inserted layer active only after that event, so a
+    slot that removes or replaces the layer must run later. And Spatiato adds a
+    layer it loads before it registers it, so by then such a layer has its
+    binding and is not reported. A layer that left the viewer in the meantime
+    is not reported either.
     """
 
     # Emitted when the set/order of live primary Labels layers changes.
@@ -862,6 +874,10 @@ class ViewerAdapter(QObject):
     # same layer twice. The layer is read with `get_active_layer()`, so it is
     # never a napari plugin proxy.
     active_layer_changed = Signal(object)
+    # Emitted one event-loop turn after napari inserts a layer without a
+    # binding, with that layer, while it is still in the viewer and still has
+    # no binding. A slot may change the viewer's layer list.
+    unbound_layer_inserted = Signal(object)
 
     def __init__(self, viewer: Any | None = None, layer_bindings: LayerBindingRegistry | None = None) -> None:
         super().__init__()
@@ -1024,7 +1040,7 @@ class ViewerAdapter(QObject):
             layer._source_shapes_index_feature_name = source_shapes_index_feature_name
             return layer
 
-        if not self._is_layer_loaded_in_viewer(layer):
+        if not self.is_layer_loaded(layer):
             raise ValueError("Cannot normalize a Shapes layer that is not loaded in the viewer.")
 
         _normalize_native_shapes_layer_transform(layer)
@@ -1063,7 +1079,7 @@ class ViewerAdapter(QObject):
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
             source_shapes_index_feature_name=source_shapes_index_feature_name,
         )
-        if self._is_layer_loaded_in_viewer(layer):
+        if self.is_layer_loaded(layer):
             self._emit_membership_signal("shapes_layers_changed")
         return binding
 
@@ -1105,7 +1121,7 @@ class ViewerAdapter(QObject):
                 getattr(self, signal_name).emit()
 
     def _handle_registered_binding(self, binding: LayerBinding) -> None:
-        if not self._is_layer_loaded_in_viewer(binding.layer):
+        if not self.is_layer_loaded(binding.layer):
             return
         if _is_primary_labels_binding(binding):
             self.primary_labels_layers_changed.emit()
@@ -1141,20 +1157,25 @@ class ViewerAdapter(QObject):
         self.active_layer_changed.emit(self.get_active_layer())
 
     def _on_viewer_layer_inserted(self, event: Any) -> None:
-        """React to viewer-layer insertion when binding already exists.
+        """React to a layer inserted into the viewer.
 
-        In the current built-in loading paths, Spatiato usually adds the napari
-        layer to the viewer first and registers it second, so this handler is
-        not the main signal path for primary labels or usable image
-        availability. Keep it so the adapter still behaves correctly for
-        external or future flows where a layer is registered before it is
-        inserted into the viewer.
+        A layer with a binding emits its membership signals. In the built-in
+        loading paths, Spatiato adds the napari layer to the viewer first and
+        registers it second, so these signals come from the registration
+        instead; this handler keeps the adapter correct for flows that register
+        a layer before inserting it.
+
+        A layer without a binding is reported one event-loop turn later, as
+        `unbound_layer_inserted`, if it is still in the viewer and still has no
+        binding then.
         """
         layer = getattr(event, "value", None)
         if not isinstance(layer, Layer):
             logger.warning("Ignoring viewer layer insertion event without a napari Layer payload.")
             return
         binding = self._layer_bindings.get_binding(layer)
+        if binding is None:
+            QTimer.singleShot(0, partial(self._report_unbound_layer_inserted, layer))
         if _is_pickable_primary_labels_layer(layer, binding):
             self.primary_labels_layers_changed.emit()
         if _is_usable_image_binding(binding):
@@ -1163,6 +1184,14 @@ class ViewerAdapter(QObject):
             self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
             self._emit_membership_signal("shapes_layers_changed")
+
+    def _report_unbound_layer_inserted(self, layer: Layer) -> None:
+        """Emit `unbound_layer_inserted` for `layer` while it is still in the viewer and still has no binding."""
+        if not self.is_layer_loaded(layer):
+            return
+        if self._layer_bindings.get_binding(layer) is not None:
+            return
+        self.unbound_layer_inserted.emit(layer)
 
     def _on_viewer_layer_removed(self, event: Any) -> None:
         """Unregister Spatiato-managed layers when they disappear from the viewer."""
@@ -1231,6 +1260,28 @@ class ViewerAdapter(QObject):
             return None
         active_layer = self._viewer.layers.selection.active
         return getattr(active_layer, "__wrapped__", active_layer)
+
+    def is_layer_loaded(self, layer: Layer) -> bool:
+        """Return whether `layer` is in the napari viewer now, comparing by identity.
+
+        No layer is loaded when the adapter has no viewer.
+        """
+        return any(candidate is layer for candidate in self._iter_candidate_layers())
+
+    def remove_unbound_layer(self, layer: Layer) -> None:
+        """Remove a layer that has no binding from the napari viewer.
+
+        Raises
+        ------
+        ValueError
+            If `layer` has a binding: a Spatiato layer is removed by its element,
+            for example with `remove_shapes_layer(...)`, which keeps the binding
+            registry and the membership signals right. Also if `layer` is not
+            in the viewer, or the adapter has no viewer.
+        """
+        if self._layer_bindings.get_binding(layer) is not None:
+            raise ValueError(f"Layer `{layer.name}` has a Spatiato binding: remove it by its element instead.")
+        _remove_layer_from_viewer(self._viewer, layer)
 
     def get_loaded_primary_labels_layer(
         self,
@@ -1612,7 +1663,7 @@ class ViewerAdapter(QObject):
             )
         except Exception:
             runtime.close()
-            if self._is_layer_loaded_in_viewer(layer):
+            if self.is_layer_loaded(layer):
                 _remove_layer_from_viewer(self._viewer, layer)
             raise
         return TiledPointsLoadResult(binding=binding, created=True)
@@ -2519,9 +2570,6 @@ class ViewerAdapter(QObject):
             return ()
         return tuple(self._viewer.layers)
 
-    def _is_layer_loaded_in_viewer(self, layer: Layer) -> bool:
-        return any(candidate is layer for candidate in self._iter_candidate_layers())
-
     def _get_layer_index_in_viewer(self, layer: Layer) -> int:
         """Return the index of `layer` in the viewer's layer list, comparing by identity."""
         for index, candidate in enumerate(self._iter_candidate_layers()):
@@ -2531,7 +2579,7 @@ class ViewerAdapter(QObject):
 
     def _reactivate_layer(self, layer: Layer | None) -> None:
         """Make `layer` active again, unless it is already active or no longer in the viewer."""
-        if layer is None or self.get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
+        if layer is None or self.get_active_layer() is layer or not self.is_layer_loaded(layer):
             return
         self.activate_layer(layer)
 

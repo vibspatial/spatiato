@@ -253,10 +253,16 @@ class ShapesAnnotation(QWidget):
     must close it through ``try_close_edit_session()``. If the session is dirty,
     the user may cancel that transition.
 
+    The widget touches napari's layer list only through the viewer adapter. It
+    adopts a 2D Shapes layer created or imported in napari when the adapter
+    reports it with ``unbound_layer_inserted``, and
+    ``_on_shapes_layers_changed()`` ends the session when its layer is no
+    longer in the viewer.
+
     Before the Viewer removes a primary shapes layer itself, the parent asks
     ``confirm_primary_shapes_layer_removal()``. It only asks the user and
     changes no state; when the Viewer then removes the layer this widget
-    edits, ``_on_viewer_layer_removed()`` ends the session, as for a removal
+    edits, ``_on_shapes_layers_changed()`` ends the session, as for a removal
     from napari's layer list.
     """
 
@@ -268,7 +274,6 @@ class ShapesAnnotation(QWidget):
         super().__init__()
         self.setObjectName("shapes_annotation_widget")
 
-        self._viewer = napari_viewer
         self._app_state = get_or_create_app_state(napari_viewer)
         self._annotation_context = AnnotationContext(
             sdata=None,
@@ -366,21 +371,13 @@ class ShapesAnnotation(QWidget):
 
         self._app_state.viewer_adapter.primary_shapes_layer_registered.connect(self._on_primary_shapes_layer_registered)
         self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
+        self._app_state.viewer_adapter.unbound_layer_inserted.connect(self._maybe_adopt_native_shapes_layer)
+        self._app_state.viewer_adapter.shapes_layers_changed.connect(self._on_shapes_layers_changed)
         self.name_edit.textChanged.connect(self._on_shapes_name_changed)
         self.create_layer_button.clicked.connect(self._on_create_layer_clicked)
         self.create_holes_button.clicked.connect(self._on_create_holes_clicked)
         self.save_shapes_button.clicked.connect(self._on_save_shapes_clicked)
         self.reload_shapes_button.clicked.connect(self._on_reload_shapes_clicked)
-        viewer_layers = getattr(napari_viewer, "layers", None)
-        layer_events = getattr(viewer_layers, "events", None)
-        layer_inserted_event = getattr(layer_events, "inserted", None)
-        layer_inserted_connect = getattr(layer_inserted_event, "connect", None)
-        if callable(layer_inserted_connect):
-            layer_inserted_connect(self._on_viewer_layer_inserted)
-        layer_removed_event = getattr(layer_events, "removed", None)
-        layer_removed_connect = getattr(layer_removed_event, "connect", None)
-        if callable(layer_removed_connect):
-            layer_removed_connect(self._on_viewer_layer_removed)
         self._set_create_name_controls_visible(False)
         self._refresh_create_layer_state()
 
@@ -527,14 +524,14 @@ class ShapesAnnotation(QWidget):
         self.shapes_target_change_requested.emit(target)
         if self._annotation_context.shapes_target != target or self._annotation_layer is current_layer:
             if current_layer is not None:
-                # The user cancelled the dirty-session switch while we are
-                # inside napari's active-layer-change handling for the
-                # layer the user just clicked. If we reactivate the old
-                # annotation layer immediately, Qt may still finish the
-                # original click afterward and leave the new layer selected
-                # visually. Defer reactivation of the old layer to the
-                # next event-loop turn so cancel keeps napari and the
-                # widget on the old layer.
+                # The user cancelled the switch. Make the old annotation layer
+                # active again on the next event-loop turn, not now, because
+                # what made the other layer active may not be finished:
+                # - a click in napari's layer list: Qt finishes the click
+                #   afterwards and would leave the clicked row selected;
+                # - "Load in viewer": the Viewer widget makes the loaded layer
+                #   active once the load returns, which would switch again and
+                #   ask a second time.
                 QTimer.singleShot(0, lambda: self._app_state.viewer_adapter.activate_layer(current_layer))
             self._refresh_create_layer_state()
             return
@@ -630,35 +627,16 @@ class ShapesAnnotation(QWidget):
         self._refresh_create_layer_state()
         self._open_existing_annotation_layer()
 
-    def _on_viewer_layer_inserted(self, event: object) -> None:
-        """Notice Shapes layers created or imported through napari's own UI."""
-        layer = getattr(event, "value", None)
-        if not isinstance(layer, Shapes):
-            return
-
-        # This hook lets Annotation react when the user creates or imports a
-        # Shapes layer through napari itself (a native Shapes layer).
-        # Spatiato-managed insertions are filtered out by the deferred
-        # `layer_bindings.get_binding(layer)` check in
-        # `_maybe_adopt_native_shapes_layer(...)`.
-        # Spatiato-managed shapes paths in `ViewerAdapter` call
-        # `_add_layer_to_viewer(self._viewer, layer)` before
-        # `self.register_shapes_layer(...)`. `_add_layer_to_viewer(...)` emits
-        # this raw insertion event, but Annotation should not adopt layers that
-        # were added by the ViewerAdapter. `QTimer.singleShot(0, ...)` queues the
-        # callback for the end of the current Qt event-loop turn, giving Spatiato
-        # time to register its own binding before we decide whether this is still
-        # an unbound native napari layer.
-        QTimer.singleShot(0, lambda layer=layer: self._maybe_adopt_native_shapes_layer(layer))
-
     def _maybe_adopt_native_shapes_layer(self, layer: object) -> None:
+        """Adopt a 2D Shapes layer the user created or imported through napari, from `unbound_layer_inserted`.
+
+        The adapter reports the layer once napari has finished inserting it,
+        while it is in the viewer and has no binding, so adopting it may
+        replace it, and cancelling the adoption may remove it.
+        """
         if not isinstance(layer, Shapes):
             return
-        if not self._viewer_contains_layer(layer):
-            return
-        if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
-            return
-        if getattr(layer, "ndim", 2) != 2:
+        if layer.ndim != 2:
             return
 
         sdata = self._app_state.sdata
@@ -671,13 +649,11 @@ class ShapesAnnotation(QWidget):
         self.shapes_target_change_requested.emit(create_target)
         if current_layer is not None and self._annotation_layer is current_layer:
             self._remove_pending_native_shapes_layer(layer)
-            if self._viewer_contains_layer(current_layer):
-                # Native file imports are inserted before Annotation can
-                # ask whether to discard. If the user cancels, remove that
-                # pending import and defer reactivation of the
-                # kept dirty annotation layer until napari finishes the
-                # insertion/removal event handling.
-                QTimer.singleShot(0, lambda: self._app_state.viewer_adapter.activate_layer(current_layer))
+            if self._app_state.viewer_adapter.is_layer_loaded(current_layer):
+                # napari made the pending import active when it inserted it,
+                # and removing it leaves no layer active. Make the kept
+                # annotation layer active again.
+                self._app_state.viewer_adapter.activate_layer(current_layer)
             self._refresh_create_layer_state()
             return
         if self._annotation_context.shapes_target != create_target:
@@ -685,7 +661,7 @@ class ShapesAnnotation(QWidget):
             # accept target changes; leave the native napari layer untouched.
             return
 
-        if not self._viewer_contains_layer(layer):
+        if not self._app_state.viewer_adapter.is_layer_loaded(layer):
             return
         if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
             return
@@ -694,21 +670,17 @@ class ShapesAnnotation(QWidget):
         self._adopt_native_shapes_layer(layer, shapes_name=shapes_name, coordinate_system=coordinate_system)
 
     def _remove_pending_native_shapes_layer(self, layer: Shapes) -> None:
-        if not self._viewer_contains_layer(layer):
+        adapter = self._app_state.viewer_adapter
+        if not adapter.is_layer_loaded(layer):
             return
-        if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
-            return
-
-        layers = getattr(self._viewer, "layers", None)
-        remove_layer = getattr(layers, "remove", None)
-        if not callable(remove_layer):
+        if adapter.layer_bindings.get_binding(layer) is not None:
             return
 
         # Removing the pending import is widget-owned cleanup after the user
         # cancels adoption, so suppress layer-removal/active-layer callbacks
         # that should not reset or switch the still-dirty annotation session.
         with self._suppress_widget_owned_layer_transition_callbacks():
-            remove_layer(layer)
+            adapter.remove_unbound_layer(layer)
 
     @contextmanager
     def _suppress_widget_owned_layer_transition_callbacks(self) -> Generator[None]:
@@ -729,15 +701,6 @@ class ShapesAnnotation(QWidget):
             yield
         finally:
             self._is_handling_widget_owned_registration = previous_registration_guard
-
-    def _viewer_contains_layer(self, layer: object) -> bool:
-        layers = getattr(self._viewer, "layers", None)
-        if layers is None:
-            return False
-        try:
-            return any(candidate is layer for candidate in layers)
-        except TypeError:
-            return False
 
     def _unique_new_shapes_name_for_native_layer(self, layer: Shapes) -> str:
         sdata = self._app_state.sdata
@@ -1240,25 +1203,27 @@ class ShapesAnnotation(QWidget):
         with QSignalBlocker(self.name_edit):
             self.name_edit.clear()
 
-    def _on_viewer_layer_removed(self, event: object) -> None:
+    def _on_shapes_layers_changed(self) -> None:
+        """End the session when its layer has left the viewer, from `shapes_layers_changed`.
+
+        The adapter emits the signal after it has unregistered a removed
+        shapes layer. The signal carries no layer, so this checks whether the
+        annotation layer is still in the viewer.
+        """
         # Coordinate-system and shapes-target changes can remove the annotation
         # layer programmatically through `_discard_annotation_layer(...)` or
         # `_close_clean_annotation_session(...)`; those paths own cleanup, so
-        # ignore the layer-removal event they emit. A removal from napari's
-        # layer list, and the Viewer's removal of a primary shapes layer after
+        # ignore the signal their removal causes. A removal from napari's layer
+        # list, and the Viewer's removal of a primary shapes layer after
         # `confirm_primary_shapes_layer_removal(...)`, rely on this handler for
         # the cleanup.
         if self._is_handling_widget_owned_layer_transition:
             return
 
-        layer = getattr(event, "value", None)
-        if layer is not self._annotation_layer:
+        layer = self._annotation_layer
+        if layer is None or self._app_state.viewer_adapter.is_layer_loaded(layer):
             return
 
-        # The adapter also listens for layer removals, but callback order is not
-        # part of the contract. Unregister defensively in case the widget
-        # observes this event first.
-        self._app_state.viewer_adapter.unregister_layer(layer)
         self._clear_annotation_state()
         self.shapes_target_change_requested.emit(_ShapesAnnotationTarget.create_new())
         self._refresh_create_layer_state()
@@ -1680,7 +1645,7 @@ class ShapesAnnotation(QWidget):
 
         Unlike ``try_close_edit_session()``, this changes no state, also when
         the user accepts: the Viewer removes the layer afterwards, and
-        ``_on_viewer_layer_removed()`` then ends the session. Closing the
+        ``_on_shapes_layers_changed()`` then ends the session. Closing the
         session here first would make that handler ignore the removal and
         leave the removed element as the target.
         """
