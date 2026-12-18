@@ -398,30 +398,44 @@ one labels or shapes element. Both follow the image card's pattern:
 
 ### How a row's intent reaches its napari layer
 
-Every control on a styled row, the eye, the × and the Fill checkbox, reaches
-the napari layer the row shows in the same three steps, and its result
-returns by another path:
+Every action on a row, its eye, its ×, its Fill checkbox or a click on the
+row, asks the same way. Its result returns by one of four ways back.
 
-1. The loaded list (`_StyledLayerList`) checks that the row still holds the
-   binding it was built for, and ignores the intent otherwise: the click may
-   come from a row that a reconcile has just replaced. It then sends the
-   intent with the row's spec, as `visibility_requested`, `remove_requested`
-   or `fill_requested`.
-2. The card adds the element name and sends the intent on, as
-   `styled_source_visibility_requested`, `styled_source_remove_requested` or,
-   on a shapes card only, `styled_source_fill_requested`. The Viewer widget
-   finds the card by that name.
-3. The Viewer widget resolves the live binding again, from the viewer and the
-   binding registry, and changes the layer through the adapter. It never
-   changes a row itself.
-4. The row shows the result once the layer has changed: a visibility change
-   through napari's own `visible` event, which each row follows directly,
-   without the adapter, the Viewer widget or the card; a removal or a Fill
-   change through the membership signal and the card's reconcile.
+Asking:
 
-A visibility change takes the short way back: the row follows its layer's
-`visible` event itself. A change made in napari's layer list takes only the
-last arrow.
+1. The row emits its intent. It changes nothing itself.
+2. Whoever built the row checks that the row still holds the binding it was
+   built for, and ignores the intent otherwise: it may come from a row that a
+   reconcile has just replaced. The card does this for the primary row, the
+   loaded list (`_StyledLayerList`) for the rows of the styled layers.
+3. The intent reaches the Viewer widget, which never changes a row itself.
+   - The eye, the × and Fill send an identity: the element name, which the
+     card adds, and for a styled row also the spec. A styled row's intent
+     arrives as `styled_source_visibility_requested`,
+     `styled_source_remove_requested` or, on a shapes card only,
+     `styled_source_fill_requested`; the primary row's as
+     `primary_visibility_requested` or `primary_remove_requested`. The Viewer
+     widget finds the card by the element name and resolves the live binding
+     again, from the viewer and the binding registry, before it changes the
+     layer.
+   - A click sends the binding itself, as `layer_activation_requested`.
+     There is no identity to resolve: making a layer active changes no
+     layer. The Viewer widget ignores the click when the binding is no longer
+     the one registered for its layer, for example because the layer was
+     removed and the card's refresh is still to come.
+
+The way back depends on the action:
+
+| Action | The Viewer widget | How the row learns the result |
+|---|---|---|
+| Eye | sets `layer.visible` on the live layer | itself, from its layer's `visible` event |
+| × | removes the live layer through the adapter; for a primary shapes layer, it asks first | it does not: the membership signal makes the card dispose the row |
+| Fill | restyles the live layer with `ensure_styled_shapes_loaded(..., fill=...)` | the membership signal rebuilds the row with the new binding |
+| Click | makes the layer active with `activate_layer` | it is told: after napari's active-layer event, `set_active` is called on it, through the Viewer widget and the card |
+
+**The eye: the short way back.** The row follows its layer's `visible` event
+itself, without the adapter, the Viewer widget or the card. A change made in
+napari's layer list takes only the last arrow.
 
 ```mermaid
 sequenceDiagram
@@ -442,8 +456,10 @@ sequenceDiagram
     Note over Row: update the eye button, without a reconcile of the card
 ```
 
-A Fill change takes the long way back, through the adapter and the membership
-signal, because it replaces the binding and so rebuilds the row:
+**Fill and the ×: the long way back.** A Fill change replaces the binding,
+which records the new fill, so it returns through the adapter's membership
+signal and the card's reconcile, which rebuilds the row. A removal returns
+the same way, except that the reconcile disposes the row instead:
 
 ```mermaid
 sequenceDiagram
@@ -470,26 +486,18 @@ sequenceDiagram
     Note over List: on any outcome that keeps the row, set the checkbox from binding.fill
 ```
 
-The whole round trip runs inside the click: Qt runs a signal's listeners
-inside `emit()`, so the row is rebuilt before the click returns.
+A Fill change runs its whole round trip inside the click on the checkbox: Qt
+runs a signal's listeners inside `emit()`, so the row is rebuilt before the
+click returns.
 
-A click on a row takes another path, the same for every row of the labels,
-shapes and image cards:
-
-1. The card, or its loaded list, checks that the row still holds the binding
-   it was built for, and sends that binding itself as
-   `layer_activation_requested`. There is no identity to resolve: making a
-   layer active changes no layer.
-2. The Viewer widget ignores the click when the binding is no longer the one
-   registered for its layer, for example because the layer was removed and
-   the card's refresh is still to come. Otherwise it calls `activate_layer`.
-3. The highlight returns through napari's active-layer event. The rows do not
-   follow it, because the active layer is viewer state, not a layer event.
-   The adapter forwards it as `active_layer_changed`, with the active layer
-   read by `get_active_layer`. The Viewer widget follows that signal and
-   passes the layer to every card with `set_active_layer`, and to each card
-   it builds. A card keeps the active layer, so a row built later is
-   highlighted too.
+**A click: the way back through napari's active layer.** The highlight
+returns through napari's active-layer event. The rows do not follow it,
+because the active layer is viewer state, not a layer event. The adapter
+forwards it as `active_layer_changed`, with the active layer read by
+`get_active_layer`. The Viewer widget follows that signal and passes the
+layer to every card with `set_active_layer`, and to each card it builds. A
+card keeps the active layer, so a row built later is highlighted too. A
+click takes this path on every row of the labels, shapes and image cards:
 
 ```mermaid
 sequenceDiagram
