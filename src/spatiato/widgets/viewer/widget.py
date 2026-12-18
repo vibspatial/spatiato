@@ -43,7 +43,7 @@ from spatiato.core.spatialdata import (
     get_spatialdata_points_options_for_coordinate_system_from_sdata,
     get_spatialdata_shapes_options_for_coordinate_system_from_sdata,
 )
-from spatiato.viewer.adapter import ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
+from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.viewer.points_styling import PointsLoadResult
 from spatiato.widgets.image_layer_row import (
     _normalized_color_or_none,
@@ -128,7 +128,6 @@ class ViewerWidget(QWidget):
         self.setObjectName("viewer_widget")
         apply_widget_surface(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
-        self._viewer = napari_viewer
         self._app_state = get_or_create_app_state(napari_viewer)
         self._experimental_tiled_points = _experimental_tiled_points_enabled(experimental_tiled_points)
         if self._experimental_tiled_points:
@@ -332,6 +331,9 @@ class ViewerWidget(QWidget):
         self._app_state.viewer_adapter.image_layers_changed.connect(self._on_image_layers_changed)
         self._app_state.viewer_adapter.labels_layers_changed.connect(self._on_labels_layers_changed)
         self._app_state.viewer_adapter.shapes_layers_changed.connect(self._on_shapes_layers_changed)
+        # The cards highlight the row of napari's active layer, whether a row
+        # click or napari's layer list made it active.
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
         self.refresh_from_sdata(self._app_state.sdata)
 
     def closeEvent(self, event: Any) -> None:
@@ -879,6 +881,8 @@ class ViewerWidget(QWidget):
             card.stack_remove_requested.connect(self._remove_image_stack_layer)
             card.stack_visibility_requested.connect(self._change_image_stack_visibility)
             card.stack_color_requested.connect(self._change_image_stack_color)
+            card.layer_activation_requested.connect(self._activate_card_layer)
+            card.set_active_layer(self._app_state.viewer_adapter.get_active_layer())
             row = _DisclosureElementWidget(
                 title=image_name,
                 object_name=f"viewer_widget_image_row_{image_name}",
@@ -956,7 +960,7 @@ class ViewerWidget(QWidget):
             )
 
     def _connect_card(self, card: _LabelsCardWidget | _ShapesCardWidget) -> None:
-        """Connect the intent signals of a labels or shapes card to their handlers.
+        """Connect the intent signals of a labels or shapes card to their handlers, and pass it the active layer.
 
         The handlers serve both card types, except the Fill handler, which only
         a shapes card has a signal for.
@@ -968,8 +972,10 @@ class ViewerWidget(QWidget):
         card.styled_source_remove_requested.connect(self._remove_styled_source)
         card.styled_sources_remove_all_requested.connect(self._remove_all_styled_sources)
         card.styled_source_visibility_requested.connect(self._change_styled_visibility)
+        card.layer_activation_requested.connect(self._activate_card_layer)
         if isinstance(card, _ShapesCardWidget):
             card.styled_source_fill_requested.connect(self._change_styled_shapes_fill)
+        card.set_active_layer(self._app_state.viewer_adapter.get_active_layer())
 
     def _rebuild_shapes_cards(
         self,
@@ -1236,6 +1242,24 @@ class ViewerWidget(QWidget):
             element_name=labels_name,
             coordinate_system=coordinate_system,
         )
+
+    def _on_active_layer_changed(self, active_layer: napari.layers.Layer | None) -> None:
+        """Highlight the row of napari's new active layer in every card."""
+        for card in (*self._image_cards, *self._labels_cards, *self._shape_cards):
+            card.set_active_layer(active_layer)
+
+    def _activate_card_layer(self, binding: BaseLayerBinding) -> None:
+        """Make the layer of a clicked row napari's active layer.
+
+        The card has checked that the row still holds `binding`. The click is
+        ignored when the binding is no longer registered for its layer, for
+        example because the layer was removed and the card's refresh is still
+        to come. napari's active-layer event then highlights the row.
+        """
+        adapter = self._app_state.viewer_adapter
+        if adapter.layer_bindings.get_binding(binding.layer) is not binding:
+            return
+        adapter.activate_layer(binding.layer)
 
     def _find_card(self, element_name: str) -> _LabelsCardWidget | _ShapesCardWidget | None:
         """Return the labels or shapes card of `element_name`.
