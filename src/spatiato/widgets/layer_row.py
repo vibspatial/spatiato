@@ -56,30 +56,37 @@ class _LayerRow(QWidget):
     must dispose this row and construct another one when the binding changes.
     Its label can change, with `set_display_label(...)`.
 
-    User actions never mutate the layer directly. Identity-free visibility and
-    removal intent returns to the owning widget, which binds its own identity
-    while connecting the signals. The owner validates the current live binding
-    before assigning ``layer.visible`` or requesting removal through
-    ``ViewerAdapter``. The same holds for added controls: a control emits
-    intent, and the owner, which connects its signals, mutates the layer.
+    The row only asks; its owner changes napari. Each user action emits an
+    intent signal without identity: the owner binds its own identity when it
+    connects the signal, checks the live binding, and only then acts. How the
+    row learns the result differs per action:
 
-    A successful property assignment causes napari to emit
-    ``layer.events.visible``. Every row bound to that layer receives the native
-    event, reads the accepted layer property, and refreshes its presentation.
-    Owners do not manually emit napari events or render a requested value as
-    though napari had already accepted it.
+    Eye (``visibility_change_requested``)
+        The owner assigns ``layer.visible``. napari then emits
+        ``layer.events.visible``, and every row bound to that layer reads the
+        accepted value and refreshes itself. Owners do not emit napari events,
+        or show a requested value as though napari had already accepted it.
 
-    Explicit presentation refreshes, with `refresh_presentation()`, are used for
-    no-op or rejected assignments, where no native property-change event may be
-    emitted. Presentation updates use ``QSignalBlocker`` where needed so
-    reflecting napari state cannot emit another user request.
+    Remove (``remove_requested``)
+        The owner removes the layer through ``ViewerAdapter``. The row shows
+        nothing for it: its owner disposes it once the layer is gone.
 
-    A left click on the row, outside its buttons and controls, emits
-    ``activation_requested``: the owner makes the layer napari's active layer.
-    The row does not follow napari's selection itself, because the active
-    layer is viewer state, not a layer event. The owner calls
-    `set_active(...)` whenever the active layer changes, and the row of the
-    active layer is highlighted.
+    Click on the row (``activation_requested``)
+        A left click outside the buttons and controls. The owner makes the
+        layer napari's active layer through ``ViewerAdapter``. Which layer is
+        active is not stored on any layer: napari keeps it in the viewer's
+        layer list, as ``viewer.layers.selection.active``, and the row has no
+        reference to the viewer. So the row is told: its owner calls
+        `set_active(...)` whenever napari's active layer changes.
+
+    Added controls
+        A control emits intent, and the owner, which connects its signals,
+        changes the layer.
+
+    When an assignment changes nothing or is rejected, napari may emit no
+    event, so the owner calls `refresh_presentation()`. Presentation updates
+    use ``QSignalBlocker`` where needed, so that showing napari's state never
+    emits another request.
     """
 
     remove_requested = Signal()
