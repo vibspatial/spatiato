@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Labels
 from qtpy.QtCore import QObject, Signal
 from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QLineEdit, QScrollArea
@@ -32,32 +33,25 @@ from spatiato.widgets.persistence.controls import TablePersistenceControls
 from spatiato.widgets.viewer.widget import ViewerWidget
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks = []
-
-    def connect(self, callback) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self, layers: list[Labels] | None = None) -> None:
         super().__init__(layers or [])
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
 
 
 class DummyViewer:
     def __init__(self, layers: list[Labels] | None = None) -> None:
         self.layers = DummyLayers(layers)
+
+    def add_layer(self, layer: Labels) -> Labels:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
 
 
 class _DeferredWorker(QObject):

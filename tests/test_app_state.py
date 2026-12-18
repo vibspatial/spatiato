@@ -4,6 +4,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 
 import spatiato._app_state as app_state_module
 import spatiato._interactive as interactive_module
@@ -28,31 +29,15 @@ from spatiato.widgets.object_classification.widget import ObjectClassificationWi
 from spatiato.widgets.viewer.widget import ViewerWidget
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
 
 class DummyWindow:

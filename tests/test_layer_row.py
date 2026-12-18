@@ -6,11 +6,14 @@ from html import unescape
 import numpy as np
 import pytest
 from napari.layers import Image, Labels, Points, Shapes
+from qtpy.QtCore import QPoint, Qt
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QCheckBox, QWidget
 
 from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.image_layer_row import _ImageLayerRow
 from spatiato.widgets.layer_row import _LayerRow
+from spatiato.widgets.shared_styles import WIDGET_SELECTION_COLOR
 
 
 def _labels_binding() -> LabelsLayerBinding:
@@ -257,3 +260,68 @@ def test_image_layer_row_is_a_layer_row_with_its_color_button_as_a_control(qtbot
     ]
     widgets = [row.visibility_button, row.color_button, row.remove_button]
     assert _tab_order(row, widgets) == widgets
+
+
+def test_layer_row_requests_activation_for_a_left_click_outside_its_buttons_and_controls(qtbot) -> None:
+    binding = _labels_binding()
+    row = _make_row(binding)
+    qtbot.addWidget(row)
+    checkbox = QCheckBox("Fill")
+    row.add_control(checkbox)
+    row.set_warning("Source `obs: celltype` is no longer available.")
+    row.show()
+    qtbot.waitExposed(row)
+    activations: list[str] = []
+    row.activation_requested.connect(lambda: activations.append("activate"))
+
+    qtbot.mouseClick(row.layer_label, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(row.warning_label, Qt.MouseButton.LeftButton)
+
+    assert activations == ["activate", "activate"]
+
+    # The buttons and controls take their own clicks, a right click is no
+    # click, and a press released outside the row is none either.
+    for widget in (row.visibility_button, checkbox, row.remove_button):
+        qtbot.mouseClick(widget, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(row.layer_label, Qt.MouseButton.RightButton)
+    qtbot.mousePress(row.layer_label, Qt.MouseButton.LeftButton)
+    qtbot.mouseRelease(row, Qt.MouseButton.LeftButton, pos=QPoint(row.width() + 10, row.height() + 10))
+
+    assert activations == ["activate", "activate"]
+    # The row only asks: it neither highlights itself nor changes the layer,
+    # also not for the click on its eye button.
+    assert not row.is_active
+    assert binding.layer.visible is True
+
+
+def test_layer_row_is_highlighted_only_while_it_is_active(qtbot) -> None:
+    # In a parent, as in a card: a window paints its own background differently.
+    container = QWidget()
+    container.setStyleSheet("QWidget { background: transparent; }")
+    qtbot.addWidget(container)
+    row = _make_row(_labels_binding())
+    row.setParent(container)
+    container.show()
+    qtbot.waitExposed(container)
+
+    def background_color() -> str:
+        # A point in the row's left margin, beside the eye button, as the
+        # parent paints it: a grab of the row itself always fills its background.
+        image = container.grab().toImage()
+        point = row.mapTo(container, QPoint(2, row.height() // 2)) * image.devicePixelRatio()
+        return QColor(image.pixel(point)).name()
+
+    assert not row.is_active
+    assert background_color() != WIDGET_SELECTION_COLOR
+
+    row.set_active(True)
+
+    assert row.is_active
+    assert background_color() == WIDGET_SELECTION_COLOR
+    assert row.layer_label.accessibleDescription() == "Active layer"
+
+    row.set_active(False)
+
+    assert not row.is_active
+    assert background_color() != WIDGET_SELECTION_COLOR
+    assert row.layer_label.accessibleDescription() == ""

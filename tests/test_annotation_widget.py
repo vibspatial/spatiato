@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from html import unescape
 from types import SimpleNamespace
 
 import numpy as np
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Shapes
 from qtpy.QtWidgets import QComboBox, QLabel
 from spatialdata import SpatialData
@@ -23,52 +23,25 @@ _SPACE_PAN_TIP_TEXT = (
 )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
+class ProxyActiveDummySelection(ActiveLayerSelection):
+    """A layer selection whose active layer reads back wrapped, as through napari's plugin proxy."""
 
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
-class DummySelection:
-    def __init__(self) -> None:
-        self.events = SimpleNamespace(active=DummyEventEmitter())
-        self._active: object | None = None
-
-    @property
-    def active(self) -> object | None:
-        return self._active
-
-    @active.setter
+    @ActiveLayerSelection.active.setter
     def active(self, layer: object | None) -> None:
-        self._active = layer
-        self.events.active.emit(layer)
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
-class ProxyActiveDummySelection(DummySelection):
-    @DummySelection.active.setter
-    def active(self, layer: object | None) -> None:
+        if layer is getattr(self._active, "__wrapped__", None):
+            return
         self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
         self.events.active.emit(layer)
 
 
 class DummyLayers(list):
-    def __init__(self, *, selection: DummySelection | None = None) -> None:
+    def __init__(self, *, selection: ActiveLayerSelection | None = None) -> None:
         super().__init__()
-        self.selection = DummySelection() if selection is None else selection
+        self.selection = ActiveLayerSelection() if selection is None else selection
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
 
     def remove(self, layer: object) -> None:

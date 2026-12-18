@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Image
 from qtpy.QtCore import QObject, Qt, Signal
 from qtpy.QtWidgets import QComboBox, QCompleter, QLabel, QWidget
@@ -24,23 +25,6 @@ def test_histogram_overlay_match_rejects_unknown_state() -> None:
         histogram_widget_module._HistogramOverlayMatch(state="stale")
 
 
-class DummyViewer:
-    pass
-
-
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[object] = []
-
-    def connect(self, callback) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyMouseDragEvent:
     def __init__(self, button=Qt.MouseButton.LeftButton) -> None:
         self._button = button
@@ -56,15 +40,12 @@ class DummyMouseDragEvent:
 class DummyLayers(list):
     def __init__(self, layers: list[object] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def remove(self, layer: object) -> None:
         super().remove(layer)
@@ -127,7 +108,7 @@ def tooltip_text(widget) -> str:
 
 
 def make_widget_with_sdata(qtbot, sdata: SpatialData) -> HistogramWidget:
-    viewer = DummyViewer()
+    viewer = LayerListDummyViewer()
     get_or_create_app_state(viewer).set_sdata(sdata)
     widget = HistogramWidget(viewer)
     qtbot.addWidget(widget)
@@ -247,7 +228,7 @@ def test_histogram_widget_instantiates_without_viewer(qtbot) -> None:
 
 
 def test_histogram_widget_attaches_to_shared_app_state(qtbot) -> None:
-    viewer = DummyViewer()
+    viewer = LayerListDummyViewer()
     app_state = get_or_create_app_state(viewer)
 
     widget = HistogramWidget(viewer)
