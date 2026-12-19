@@ -35,7 +35,6 @@ class _ShapesCardWidget(_ElementCardWidget):
     _binding_type = ShapesLayerBinding
     _object_names = _ElementCardObjectNames(
         card="viewer_widget_shapes_card_",
-        title="viewer_widget_shapes_card_title_",
         membership_warning="viewer_widget_shapes_membership_warning_",
         primary_container="viewer_widget_shapes_primary_container_",
         primary_load_button="viewer_widget_load_shapes_button_",

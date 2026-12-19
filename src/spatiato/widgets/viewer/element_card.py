@@ -23,12 +23,11 @@ from spatiato.core._color_source import ShapeColorSourceKind, TableColorSourceKi
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.layer_row import _LayerRow
 from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
+    SMALL_ACTION_BUTTON_STYLESHEET,
     WIDGET_WARNING_TEXT_COLOR,
     CompactComboBox,
     CompleterPopupLineEdit,
-    _ElidedLabel,
     build_input_control_stylesheet,
     create_form_label,
     format_tooltip,
@@ -36,7 +35,6 @@ from spatiato.widgets.shared_styles import (
 from spatiato.widgets.viewer._table_color_sources import ColorSourceKindEntry, LinkedTableColorSources
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec, _StyledLayerList
 from spatiato.widgets.viewer.styles import (
-    CARD_TITLE_STYLESHEET,
     DETAIL_PANEL_STYLESHEET,
     INPUT_CONTROL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
@@ -59,7 +57,6 @@ class _ElementCardObjectNames:
     """The object-name prefixes of a card's widgets; the element name is appended to each."""
 
     card: str
-    title: str
     membership_warning: str
     primary_container: str
     primary_load_button: str
@@ -187,12 +184,6 @@ class _ElementCardWidget(QFrame):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 
-        self.title_label = _ElidedLabel(element_name, self)
-        self.title_label.setObjectName(f"{object_names.title}{element_name}")
-        self.title_label.setStyleSheet(CARD_TITLE_STYLESHEET)
-        self.title_label.setMinimumHeight(36)
-        self.title_label.hide()
-
         self.membership_warning_label = QLabel()
         self.membership_warning_label.setObjectName(f"{object_names.membership_warning}{element_name}")
         self.membership_warning_label.setWordWrap(True)
@@ -220,9 +211,10 @@ class _ElementCardWidget(QFrame):
         self.primary_load_button.setObjectName(f"{object_names.primary_load_button}{element_name}")
         self.primary_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.primary_load_button.setMinimumHeight(28)
-        self.primary_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
+        self.primary_load_button.setStyleSheet(SMALL_ACTION_BUTTON_STYLESHEET)
         self.primary_load_button.clicked.connect(self._emit_primary_load_request)
-        self.primary_layout.addWidget(self.primary_load_button)
+        # At the width of its text, so that it reads as a button and not as an empty field.
+        self.primary_layout.addWidget(self.primary_load_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         linked_table_label = create_form_label("Linked table")
         self.linked_table_combo = CompactComboBox(minimum_contents_length=8)

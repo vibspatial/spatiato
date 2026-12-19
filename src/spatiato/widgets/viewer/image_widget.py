@@ -28,17 +28,15 @@ from spatiato.widgets.image_layer_row import (
     _solid_color_from_layer,
 )
 from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
+    SMALL_ACTION_BUTTON_STYLESHEET,
     WIDGET_WARNING_TEXT_COLOR,
     CompleterPopupLineEdit,
-    _ElidedLabel,
     build_input_control_stylesheet,
     format_tooltip,
 )
 from spatiato.widgets.viewer.styles import (
-    CARD_TITLE_STYLESHEET,
     DETAIL_PANEL_STYLESHEET,
     EMPTY_STATE_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
@@ -142,11 +140,6 @@ class _ImageCardWidget(QFrame):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
 
-        self.title_label = _ElidedLabel(image_name, self)
-        self.title_label.setObjectName(f"viewer_widget_image_card_title_{image_name}")
-        self.title_label.setStyleSheet(CARD_TITLE_STYLESHEET)
-        self.title_label.hide()
-
         mode_layout = QHBoxLayout()
         mode_layout.setContentsMargins(0, 0, 0, 0)
         mode_layout.setSpacing(16)
@@ -175,7 +168,7 @@ class _ImageCardWidget(QFrame):
         self.channel_panel.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.channel_panel.setVisible(False)
         channel_layout = QVBoxLayout(self.channel_panel)
-        channel_layout.setContentsMargins(24, 10, 0, 0)
+        channel_layout.setContentsMargins(0, 10, 0, 0)
         channel_layout.setSpacing(8)
 
         self.channel_section_label = QLabel("Channels")
@@ -239,7 +232,7 @@ class _ImageCardWidget(QFrame):
         self.channel_list_widget.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.channel_list_layout = QVBoxLayout(self.channel_list_widget)
         self.channel_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.channel_list_layout.setSpacing(6)
+        self.channel_list_layout.setSpacing(2)
         self.channel_scroll_area.setWidget(self.channel_list_widget)
         channel_layout.addWidget(self.channel_scroll_area)
 
@@ -247,7 +240,7 @@ class _ImageCardWidget(QFrame):
         self.stack_row_container.setObjectName(f"viewer_widget_stack_row_container_{image_name}")
         self.stack_row_container.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.stack_row_layout = QVBoxLayout(self.stack_row_container)
-        self.stack_row_layout.setContentsMargins(24, 10, 0, 0)
+        self.stack_row_layout.setContentsMargins(0, 10, 0, 0)
         self.stack_row_layout.setSpacing(0)
         self.stack_row_container.hide()
 
@@ -255,7 +248,7 @@ class _ImageCardWidget(QFrame):
         self.stack_load_button.setObjectName(f"viewer_widget_load_image_stack_button_{image_name}")
         self.stack_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stack_load_button.setMinimumHeight(28)
-        self.stack_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
+        self.stack_load_button.setStyleSheet(SMALL_ACTION_BUTTON_STYLESHEET)
         self.stack_load_button.setToolTip("")
 
         self.stack_load_button.clicked.connect(self._emit_stack_load_request)
@@ -269,7 +262,8 @@ class _ImageCardWidget(QFrame):
         layout.addWidget(self.channel_warning_label)
         layout.addWidget(self.channel_panel)
         layout.addWidget(self.stack_row_container)
-        layout.addWidget(self.stack_load_button)
+        # At the width of its text, as the load button of the labels and shapes cards.
+        layout.addWidget(self.stack_load_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self._refresh_overlay_availability()
         self._refresh_search_model()

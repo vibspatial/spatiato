@@ -20,7 +20,6 @@ class _LabelsCardWidget(_ElementCardWidget):
     _binding_type = LabelsLayerBinding
     _object_names = _ElementCardObjectNames(
         card="viewer_widget_labels_card_",
-        title="viewer_widget_labels_card_title_",
         membership_warning="viewer_widget_labels_membership_warning_",
         primary_container="viewer_widget_labels_primary_container_",
         primary_load_button="viewer_widget_load_labels_button_",
