@@ -190,6 +190,7 @@ class _ElementCardWidget(QFrame):
         self.title_label = _ElidedLabel(element_name, self)
         self.title_label.setObjectName(f"{object_names.title}{element_name}")
         self.title_label.setStyleSheet(CARD_TITLE_STYLESHEET)
+        self.title_label.setMinimumHeight(36)
         self.title_label.hide()
 
         self.membership_warning_label = QLabel()
@@ -202,6 +203,10 @@ class _ElementCardWidget(QFrame):
         form_layout.setContentsMargins(0, 0, 0, 0)
         form_layout.setHorizontalSpacing(8)
         form_layout.setVerticalSpacing(6)
+        # Stretch the fields to the card's width. The default differs per platform:
+        # on macOS fields keep their size hint, and the primary layer row, whose
+        # label has no width of its own, would shrink to its buttons.
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
         primary_label = create_form_label("Primary layer")
         self.primary_container = QWidget()

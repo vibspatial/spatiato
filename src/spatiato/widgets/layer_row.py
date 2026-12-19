@@ -22,15 +22,17 @@ from spatiato.widgets.shared_styles import (
     format_tooltip,
 )
 
-_VISIBILITY_BUTTON_STYLESHEET = (
-    "QToolButton {"
+# The eye and remove buttons are flat until hovered. The style also replaces
+# napari's padding of a push button, which would make the row taller.
+_ROW_BUTTON_STYLESHEET = (
+    "QToolButton, QPushButton {"
     "background: transparent; "
     "border: 1px solid transparent; "
     "border-radius: 5px; "
     "padding: 2px;}"
-    f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; "
+    f"QToolButton:hover, QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; "
     f"border-color: {WIDGET_BORDER_COLOR}; }}"
-    f"QToolButton:focus {{ border-color: {WIDGET_TEXT_COLOR}; }}"
+    f"QToolButton:focus, QPushButton:focus {{ border-color: {WIDGET_TEXT_COLOR}; }}"
 )
 
 # The dynamic property that marks the row of napari's active layer.
@@ -133,7 +135,7 @@ class _LayerRow(QWidget):
         self.visibility_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.visibility_button.setFixedSize(28, 22)
         self.visibility_button.setIconSize(QSize(16, 16))
-        self.visibility_button.setStyleSheet(_VISIBILITY_BUTTON_STYLESHEET)
+        self.visibility_button.setStyleSheet(_ROW_BUTTON_STYLESHEET)
 
         self.layer_label = _ElidedLabel(display_label, self)
         self.layer_label.setObjectName(f"{prefix}_label")
@@ -146,7 +148,8 @@ class _LayerRow(QWidget):
         self.remove_button = QPushButton("×")
         self.remove_button.setObjectName(f"{prefix}_remove_button")
         self.remove_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.remove_button.setFixedWidth(28)
+        self.remove_button.setFixedSize(28, 22)
+        self.remove_button.setStyleSheet(_ROW_BUTTON_STYLESHEET)
         self.remove_button.clicked.connect(lambda _checked=False: self.remove_requested.emit())
         self._apply_accessibility_label()
 

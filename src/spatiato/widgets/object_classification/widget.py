@@ -230,6 +230,8 @@ class ObjectClassificationWidget(QWidget):
 
         selector_layout = QFormLayout()
         selector_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Stretch the fields on every platform: macOS's default keeps them at their size hint.
+        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
         self.coordinate_system_combo = CompactComboBox()

@@ -33,10 +33,14 @@ WIDGET_TEXT_MUTED_COLOR = "#aeb6c2"
 WIDGET_TEXT_SECONDARY_COLOR = "#d4d9e2"
 WIDGET_DISABLED_TEXT_COLOR = "#7f8794"
 WIDGET_DISABLED_BORDER_COLOR = "#414651"
-WIDGET_ACCENT_COLOR = "#9b7bea"
-WIDGET_ACCENT_SOFT_COLOR = "#3c3450"
-WIDGET_ACCENT_BORDER_COLOR = "#b196f3"
-WIDGET_SELECTION_COLOR = "#4b3f63"
+# The accent is the blue of napari's dark theme (its `current` color), so that
+# a selection looks as it does in napari's layer list.
+WIDGET_ACCENT_COLOR = "#4560c4"
+# The accent at 30% over `WIDGET_PANEL_COLOR`.
+WIDGET_ACCENT_SOFT_COLOR = "#364163"
+# napari's `lighten(current, 20)`, the border of the focused row in napari's layer list.
+WIDGET_ACCENT_BORDER_COLOR = "#6382f3"
+WIDGET_SELECTION_COLOR = WIDGET_ACCENT_COLOR
 WIDGET_PRESSED_COLOR = "#454a55"
 WIDGET_SUCCESS_COLOR = "#70c98a"
 WIDGET_SUCCESS_HOVER_COLOR = "#83d99b"
@@ -542,7 +546,6 @@ class _ElidedLabel(QLabel):
         self._full_text = text
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(0)
-        self.setMinimumHeight(36)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._update_elided_text()
 
