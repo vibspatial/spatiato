@@ -751,7 +751,7 @@ search, for the changed table only.
   [`tests/test_layer_row.py`](../../tests/test_layer_row.py),
   [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py) and, for
   the Viewer widget together with Shapes Annotation,
-  [`tests/test_multi_widget_backed_zarr.py`](../../tests/test_multi_widget_backed_zarr.py).
+  [`tests/integration/test_viewer_and_shapes_annotation.py`](../../tests/integration/test_viewer_and_shapes_annotation.py).
   The removal participant is tested in
   [`tests/test_app_state.py`](../../tests/test_app_state.py),
   [`tests/test_annotation_widget.py`](../../tests/test_annotation_widget.py) and

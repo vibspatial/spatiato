@@ -46,6 +46,25 @@ Run the tests in parallel:
 .venv/bin/pytest -q -n auto
 ```
 
+### Where a test goes
+
+- A test of one widget or one module goes in `tests/`, in the module of the
+  code it tests.
+- A test that drives two or more widgets together, or a user flow across them,
+  goes in [`tests/integration/`](../../tests/integration/). It belongs in the
+  module for the feature those widgets share, for example the table state
+  shared by the table workflows, or the shapes layers shared by the Viewer
+  widget and Shapes Annotation. A feature without a module gets a new one,
+  rather than joining a module about another feature.
+- Fakes and helpers that several test modules use live in `tests/_*.py`
+  modules, such as `tests/_napari_fakes.py`.
+
+Run only the integration tests with:
+
+```bash
+.venv/bin/pytest -q -n auto tests/integration
+```
+
 ### Real-OpenGL renderer qualification
 
 The tiled-points renderer has one opt-in test on a real canvas,

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from _napari_fakes import AutoActivatingDummyViewer, NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
+from _napari_layer_list import click_layer_list_row, is_selected_in_napari_and_layer_list, show_layer_list
 from _shapes_regression_fixtures import (
     TRIANGULATION_REGRESSION_FAILED_MOVE_COORDINATE,
     TRIANGULATION_REGRESSION_HOLE_ANCHOR_INDICES,
@@ -21,6 +22,7 @@ from _shapes_regression_fixtures import (
     make_triangulation_regression_pre_drag_vertices,
 )
 from matplotlib.colors import to_rgba
+from napari.components import ViewerModel
 from napari.layers import Image, Points, Shapes
 from napari.layers.base._base_constants import ActionType
 from napari.layers.shapes._shapes_constants import Mode
@@ -520,6 +522,15 @@ def test_shapes_annotation_widget_follows_the_active_layer_through_the_viewer_ad
     assert routed_layers == [layer]
 
 
+def test_shapes_annotation_widget_connects_to_no_napari_layer_list_event(qtbot) -> None:
+    viewer = NonActivatingDummyViewer()
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+
+    # The widget follows the layer list through the viewer adapter's signals.
+    for emitter in (viewer.layers.events.inserted, viewer.layers.events.removed, viewer.layers.events.reordered):
+        assert all(getattr(callback, "__self__", None) is not widget for callback in emitter._callbacks)
+
+
 def test_shapes_annotation_widget_active_layer_event_routes_to_placeholder(qtbot, monkeypatch) -> None:
     viewer = NonActivatingDummyViewer()
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -916,6 +927,51 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_ca
     assert "_drag_modes" not in vars(other_layer)
     assert widget.save_shapes_button.isEnabled() is True
     assert widget.create_holes_button.isEnabled() is True
+
+
+def test_shapes_annotation_widget_layer_list_click_dirty_cancel_keeps_the_old_row_selected(
+    qtbot,
+    monkeypatch,
+    sdata_blobs: SpatialData,
+) -> None:
+    sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
+    viewer = ViewerModel()
+    layer_list = show_layer_list(qtbot, viewer)
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+
+    widget._test_parent.shapes_combo.setCurrentIndex(
+        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
+    )
+    first_layer = widget._annotation_layer
+    assert isinstance(first_layer, Shapes)
+    _add_polygon(first_layer, offset=100)
+    assert widget._annotation_layer_has_unsaved_changes() is True
+    discard_contexts: list[str] = []
+
+    def cancel_discard(*, reason: str) -> bool:
+        discard_contexts.append(reason)
+        return False
+
+    monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
+
+    # napari makes a layer active when it inserts it, so loading the other
+    # element asks once already.
+    other_layer = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global").layer
+    assert discard_contexts == ["shapes_target"]
+    qtbot.waitUntil(lambda: is_selected_in_napari_and_layer_list(viewer, layer_list, first_layer))
+
+    click_layer_list_row(layer_list, other_layer)
+
+    # The click makes the other layer active while Qt is still handling it.
+    # The widget makes the first layer active again only after Qt has
+    # finished the click, so the list highlights the first layer as well.
+    assert discard_contexts == ["shapes_target", "shapes_target"]
+    qtbot.waitUntil(lambda: is_selected_in_napari_and_layer_list(viewer, layer_list, first_layer))
+    assert widget._annotation_layer is first_layer
+    assert widget._annotation_session is not None
+    assert widget._annotation_session.shapes_name == "blobs_polygons"
 
 
 def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_confirm_adopts_layer(
@@ -5202,21 +5258,27 @@ def test_shapes_annotation_widget_manual_existing_layer_deletion_resets_selector
     assert widget.save_shapes_button.isEnabled() is False
 
 
-def test_shapes_annotation_widget_removal_listener_defensively_unregisters_annotation_layer(
+def test_shapes_annotation_widget_ends_the_session_when_its_layer_is_removed_from_a_napari_viewer(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = NonActivatingDummyViewer()
+    viewer = ViewerModel()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
-    layer = viewer.layers[0]
+    layer = widget._annotation_layer
+    assert layer is not None
 
-    widget._on_viewer_layer_removed(SimpleNamespace(value=layer))
+    # The widget hears of the removal from the adapter's
+    # `shapes_layers_changed`, after the adapter has unregistered the layer.
+    viewer.layers.remove(layer)
 
+    assert list(viewer.layers) == []
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is None
     assert widget._annotation_layer is None
-    assert widget._annotation_shapes_name is None
-    assert widget._annotation_coordinate_system is None
+    assert widget._annotation_session is None
+    assert (
+        widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
+    )
     assert widget.name_edit.isEnabled() is True
     assert widget.create_layer_button.isEnabled() is True
     assert widget.save_shapes_button.isEnabled() is False
@@ -5266,12 +5328,10 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
 
     viewer.add_layer(native_layer)
 
-    # Native adoption is deferred from the layer-inserted event with
-    # `QTimer.singleShot(0, ...)`:
-    # napari inserts layer -> layers.events.inserted emitted ->
-    # `_on_viewer_layer_inserted(...)` -> `QTimer.singleShot(0, ...)` ->
-    # later `_maybe_adopt_native_shapes_layer(...)`. The adopted layer should
-    # also be the Spatiato replacement, not the original plain napari Shapes layer.
+    # The adapter reports the native layer one event-loop turn after napari
+    # inserts it, as `unbound_layer_inserted`, so adoption waits that turn
+    # too. The adopted layer should also be the Spatiato replacement, not the
+    # original plain napari Shapes layer.
     qtbot.waitUntil(
         lambda: (
             widget._annotation_session is not None
@@ -5312,6 +5372,29 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
     assert hasattr(adopted_layer, _SHAPES_EDGE_COLOR_SYNC_CALLBACK_ATTR)
     assert widget.create_layer_button.isEnabled() is False
     assert widget.save_shapes_button.isEnabled() is False
+
+
+def test_shapes_annotation_widget_adopts_a_native_shapes_layer_added_to_a_napari_viewer(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = ViewerModel()
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    native_layer = Shapes([], shape_type="polygon", name="native_shapes")
+
+    # napari makes the layer active only after its `inserted` event. Adoption
+    # replaces the layer, so it has to wait until napari has finished.
+    viewer.add_layer(native_layer)
+
+    qtbot.waitUntil(lambda: widget._annotation_layer is not None)
+    adopted_layer = widget._annotation_layer
+    assert adopted_layer is not native_layer
+    assert list(viewer.layers) == [adopted_layer]
+    assert viewer.layers.selection.active is adopted_layer
+    assert widget._annotation_session is not None
+    assert widget._annotation_session.shapes_name == "native_shapes"
 
 
 def test_shapes_annotation_widget_saves_adopted_native_nonempty_shapes_layer(
@@ -5522,10 +5605,18 @@ def test_shapes_annotation_widget_native_adoption_cancel_removes_pending_import_
         return False
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
+    # Connected after the widget, so it reads the active layer as soon as the
+    # adoption has returned.
+    active_after_adoption: list[object] = []
+    widget.app_state.viewer_adapter.unbound_layer_inserted.connect(
+        lambda _layer: active_after_adoption.append(viewer.layers.selection.active)
+    )
 
     viewer.add_layer(native_layer)
 
-    qtbot.waitUntil(lambda: native_layer not in viewer.layers and viewer.layers.selection.active is annotation_layer)
+    qtbot.waitUntil(lambda: active_after_adoption != [])
+    assert active_after_adoption == [annotation_layer]
+    assert native_layer not in viewer.layers
     assert confirm_calls == ["shapes_target"]
     assert widget._annotation_layer is annotation_layer
     assert widget._annotation_session is not None

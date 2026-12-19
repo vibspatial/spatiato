@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from _napari_fakes import ActiveLayerSelection, EventEmitter
+from loguru import logger
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
 from napari.layers import Image, Labels, Points, Shapes
@@ -819,6 +820,143 @@ def test_viewer_adapter_returns_the_active_layer_inside_napari_plugin_proxy() ->
 
     assert adapter.get_active_layer() is None
     assert ViewerAdapter().get_active_layer() is None
+
+
+def test_viewer_adapter_reports_an_unbound_layer_once_napari_has_finished_inserting_it(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[tuple[object, object]] = []
+    adapter.unbound_layer_inserted.connect(lambda layer: reports.append((layer, adapter.get_active_layer())))
+    layer = Shapes([], name="native")
+
+    viewer.add_layer(layer)
+
+    # napari makes the layer active only after its `inserted` event, so the report waits one turn.
+    assert reports == []
+    qtbot.waitUntil(lambda: reports != [])
+    qtbot.wait(10)
+    assert len(reports) == 1
+    reported_layer, active_layer = reports[0]
+    assert reported_layer is layer
+    assert active_layer is layer
+
+
+def test_viewer_adapter_reports_an_unbound_layer_inside_napari_plugin_proxy(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer))
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+    # The proxy wraps a napari `Shapes` layer read through it; the report carries the layer itself.
+    layer = Shapes([], name="native")
+
+    viewer.add_layer(layer)
+
+    qtbot.waitUntil(lambda: reports != [])
+    assert len(reports) == 1
+    assert reports[0] is layer
+
+
+def test_viewer_adapter_does_not_report_a_layer_it_loads(qtbot, sdata_blobs) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+
+    # The adapter adds the layer to the viewer before it registers it, in the same call.
+    result = adapter.ensure_shapes_loaded(sdata_blobs, "blobs_polygons", "global")
+    qtbot.wait(10)
+
+    assert result.created is True
+    assert reports == []
+
+
+def test_viewer_adapter_does_not_report_a_layer_removed_or_registered_before_the_next_turn(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+    removed_layer = Shapes([], name="removed")
+    registered_layer = Shapes([], name="registered")
+
+    viewer.add_layer(removed_layer)
+    viewer.layers.remove(removed_layer)
+    viewer.add_layer(registered_layer)
+    adapter.register_shapes_layer(registered_layer, shapes_name="registered")
+    qtbot.wait(10)
+
+    assert reports == []
+
+
+def test_viewer_adapter_is_layer_loaded_follows_the_viewer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="native")
+
+    assert adapter.is_layer_loaded(layer) is False
+    viewer.add_layer(layer)
+    assert adapter.is_layer_loaded(layer) is True
+    viewer.layers.remove(layer)
+    assert adapter.is_layer_loaded(layer) is False
+    assert ViewerAdapter().is_layer_loaded(layer) is False
+
+
+def test_viewer_adapter_removes_an_unbound_layer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    kept_layer = Shapes([], name="kept")
+    removed_layer = Shapes([], name="removed")
+    viewer.add_layer(kept_layer)
+    viewer.add_layer(removed_layer)
+
+    adapter.remove_unbound_layer(removed_layer)
+
+    assert list(viewer.layers) == [kept_layer]
+
+
+@pytest.fixture
+def adapter_log_messages() -> Iterator[list[tuple[str, str]]]:
+    """Collect the level and the message of each record the viewer adapter module logs, at every level."""
+    messages: list[tuple[str, str]] = []
+    sink_id = logger.add(
+        lambda message: messages.append((message.record["level"].name, message.record["message"])),
+        level="DEBUG",
+        filter=lambda record: record["name"] == adapter_module.__name__,
+    )
+    try:
+        yield messages
+    finally:
+        logger.remove(sink_id)
+
+
+def test_viewer_adapter_logs_a_removed_layer_without_a_binding_at_debug_level(
+    adapter_log_messages: list[tuple[str, str]],
+) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="native_regions")
+    viewer.add_layer(layer)
+
+    # A layer without a binding, here one the user made in napari, is normal.
+    viewer.layers.remove(layer)
+
+    assert adapter.is_layer_loaded(layer) is False
+    assert adapter_log_messages == [
+        ("DEBUG", "Removed napari layer `native_regions` had no matching Spatiato layer binding.")
+    ]
+
+
+def test_viewer_adapter_refuses_to_remove_a_bound_layer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="cells")
+    viewer.add_layer(layer)
+    binding = adapter.register_shapes_layer(layer, shapes_name="cells")
+
+    with pytest.raises(ValueError, match="has a Spatiato binding"):
+        adapter.remove_unbound_layer(layer)
+
+    assert list(viewer.layers) == [layer]
+    assert adapter.layer_bindings.get_binding(layer) is binding
 
 
 def test_viewer_adapter_finds_registered_labels_layer(sdata_blobs) -> None:

@@ -1206,9 +1206,9 @@ class ViewerAdapter(QObject):
         had_shapes_binding = _is_shapes_binding(binding)
         removed_binding = self.unregister_layer(layer)
         if removed_binding is None:
-            logger.warning(
-                "Removed napari layer `%s` had no matching Spatiato layer binding.", getattr(layer, "name", layer)
-            )
+            # Not a problem: a layer the user made in napari has no binding, nor
+            # one Spatiato replaces or removes before registering it.
+            logger.debug("Removed napari layer `{}` had no matching Spatiato layer binding.", layer.name)
         if had_primary_labels_semantics:
             self.primary_labels_layers_changed.emit()
         if had_usable_image_semantics:
