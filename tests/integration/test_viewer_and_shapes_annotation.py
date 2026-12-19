@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from _napari_fakes import AutoActivatingDummyViewer, SilentInsertDummyLayers
 from _napari_layer_list import click_layer_list_row, is_selected_in_napari_and_layer_list, show_layer_list
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
@@ -22,32 +21,12 @@ from spatiato.widgets.annotation.widget import AnnotationWidget
 from spatiato.widgets.viewer.widget import ViewerWidget
 
 
-class _NapariLikeLayers(SilentInsertDummyLayers):
-    """A layer list that, as napari's, reports an inserted layer in `events.inserted` and makes it active."""
-
-    def insert(self, index: int, layer: object) -> None:
-        super().insert(index, layer)
-        self.events.inserted.emit(layer)
-        self.selection.active = layer
-
-
-class _NapariLikeViewer(AutoActivatingDummyViewer):
-    """A viewer that, as napari does, makes a newly added or inserted layer active.
-
-    Shapes Annotation learns which layer is active only from
-    `layers.selection.events.active`, through the adapter.
-    """
-
-    def __init__(self) -> None:
-        self.layers = _NapariLikeLayers()
-
-
 def _show_viewer_and_annotation(
     qtbot,
     sdata: SpatialData,
-) -> tuple[_NapariLikeViewer, ViewerWidget, AnnotationWidget]:
-    """Show `sdata` in a Viewer widget and an Annotation widget that share one napari-like viewer."""
-    viewer = _NapariLikeViewer()
+) -> tuple[ViewerModel, ViewerWidget, AnnotationWidget]:
+    """Show `sdata` in a Viewer widget and an Annotation widget that share one napari viewer."""
+    viewer = ViewerModel()
     get_or_create_app_state(viewer).set_sdata(sdata)
     viewer_widget = ViewerWidget(viewer)
     qtbot.addWidget(viewer_widget)
@@ -429,8 +408,7 @@ def test_shapes_annotation_keeps_an_imported_csv_through_cancelled_switches_in_a
 
     After each cancel, the annotation layer is active again, in napari and in
     its layer list, and its edits are still unsaved. Most steps also have a
-    focused test; this one checks that they hold one after the other, on
-    napari's own layer list instead of a fake.
+    focused test; this one checks that they hold one after the other.
     """
     backed_sdata_blobs.shapes["other_polygons"] = backed_sdata_blobs.shapes["blobs_polygons"].copy()
     csv_path = tmp_path / "spatiato_dummy_regions.csv"

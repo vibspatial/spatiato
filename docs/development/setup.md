@@ -56,6 +56,11 @@ Run the tests in parallel:
   shared by the table workflows, or the shapes layers shared by the Viewer
   widget and Shapes Annotation. A feature without a module gets a new one,
   rather than joining a module about another feature.
+- An integration test runs on napari's own `ViewerModel`, not on a fake
+  viewer: it checks our assumptions about napari, which a fake would build in.
+  A `ViewerModel` needs no OpenGL, and napari's Qt layer list can show its
+  layers when a test clicks them. A unit test may use a fake, to isolate one
+  widget or to set up a case that is hard to reach in napari.
 - Fakes and helpers that several test modules use live in `tests/_*.py`
   modules, such as `tests/_napari_fakes.py`.
 

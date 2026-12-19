@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import numpy as np
 import pandas as pd
 import pytest
-from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
+from napari.components import ViewerModel
 from napari.layers import Labels
 from qtpy.QtCore import QObject, Qt, Signal
 from qtpy.QtWidgets import QCheckBox
@@ -40,36 +38,6 @@ from spatiato.widgets.object_classification.controller import CLASSIFIER_CONFIG_
 from spatiato.widgets.object_classification.widget import ObjectClassificationWidget
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
-
-
-class _Layers(list):
-    def __init__(self) -> None:
-        super().__init__()
-        self.selection = ActiveLayerSelection()
-        self.events = SimpleNamespace(
-            inserted=EventEmitter(),
-            removed=EventEmitter(),
-            reordered=EventEmitter(),
-        )
-
-    def insert(self, index: int, layer: object) -> None:
-        # Napari's layer list emits `inserted`; `list.insert` emits nothing.
-        super().insert(index, layer)
-        self.events.inserted.emit(layer)
-
-    def remove(self, layer: object) -> None:
-        super().remove(layer)
-        self.events.removed.emit(layer)
-
-
-class _Viewer:
-    def __init__(self) -> None:
-        self.layers = _Layers()
-
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        return layer
 
 
 class _DeferredWorker(QObject):
@@ -176,7 +144,7 @@ def test_mixed_table_mutations_share_dirty_controls_and_round_trip_declared_comp
     backed_sdata_blobs: SpatialData,
 ) -> None:
     """One shared write persists mixed producer state and cleans every bound control."""
-    viewer = _Viewer()
+    viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     spatial_query = SpatialQuery(viewer)
@@ -269,7 +237,7 @@ def test_feature_acknowledgement_preserves_other_and_newer_dirty_components(
     backed_sdata_blobs: SpatialData,
 ) -> None:
     """A persisted Feature Extraction acknowledgement cannot clean another producer or a newer token."""
-    viewer = _Viewer()
+    viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     spatial_query = SpatialQuery(viewer)
@@ -343,7 +311,7 @@ def test_shared_reload_is_guarded_then_adopted_once_by_all_bound_workflows(
     backed_sdata_blobs: SpatialData,
 ) -> None:
     """A reload waits for Feature Extraction's job, then prepares every workflow once and publishes one ``reloaded`` event."""
-    viewer = _Viewer()
+    viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     spatial_query = SpatialQuery(viewer)
@@ -477,7 +445,7 @@ def test_later_object_classification_styling_wins_on_shared_primary_labels_layer
     )
     table.uns[USER_CLASS_COLORS_KEY] = ["#ff0000"]
 
-    viewer = _Viewer()
+    viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     object_classification = ObjectClassificationWidget(viewer)
@@ -535,7 +503,7 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
         categories=[1, 2],
     )
 
-    viewer = _Viewer()
+    viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     viewer_widget = ViewerWidget(viewer)
