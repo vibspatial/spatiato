@@ -35,6 +35,7 @@ from spatiato.widgets.shared_styles import (
     CompleterPopupLineEdit,
     build_input_control_stylesheet,
     format_tooltip,
+    set_small_text,
 )
 from spatiato.widgets.viewer.styles import (
     ELEMENT_CARD_STYLESHEET,
@@ -175,6 +176,7 @@ class _ImageCardWidget(QFrame):
         self.channel_section_label = QLabel("Channels")
         self.channel_section_label.setObjectName(f"viewer_widget_channel_section_label_{image_name}")
         self.channel_section_label.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+        set_small_text(self.channel_section_label)
         channel_layout.addWidget(self.channel_section_label)
 
         self.channel_search_input = CompleterPopupLineEdit()
@@ -202,11 +204,13 @@ class _ImageCardWidget(QFrame):
         self.selected_count_label = QLabel("0 channels")
         self.selected_count_label.setObjectName(f"viewer_widget_selected_channel_count_{image_name}")
         self.selected_count_label.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+        set_small_text(self.selected_count_label)
 
         self.remove_all_channels_button = QPushButton("Remove all")
         self.remove_all_channels_button.setObjectName(f"viewer_widget_remove_all_channels_button_{image_name}")
         self.remove_all_channels_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_all_channels_button.setStyleSheet(SUBSECTION_BUTTON_STYLESHEET)
+        set_small_text(self.remove_all_channels_button)
         self.remove_all_channels_button.setToolTip(format_tooltip("Remove all overlay channels for this image"))
         self.remove_all_channels_button.setVisible(False)
 

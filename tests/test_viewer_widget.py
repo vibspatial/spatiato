@@ -426,6 +426,38 @@ def test_elided_tool_button_only_shows_tooltip_when_text_is_truncated(qtbot, mon
     assert "..." in button.text() or "\u2026" in button.text()
 
 
+def test_elided_label_elides_again_when_its_font_grows(qtbot) -> None:
+    label = _ElidedLabel("blobs_multiscale_image")
+    qtbot.addWidget(label)
+    label.setFixedWidth(label.fontMetrics().horizontalAdvance("blobs_multiscale_image") + 8)
+    label.show()
+    assert label.text() == "blobs_multiscale_image"
+
+    # As when napari's font size setting grows: the width stays, the font changes.
+    font = label.font()
+    font.setPointSizeF(font.pointSizeF() * 2)
+    label.setFont(font)
+
+    assert "\u2026" in label.text()
+    assert label.toolTip() != ""
+
+
+def test_elided_tool_button_elides_again_when_its_font_grows(qtbot) -> None:
+    button = _ElidedToolButton("blobs_image")
+    qtbot.addWidget(button)
+    # The button leaves 42 px of its width for the chevron and the padding.
+    button.setFixedWidth(button.fontMetrics().horizontalAdvance("blobs_image") + 42 + 8)
+    button.show()
+    assert button.text() == "blobs_image"
+
+    font = button.font()
+    font.setPointSizeF(font.pointSizeF() * 2)
+    button.setFont(font)
+
+    assert "\u2026" in button.text()
+    assert button.toolTip() != ""
+
+
 def test_viewer_disclosure_toggle_uses_compact_metrics(qtbot) -> None:
     section = _CollapsibleSectionWidget(
         title="Images",

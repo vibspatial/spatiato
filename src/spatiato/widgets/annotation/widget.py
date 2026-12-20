@@ -27,7 +27,7 @@ from spatiato.widgets.shared_styles import (
     WIDGET_MIN_WIDTH,
     CompactComboBox,
     apply_scroll_content_surface,
-    apply_widget_surface,
+    apply_widget_root_style,
     build_input_control_stylesheet,
     create_form_label,
     create_header_logo,
@@ -119,7 +119,7 @@ class AnnotationWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("annotation_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
 
         self._app_state = get_or_create_app_state(napari_viewer)

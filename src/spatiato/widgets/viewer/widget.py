@@ -55,7 +55,7 @@ from spatiato.widgets.shared_styles import (
     CompactComboBox,
     StatusCardKind,
     apply_scroll_content_surface,
-    apply_widget_surface,
+    apply_widget_root_style,
     create_form_label,
     create_header_logo,
     format_feedback_identifier,
@@ -130,7 +130,7 @@ class ViewerWidget(QWidget):
     ) -> None:
         super().__init__()
         self.setObjectName("viewer_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
         self._app_state = get_or_create_app_state(napari_viewer)
         self._experimental_tiled_points = _experimental_tiled_points_enabled(experimental_tiled_points)

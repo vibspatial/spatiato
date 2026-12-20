@@ -76,7 +76,7 @@ from spatiato.widgets.shared_styles import (
     WIDGET_WARNING_TEXT_COLOR,
     CompactComboBox,
     apply_scroll_content_surface,
-    apply_widget_surface,
+    apply_widget_root_style,
     build_input_control_stylesheet,
     create_form_label,
     create_header_logo,
@@ -122,7 +122,6 @@ _FEATURE_HINT_INFO_STYLESHEET = (
     f"border: 1px solid {_FEATURE_HINT_INFO_PALETTE['border']}; "
     "border-radius: 8px; "
     f"color: {_FEATURE_HINT_INFO_PALETTE['text']}; "
-    "font-size: 12px; "
     "font-weight: 500; "
     "padding: 6px 8px;}"
 )
@@ -132,7 +131,6 @@ _FEATURE_HINT_WARNING_STYLESHEET = (
     f"border: 1px solid {WIDGET_WARNING_BORDER_COLOR}; "
     "border-radius: 8px; "
     f"color: {WIDGET_WARNING_TEXT_COLOR}; "
-    "font-size: 12px; "
     "font-weight: 600; "
     "padding: 6px 8px;}"
 )
@@ -393,7 +391,7 @@ class FeatureExtractionWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("feature_extraction_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(_WIDGET_MIN_WIDTH)
 
         # The napari viewer identifies which shared Spatiato session this widget

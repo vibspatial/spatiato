@@ -102,7 +102,7 @@ from spatiato.widgets.shared_styles import (
     CompactComboBox,
     StatusCardKind,
     apply_scroll_content_surface,
-    apply_widget_surface,
+    apply_widget_root_style,
     build_input_control_stylesheet,
     create_form_label,
     create_header_logo,
@@ -151,7 +151,7 @@ class ObjectClassificationWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("object_classification_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(_WIDGET_MIN_WIDTH)
         self._viewer = napari_viewer
         # The napari viewer identifies which shared Spatiato session this widget

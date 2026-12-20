@@ -714,7 +714,6 @@ def test_histogram_widget_settings_panel_stays_compact_at_dock_width(qtbot, sdat
     assert f"background-color: {histogram_widget_module.WIDGET_PANEL_COLOR}" in card.settings_toggle.styleSheet()
     assert "min-height: 26px" in card.settings_toggle.styleSheet()
     assert "padding: 3px 10px" in card.settings_toggle.styleSheet()
-    assert "font-size: 13px" in card.settings_toggle.styleSheet()
     assert card.settings_panel.sizeHint().width() <= 340
     assert card.scale_combo.maximumWidth() == 150
     assert card.value_range_low_edit.maximumWidth() == 112

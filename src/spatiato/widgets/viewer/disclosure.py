@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qtpy.QtCore import QSignalBlocker, QSize, Qt, Signal
+from qtpy.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from qtpy.QtWidgets import QFrame, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from spatiato.widgets.shared_styles import (
@@ -28,7 +28,6 @@ _SECTION_HEADER_STYLESHEET = (
     f"border: 1px solid {WIDGET_BORDER_COLOR}; "
     "border-radius: 6px; "
     f"color: {WIDGET_TEXT_COLOR}; "
-    "font-size: 13px; "
     "font-weight: 600; "
     "padding: 3px 8px; "
     "min-height: 22px; "
@@ -51,7 +50,6 @@ _ELEMENT_TOGGLE_STYLESHEET = (
     "border: 0px; "
     "border-radius: 5px; "
     f"color: {WIDGET_TEXT_SECONDARY_COLOR}; "
-    "font-size: 13px; "
     "font-weight: 500; "
     "padding: 3px 8px; "
     "min-height: 20px; "
@@ -98,6 +96,12 @@ class _ElidedToolButton(QToolButton):
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)
         self._update_elided_text()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        # The font follows napari's font size setting, so the text may fit differently.
+        if event.type() == QEvent.Type.FontChange:
+            self._update_elided_text()
 
     def refresh_elision(self) -> None:
         self._update_elided_text()

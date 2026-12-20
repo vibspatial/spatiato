@@ -4,7 +4,9 @@ import re
 from html import escape
 from typing import Literal, cast
 
-from qtpy.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, QTimer
+from napari.settings import get_settings
+from napari.utils.theme import decrease, increase
+from qtpy.QtCore import QByteArray, QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer
 from qtpy.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import (
@@ -22,6 +24,8 @@ from spatiato._resources import get_logo_path
 
 WIDGET_SURFACE_COLOR = "#25272c"
 WIDGET_SURFACE_STYLESHEET = f"background-color: {WIDGET_SURFACE_COLOR};"
+# The dynamic property that `set_small_text(...)` sets; the type scale selects on it.
+TEXT_SIZE_PROPERTY = "spatiatoTextSize"
 WIDGET_MIN_WIDTH = 390
 WIDGET_PANEL_COLOR = "#30333a"
 WIDGET_PANEL_MUTED_COLOR = "#3a3e47"
@@ -287,6 +291,8 @@ def create_header_logo(object_name: str) -> QLabel:
         return logo_label
 
     logo_label.setText("spatiato")
+    # The text stands in for the logo, whose size is fixed, so its size does
+    # not follow napari's font size as the type scale does.
     logo_label.setStyleSheet(f"color: {WIDGET_TEXT_COLOR}; font-size: 18px; font-weight: 600;")
     return logo_label
 
@@ -496,13 +502,73 @@ class CompleterPopupLineEdit(CompactLineEdit):
             self.clear()
 
 
-def apply_widget_surface(widget: QWidget) -> None:
+def build_type_scale_stylesheet(font_size: int) -> str:
+    """Return the font sizes of our widgets for napari's font size setting `font_size`, in points.
+
+    napari's style sheet sizes the text of most widgets, such as a label, a
+    button, a combo box or a line edit, one step above its font size, but not
+    the text of a `QToolButton`. The type scale gives a tool button that size
+    too, and a widget marked with `set_small_text(...)` one step below napari's
+    font size, about the size of a status card's title. A style sheet of our
+    own sets no font size.
+    """
+    napari_size = f"{font_size}pt"
+    # napari's step: one point at 96 dpi, and as much at macOS's 72 dpi.
+    body_size = increase(napari_size, "1")
+    small_size = decrease(napari_size, "1")
+    return f"QToolButton {{ font-size: {body_size}; }}*[{TEXT_SIZE_PROPERTY}='small'] {{ font-size: {small_size}; }}"
+
+
+def set_small_text(widget: QWidget) -> None:
+    """Give the text of `widget` the small size of the type scale."""
+    widget.setProperty(TEXT_SIZE_PROPERTY, "small")
+    # Qt matches a property selector when it styles a widget, so a widget it has
+    # styled already is styled again; any other gets the size when it shows.
+    if widget.testAttribute(Qt.WidgetAttribute.WA_WState_Polished):
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+
+
+def _build_widget_root_stylesheet(font_size: int) -> str:
+    # The surface color applies to every descendant, as it does in a style sheet without a selector.
+    return f"* {{ {WIDGET_SURFACE_STYLESHEET} }}{build_type_scale_stylesheet(font_size)}"
+
+
+class _NapariFontSizeFollower(QObject):
+    """Rebuild the style sheet of a widget root whenever napari's font size setting changes.
+
+    The follower is a child of the root, so it lives as long as the root does.
+    napari's event holds it weakly and drops it once the root is deleted.
+    """
+
+    def __init__(self, root: QWidget) -> None:
+        super().__init__(root)
+        self._root = root
+        appearance = get_settings().appearance
+        self._apply(appearance.font_size)
+        appearance.events.font_size.connect(self._on_font_size_changed)
+
+    def _on_font_size_changed(self, event: object) -> None:
+        self._apply(event.value)
+
+    def _apply(self, font_size: int) -> None:
+        self._root.setStyleSheet(_build_widget_root_stylesheet(font_size))
+
+
+def apply_widget_root_style(widget: QWidget) -> None:
+    """Give the root of a dock widget its surface color and the type scale, which follows napari's font size.
+
+    The root's style sheet holds the font sizes of all the widgets in it: a
+    widget's own style sheet sets none, so that they change with napari's
+    setting, also while the widget shows.
+    """
     widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     widget.setAutoFillBackground(True)
     palette = widget.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor(WIDGET_SURFACE_COLOR))
     widget.setPalette(palette)
-    widget.setStyleSheet(WIDGET_SURFACE_STYLESHEET)
+    _NapariFontSizeFollower(widget)
 
 
 def apply_scroll_content_surface(widget: QWidget) -> None:
@@ -552,6 +618,12 @@ class _ElidedLabel(QLabel):
         super().resizeEvent(event)
         self._update_elided_text()
 
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        # The font follows napari's font size setting, so the text may fit differently.
+        if event.type() == QEvent.Type.FontChange:
+            self._update_elided_text()
+
     def _update_elided_text(self) -> None:
         available_width = max(0, self.contentsRect().width())
         elided_text = self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, available_width)
@@ -589,7 +661,8 @@ def set_status_card(
     formatted_lines = "<br>".join(f"<span>{escape(format_feedback_text(line), quote=False)}</span>" for line in lines)
     label.setText(
         "<div>"
-        f"<span style='font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;'>"
+        # `small` is relative to the label's font, which napari's font size sets.
+        f"<span style='font-size: small; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;'>"
         f"{escape(title, quote=False)}</span><br>"
         f"{formatted_lines}"
         "</div>"

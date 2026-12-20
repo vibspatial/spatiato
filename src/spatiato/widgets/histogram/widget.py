@@ -82,7 +82,7 @@ from spatiato.widgets.shared_styles import (
     CompactComboBox,
     CompleterPopupLineEdit,
     apply_scroll_content_surface,
-    apply_widget_surface,
+    apply_widget_root_style,
     build_input_control_stylesheet,
     create_disclosure_chevron_icon,
     create_form_label,
@@ -111,7 +111,6 @@ _SETTINGS_TOGGLE_STYLESHEET = (
     f"border: 1px solid {WIDGET_BORDER_COLOR}; "
     "border-radius: 8px; "
     f"color: {WIDGET_TEXT_COLOR}; "
-    "font-size: 13px; "
     "font-weight: 600; "
     "padding: 3px 10px; "
     "min-height: 26px; "
@@ -259,7 +258,7 @@ class HistogramWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("histogram_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
 
         self._app_state = get_or_create_app_state(napari_viewer)

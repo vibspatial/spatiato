@@ -12,7 +12,7 @@ from qtpy.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, 
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec, format_var_matrix_label
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.layer_row import _LayerRow
-from spatiato.widgets.shared_styles import CHECKBOX_STYLESHEET, format_tooltip
+from spatiato.widgets.shared_styles import CHECKBOX_STYLESHEET, format_tooltip, set_small_text
 from spatiato.widgets.viewer.styles import (
     EMPTY_STATE_STYLESHEET,
     SUBSECTION_BUTTON_STYLESHEET,
@@ -140,11 +140,13 @@ class _StyledLayerList(QWidget):
         self.count_label = QLabel()
         self.count_label.setObjectName(f"viewer_widget_styled_layer_count_{element_name}")
         self.count_label.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+        set_small_text(self.count_label)
 
         self.remove_all_button = QPushButton("Remove all")
         self.remove_all_button.setObjectName(f"viewer_widget_remove_all_styled_layers_button_{element_name}")
         self.remove_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_all_button.setStyleSheet(SUBSECTION_BUTTON_STYLESHEET)
+        set_small_text(self.remove_all_button)
         self.remove_all_button.setToolTip(format_tooltip("Remove all colored layers of this element"))
         self.remove_all_button.clicked.connect(self._emit_remove_all_requested)
 
