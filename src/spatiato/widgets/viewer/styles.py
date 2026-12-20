@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from spatiato.widgets.shared_styles import (
+from spatiato.widgets.common.stylesheets import build_input_control_stylesheet
+from spatiato.widgets.common.theme import (
     WIDGET_DISABLED_TEXT_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_MUTED_COLOR,
     WIDGET_TEXT_SECONDARY_COLOR,
-    build_input_control_stylesheet,
 )
 
 INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox")

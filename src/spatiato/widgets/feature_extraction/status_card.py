@@ -4,7 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.text import format_feedback_identifier
 
 _FeatureExtractionTableBlocker = Literal["choose_table", "no_eligible", "invalid", "create_invalid"] | None
 _COORDINATE_SYSTEM_STATUS_MAX_LENGTH = 28

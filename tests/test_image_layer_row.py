@@ -6,7 +6,7 @@ import numpy as np
 from napari.layers import Image
 
 from spatiato.viewer.adapter import ImageLayerBinding
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.image_layer_row import (
     _colormap_presentation_from_layer,
     _ImageLayerRow,
 )

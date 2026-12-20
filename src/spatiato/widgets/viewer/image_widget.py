@@ -19,23 +19,20 @@ from qtpy.QtWidgets import (
 
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS, ImageDisplayMode
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.image_layer_row import (
     _binding_channel_index,
     _binding_channel_name,
     _ImageLayerRow,
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.layer_row import _LoadLayerRow
-from spatiato.widgets.shared_styles import (
-    COMPLETER_POPUP_STYLESHEET,
-    WIDGET_WARNING_TEXT_COLOR,
-    CompleterPopupLineEdit,
-    SegmentedControl,
-    build_input_control_stylesheet,
-    format_tooltip,
-    set_small_text,
-)
+from spatiato.widgets.common.inputs import CompleterPopupLineEdit
+from spatiato.widgets.common.layer_row import _LoadLayerRow
+from spatiato.widgets.common.root_style import set_small_text
+from spatiato.widgets.common.segmented_control import SegmentedControl
+from spatiato.widgets.common.stylesheets import COMPLETER_POPUP_STYLESHEET, build_input_control_stylesheet
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_WARNING_TEXT_COLOR
 from spatiato.widgets.viewer.styles import (
     ELEMENT_CARD_STYLESHEET,
     EMPTY_STATE_STYLESHEET,

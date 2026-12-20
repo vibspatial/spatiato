@@ -59,6 +59,15 @@ from spatiato.widgets.annotation.models import (
     ShapesAnnotationTarget,
     ShapesAnnotationTargetMode,
 )
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import (
+    ACTION_BUTTON_STYLESHEET,
+    SECONDARY_BUTTON_STYLESHEET,
+    WARNING_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.shapes_annotation._create_holes import (
     _apply_create_holes_plan,
     _create_holes_plan_from_selection,
@@ -94,15 +103,6 @@ from spatiato.widgets.shapes_annotation.status_card import (
     build_annotation_target_missing_card_spec,
     build_create_holes_error_card_spec,
     build_create_holes_success_card_spec,
-)
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    SECONDARY_BUTTON_STYLESHEET,
-    WARNING_BUTTON_STYLESHEET,
-    build_input_control_stylesheet,
-    create_form_label,
-    format_tooltip,
-    set_status_card,
 )
 
 if TYPE_CHECKING:

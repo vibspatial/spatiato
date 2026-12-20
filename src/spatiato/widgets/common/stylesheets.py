@@ -1,0 +1,140 @@
+"""The style sheets that Spatiato's widgets share: buttons, checkboxes, input fields, popups and form labels."""
+
+from spatiato._resources import get_combo_arrow_path
+from spatiato.widgets.common.theme import (
+    WIDGET_ACCENT_BORDER_COLOR,
+    WIDGET_ACCENT_COLOR,
+    WIDGET_BORDER_COLOR,
+    WIDGET_BORDER_STRONG_COLOR,
+    WIDGET_DISABLED_BORDER_COLOR,
+    WIDGET_DISABLED_TEXT_COLOR,
+    WIDGET_PANEL_COLOR,
+    WIDGET_PANEL_MUTED_COLOR,
+    WIDGET_PANEL_SUBTLE_COLOR,
+    WIDGET_PRESSED_COLOR,
+    WIDGET_PRIMARY_BUTTON_TEXT_COLOR,
+    WIDGET_SELECTION_COLOR,
+    WIDGET_SUCCESS_COLOR,
+    WIDGET_SUCCESS_HOVER_COLOR,
+    WIDGET_TEXT_COLOR,
+    WIDGET_TEXT_MUTED_COLOR,
+    WIDGET_WARNING_BACKGROUND_COLOR,
+    WIDGET_WARNING_BORDER_COLOR,
+    WIDGET_WARNING_HOVER_COLOR,
+    WIDGET_WARNING_TEXT_COLOR,
+)
+
+# A form label has the regular weight, so that only headings are semibold. Its
+# muted color, not its weight, sets it apart from the value in its field.
+FORM_LABEL_STYLESHEET = (
+    f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 400; padding-top: 6px; background: transparent;"
+)
+ACTION_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    f"background-color: {WIDGET_PANEL_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 8px; "
+    f"color: {WIDGET_TEXT_COLOR}; "
+    "font-weight: 600; "
+    "padding: 4px 10px; "
+    # The minimum height is that of the content: with the padding and the
+    # border, a button is about as tall as a combo box or a line edit.
+    "min-height: 20px;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
+    f"QPushButton:pressed {{ background-color: {WIDGET_PRESSED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
+    f"QPushButton:disabled {{ background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
+    f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+)
+CALCULATE_BUTTON_STYLESHEET = ACTION_BUTTON_STYLESHEET
+CHECKBOX_STYLESHEET = (
+    "QCheckBox {"
+    f"color: {WIDGET_TEXT_COLOR}; "
+    "font-weight: 500; "
+    "spacing: 8px; "
+    "background: transparent;}"
+    f"QCheckBox:disabled {{ color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+    "QCheckBox::indicator {"
+    "width: 16px; "
+    "height: 16px; "
+    "border-radius: 4px; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    f"background-color: {WIDGET_PANEL_COLOR};}}"
+    f"QCheckBox::indicator:hover {{ border-color: {WIDGET_ACCENT_BORDER_COLOR}; }}"
+    "QCheckBox::indicator:checked {"
+    f"border-color: {WIDGET_ACCENT_COLOR}; "
+    f"background-color: {WIDGET_ACCENT_COLOR};}}"
+    "QCheckBox::indicator:disabled {"
+    f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; "
+    f"background-color: {WIDGET_PANEL_MUTED_COLOR};}}"
+)
+COMPLETER_POPUP_STYLESHEET = (
+    "QAbstractItemView {"
+    f"background-color: {WIDGET_PANEL_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    f"color: {WIDGET_TEXT_COLOR}; "
+    f"selection-background-color: {WIDGET_SELECTION_COLOR}; "
+    f"selection-color: {WIDGET_TEXT_COLOR}; "
+    "outline: 0px;}"
+    "QAbstractItemView::item { padding: 4px 8px; }"
+)
+PRIMARY_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    f"background-color: {WIDGET_SUCCESS_COLOR}; "
+    f"color: {WIDGET_PRIMARY_BUTTON_TEXT_COLOR}; "
+    f"border: 1px solid {WIDGET_SUCCESS_COLOR}; "
+    "border-radius: 6px; "
+    "padding: 7px 14px; "
+    "font-weight: 600;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_SUCCESS_HOVER_COLOR}; border-color: {WIDGET_SUCCESS_HOVER_COLOR}; }}"
+)
+WARNING_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    f"background-color: {WIDGET_WARNING_BACKGROUND_COLOR}; "
+    f"color: {WIDGET_WARNING_TEXT_COLOR}; "
+    f"border: 1px solid {WIDGET_WARNING_BORDER_COLOR}; "
+    "border-radius: 6px; "
+    "padding: 7px 14px; "
+    "font-weight: 600;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_WARNING_HOVER_COLOR}; }}"
+)
+SECONDARY_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    f"background-color: {WIDGET_PANEL_COLOR}; "
+    f"color: {WIDGET_TEXT_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 6px; "
+    "padding: 7px 14px;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; }}"
+)
+
+
+def build_input_control_stylesheet(control_selector: str) -> str:
+    selectors = [selector.strip() for selector in control_selector.split(",")]
+    disabled_selector = ", ".join(f"{selector}:disabled" for selector in selectors)
+    focus_selector = ", ".join(f"{selector}:focus" for selector in selectors)
+
+    return (
+        f"{control_selector} {{"
+        f"background-color: {WIDGET_PANEL_COLOR}; "
+        f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+        "border-radius: 8px; "
+        f"color: {WIDGET_TEXT_COLOR}; "
+        "padding: 4px 10px; "
+        "min-height: 20px;}"
+        f"{disabled_selector} {{"
+        f"background-color: {WIDGET_PANEL_MUTED_COLOR}; "
+        f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; "
+        f"color: {WIDGET_DISABLED_TEXT_COLOR};}}"
+        f"{focus_selector} {{"
+        f"border-color: {WIDGET_ACCENT_COLOR}; "
+        f"background-color: {WIDGET_PANEL_COLOR};}}"
+        "QComboBox { padding-right: 24px; }"
+        "QComboBox::drop-down {"
+        "subcontrol-origin: padding; "
+        "subcontrol-position: top right; "
+        "width: 24px; "
+        "border: 0px; "
+        "background: transparent;}"
+        # A thin chevron, as on the disclosure toggles, instead of napari's solid triangle.
+        f'QComboBox::down-arrow {{ image: url("{get_combo_arrow_path().as_posix()}"); width: 12px; height: 12px; }}'
+    )

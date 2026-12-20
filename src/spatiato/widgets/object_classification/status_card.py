@@ -3,8 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.text import format_feedback_identifier
 from spatiato.widgets.object_classification.controller import ClassifierPreparationSummary
-from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
 
 _LabelsLayerPreparationKind = Literal["none", "loaded", "activated", "error"]
 

@@ -11,9 +11,9 @@ from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QCheckBox, QWidget
 
 from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
-from spatiato.widgets.image_layer_row import _ImageLayerRow
-from spatiato.widgets.layer_row import _LayerRow, _LoadLayerRow
-from spatiato.widgets.shared_styles import WIDGET_ACCENT_BORDER_COLOR, WIDGET_ACCENT_SOFT_COLOR
+from spatiato.widgets.common.image_layer_row import _ImageLayerRow
+from spatiato.widgets.common.layer_row import _LayerRow, _LoadLayerRow
+from spatiato.widgets.common.theme import WIDGET_ACCENT_BORDER_COLOR, WIDGET_ACCENT_SOFT_COLOR
 
 
 def _labels_binding() -> LabelsLayerBinding:

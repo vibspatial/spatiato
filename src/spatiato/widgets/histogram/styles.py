@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from spatiato.widgets.shared_styles import (
-    WIDGET_SUCCESS_COLOR,
-    WIDGET_WARNING_TEXT_COLOR,
-)
+from spatiato.widgets.common.theme import WIDGET_SUCCESS_COLOR, WIDGET_WARNING_TEXT_COLOR
 
 HISTOGRAM_PLOT_BACKGROUND_COLOR = "#343944"
 HISTOGRAM_AXIS_TEXT_COLOR = "#E1E6EF"

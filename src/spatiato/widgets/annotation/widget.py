@@ -22,18 +22,14 @@ from spatiato.core.spatialdata import (
     get_spatialdata_shapes_options_for_coordinate_system_from_sdata,
 )
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.stylesheets import build_input_control_stylesheet
+from spatiato.widgets.common.text import format_feedback_identifier, format_tooltip
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
-from spatiato.widgets.shared_styles import (
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    apply_scroll_content_surface,
-    apply_widget_root_style,
-    build_input_control_stylesheet,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    format_tooltip,
-)
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 
 if TYPE_CHECKING:

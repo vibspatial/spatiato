@@ -20,15 +20,15 @@ from spatiato._app_state import (
     TableBusyStateChangedEvent,
     TableDirtyStateChangedEvent,
 )
-from spatiato.widgets.persistence.controller import PersistenceController
-from spatiato.widgets.shared_styles import (
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import (
     ACTION_BUTTON_STYLESHEET,
     PRIMARY_BUTTON_STYLESHEET,
     SECONDARY_BUTTON_STYLESHEET,
     WARNING_BUTTON_STYLESHEET,
-    format_tooltip,
-    set_status_card,
 )
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.persistence.controller import PersistenceController
 
 if TYPE_CHECKING:
     from spatialdata import SpatialData

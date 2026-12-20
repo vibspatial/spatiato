@@ -55,6 +55,8 @@ from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.object_classification.controller import (
     CLASSIFIER_CONFIG_KEY,
     PRED_CLASS_COLORS_KEY,
@@ -64,7 +66,6 @@ from spatiato.widgets.object_classification.controller import (
 from spatiato.widgets.object_classification.widget import (
     ObjectClassificationWidget,
 )
-from spatiato.widgets.shared_styles import STATUS_CARD_PALETTE, WIDGET_MIN_WIDTH
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
 

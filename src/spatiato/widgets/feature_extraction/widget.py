@@ -46,6 +46,29 @@ from spatiato.core.validation import (
     normalize_spatialdata_name,
     spatialdata_element_name_exists,
 )
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
+from spatiato.widgets.common.stylesheets import CALCULATE_BUTTON_STYLESHEET as _CALCULATE_BUTTON_STYLESHEET
+from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET
+from spatiato.widgets.common.stylesheets import (
+    PRIMARY_BUTTON_STYLESHEET,
+    SECONDARY_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_feedback_identifier, format_tooltip
+from spatiato.widgets.common.theme import (
+    WIDGET_BORDER_COLOR,
+    WIDGET_PANEL_COLOR,
+    WIDGET_TEXT_COLOR,
+    WIDGET_WARNING_BACKGROUND_COLOR,
+    WIDGET_WARNING_BORDER_COLOR,
+    WIDGET_WARNING_TEXT_COLOR,
+)
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
+from spatiato.widgets.common.theme import WIDGET_SURFACE_COLOR as _WIDGET_SURFACE_COLOR
 from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionBindingState,
     FeatureExtractionController,
@@ -57,38 +80,6 @@ from spatiato.widgets.feature_extraction.status_card import (
     build_feature_extraction_controller_feedback_card_spec,
     build_feature_extraction_selection_status_card_spec,
     build_feature_extraction_status_card_entries,
-)
-from spatiato.widgets.shared_styles import (
-    CALCULATE_BUTTON_STYLESHEET as _CALCULATE_BUTTON_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    PRIMARY_BUTTON_STYLESHEET,
-    SECONDARY_BUTTON_STYLESHEET,
-    STATUS_CARD_PALETTE,
-    WIDGET_BORDER_COLOR,
-    WIDGET_PANEL_COLOR,
-    WIDGET_TEXT_COLOR,
-    WIDGET_WARNING_BACKGROUND_COLOR,
-    WIDGET_WARNING_BORDER_COLOR,
-    WIDGET_WARNING_TEXT_COLOR,
-    CompactComboBox,
-    apply_scroll_content_surface,
-    apply_widget_root_style,
-    build_input_control_stylesheet,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    format_tooltip,
-    set_status_card,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_SURFACE_COLOR as _WIDGET_SURFACE_COLOR,
 )
 
 if TYPE_CHECKING:

@@ -57,15 +57,12 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.core.validation import normalize_spatialdata_dataframe_column_name
 from spatiato.widgets.annotation.models import AnnotationContext
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
+from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.persistence.controls import TablePersistenceControls
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    CompactComboBox,
-    build_input_control_stylesheet,
-    create_form_label,
-    format_tooltip,
-    set_status_card,
-)
 from spatiato.widgets.spatial_query.controller import CanonicalCentersChangeResult, SpatialQueryController
 from spatiato.widgets.spatial_query.status_card import (
     _SpatialQueryStatusCardSpec,

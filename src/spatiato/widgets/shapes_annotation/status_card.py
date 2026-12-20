@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.text import format_feedback_identifier
 
 _STATUS_IDENTIFIER_MAX_LENGTH = 32
 _ANNOTATION_SPACE_PAN_TIP = (

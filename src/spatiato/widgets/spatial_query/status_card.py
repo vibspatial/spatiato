@@ -7,7 +7,7 @@ from typing import Literal
 
 from spatiato.core.spatial_query import SpatialAnnotationSummary
 from spatiato.core.spatial_query.canonical_centers import CanonicalCentersStatus
-from spatiato.widgets.shared_styles import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
 
 _CENTER_CALCULATION_TOOLTIP = (
     "Canonical centers are calculated for every labels element the table annotates, "

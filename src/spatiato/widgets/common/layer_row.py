@@ -10,8 +10,10 @@ from qtpy.QtGui import QMouseEvent
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QToolButton, QWidget
 
 from spatiato.viewer.adapter import BaseLayerBinding
-from spatiato.widgets.shared_styles import (
-    WARNING_ICON_SIZE,
+from spatiato.widgets.common.icons import WARNING_ICON_SIZE, create_visibility_eye_icon, create_warning_icon
+from spatiato.widgets.common.labels import _ElidedLabel
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_SOFT_COLOR,
     WIDGET_ACCENT_TEXT_COLOR,
@@ -19,10 +21,6 @@ from spatiato.widgets.shared_styles import (
     WIDGET_DISABLED_TEXT_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
     WIDGET_TEXT_COLOR,
-    _ElidedLabel,
-    create_visibility_eye_icon,
-    create_warning_icon,
-    format_tooltip,
 )
 
 # The eye and remove buttons are flat until hovered. The style also replaces

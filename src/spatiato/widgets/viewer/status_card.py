@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.text import format_feedback_identifier
 
 if TYPE_CHECKING:
     from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec

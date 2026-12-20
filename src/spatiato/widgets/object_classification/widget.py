@@ -59,6 +59,17 @@ from spatiato.core.spatialdata import (
     validate_table_binding,
 )
 from spatiato.viewer.labels_styling import apply_neutral_labels_style
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET as _ACTION_BUTTON_STYLESHEET
+from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET
+from spatiato.widgets.common.stylesheets import build_input_control_stylesheet
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_BORDER_COLOR, WIDGET_PANEL_COLOR
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
 from spatiato.widgets.object_classification.annotation_controller import (
     AnnotationController,
     UserClassAnnotationChange,
@@ -90,28 +101,6 @@ from spatiato.widgets.object_classification.viewer_styling import (
     ViewerStylingController,
 )
 from spatiato.widgets.persistence.controls import TablePersistenceControls
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET as _ACTION_BUTTON_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_BORDER_COLOR,
-    WIDGET_PANEL_COLOR,
-    CompactComboBox,
-    StatusCardKind,
-    apply_scroll_content_surface,
-    apply_widget_root_style,
-    build_input_control_stylesheet,
-    create_form_label,
-    create_header_logo,
-    format_tooltip,
-    set_status_card,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH,
-)
 
 if TYPE_CHECKING:
     import napari

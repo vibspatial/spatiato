@@ -42,31 +42,29 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS
-from spatiato.widgets.histogram.controller import HistogramController
-from spatiato.widgets.histogram.plot_widget import _HistogramPlotWidget
-from spatiato.widgets.histogram.status_card import (
-    _HistogramStatusCardSpec,
-    build_histogram_calculated_card_spec,
-    build_histogram_error_card_spec,
-    build_histogram_incomplete_card_spec,
-    build_histogram_ready_card_spec,
-    build_histogram_running_card_spec,
-)
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.icons import DISCLOSURE_CHEVRON_SIZE, create_disclosure_chevron_icon, create_header_logo
+from spatiato.widgets.common.image_layer_row import (
     _binding_channel_index,
     _binding_channel_name,
     _ImageLayerRow,
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.overlay_color_button import OverlayColorButton
-from spatiato.widgets.shared_styles import (
+from spatiato.widgets.common.inputs import CompactComboBox, CompleterPopupLineEdit
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import (
     ACTION_BUTTON_STYLESHEET,
     CALCULATE_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
-    DISCLOSURE_CHEVRON_SIZE,
     SECONDARY_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_SOFT_COLOR,
     WIDGET_BORDER_COLOR,
@@ -79,16 +77,16 @@ from spatiato.widgets.shared_styles import (
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_MUTED_COLOR,
     WIDGET_WARNING_TEXT_COLOR,
-    CompactComboBox,
-    CompleterPopupLineEdit,
-    apply_scroll_content_surface,
-    apply_widget_root_style,
-    build_input_control_stylesheet,
-    create_disclosure_chevron_icon,
-    create_form_label,
-    create_header_logo,
-    format_tooltip,
-    set_status_card,
+)
+from spatiato.widgets.histogram.controller import HistogramController
+from spatiato.widgets.histogram.plot_widget import _HistogramPlotWidget
+from spatiato.widgets.histogram.status_card import (
+    _HistogramStatusCardSpec,
+    build_histogram_calculated_card_spec,
+    build_histogram_error_card_spec,
+    build_histogram_incomplete_card_spec,
+    build_histogram_ready_card_spec,
+    build_histogram_running_card_spec,
 )
 
 if TYPE_CHECKING:

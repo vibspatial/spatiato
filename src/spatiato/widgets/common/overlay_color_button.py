@@ -6,11 +6,8 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QColorDialog, QPushButton, QWidget
 
-from spatiato.widgets.shared_styles import (
-    WIDGET_ACCENT_BORDER_COLOR,
-    WIDGET_BORDER_STRONG_COLOR,
-    format_tooltip,
-)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_ACCENT_BORDER_COLOR, WIDGET_BORDER_STRONG_COLOR
 
 _OVERLAY_COLOR_BUTTON_WIDTH = 34
 # The height of the eye and remove buttons of a layer row, so that a row with a swatch

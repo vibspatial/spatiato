@@ -3,8 +3,9 @@ from __future__ import annotations
 from qtpy.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from qtpy.QtWidgets import QFrame, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-from spatiato.widgets.shared_styles import (
-    DISCLOSURE_CHEVRON_SIZE,
+from spatiato.widgets.common.icons import DISCLOSURE_CHEVRON_SIZE, create_disclosure_chevron_icon
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_SOFT_COLOR,
     WIDGET_BORDER_COLOR,
@@ -14,8 +15,6 @@ from spatiato.widgets.shared_styles import (
     WIDGET_PANEL_SUBTLE_COLOR,
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_SECONDARY_COLOR,
-    create_disclosure_chevron_icon,
-    format_tooltip,
 )
 
 # A section draws no box of its own: its header is a bar, and its elements sit

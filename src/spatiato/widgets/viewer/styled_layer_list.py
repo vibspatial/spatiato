@@ -11,8 +11,10 @@ from qtpy.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, 
 
 from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSourceSpec, format_var_matrix_label
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
-from spatiato.widgets.layer_row import _LayerRow
-from spatiato.widgets.shared_styles import CHECKBOX_STYLESHEET, format_tooltip, set_small_text
+from spatiato.widgets.common.layer_row import _LayerRow
+from spatiato.widgets.common.root_style import set_small_text
+from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET
+from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.viewer.styles import (
     EMPTY_STATE_STYLESHEET,
     SUBSECTION_BUTTON_STYLESHEET,

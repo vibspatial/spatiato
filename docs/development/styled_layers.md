@@ -744,7 +744,7 @@ search, for the changed table only.
   [`src/spatiato/widgets/viewer/styled_layer_list.py`](../../src/spatiato/widgets/viewer/styled_layer_list.py),
   and the rows `_LayerRow` and `_LoadLayerRow`, the "Not in viewer" row with
   its **Load** button, in
-  [`src/spatiato/widgets/layer_row.py`](../../src/spatiato/widgets/layer_row.py).
+  [`src/spatiato/widgets/common/layer_row.py`](../../src/spatiato/widgets/common/layer_row.py).
 - Tests: [`tests/test_viewer_adapter.py`](../../tests/test_viewer_adapter.py),
   [`tests/test_labels_styling.py`](../../tests/test_labels_styling.py),
   [`tests/test_shapes_styling.py`](../../tests/test_shapes_styling.py),

@@ -45,22 +45,18 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.viewer.points_styling import PointsLoadResult
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.image_layer_row import (
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    StatusCardKind,
-    apply_scroll_content_surface,
-    apply_widget_root_style,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    set_status_card,
-)
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET
+from spatiato.widgets.common.text import format_feedback_identifier
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.spatialdata_replacement_dialog import confirm_spatialdata_replacement
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.disclosure import (

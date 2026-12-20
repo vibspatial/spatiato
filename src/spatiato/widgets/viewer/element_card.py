@@ -20,16 +20,12 @@ from qtpy.QtWidgets import (
 
 from spatiato.core._color_source import ShapeColorSourceKind, TableColorSourceKind
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
-from spatiato.widgets.layer_row import _LayerRow, _LoadLayerRow
-from spatiato.widgets.shared_styles import (
-    COMPLETER_POPUP_STYLESHEET,
-    WIDGET_WARNING_TEXT_COLOR,
-    CompactComboBox,
-    CompleterPopupLineEdit,
-    build_input_control_stylesheet,
-    create_form_label,
-    format_tooltip,
-)
+from spatiato.widgets.common.inputs import CompactComboBox, CompleterPopupLineEdit
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.layer_row import _LayerRow, _LoadLayerRow
+from spatiato.widgets.common.stylesheets import COMPLETER_POPUP_STYLESHEET, build_input_control_stylesheet
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_WARNING_TEXT_COLOR
 from spatiato.widgets.viewer._table_color_sources import ColorSourceKindEntry, LinkedTableColorSources
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec, _StyledLayerList
 from spatiato.widgets.viewer.styles import (

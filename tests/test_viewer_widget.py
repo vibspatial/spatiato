@@ -27,7 +27,7 @@ from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity
 
 import spatiato._app_state as app_state_module
-import spatiato.widgets.overlay_color_button as overlay_color_button_module
+import spatiato.widgets.common.overlay_color_button as overlay_color_button_module
 import spatiato.widgets.viewer.widget as viewer_widget_module
 from spatiato._app_state import (
     OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
@@ -43,14 +43,12 @@ from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSo
 from spatiato.core.persistence import TableComponentPath
 from spatiato.viewer.adapter import ImageLayerBinding, PointsLayerIdentity
 from spatiato.viewer.shapes_styling import SHAPES_FACE_ALPHA
-from spatiato.widgets.overlay_color_button import OverlayColorButton
-from spatiato.widgets.shared_styles import (
-    STATUS_CARD_PALETTE,
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    SegmentedControl,
-    _ElidedLabel,
-)
+from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.labels import _ElidedLabel
+from spatiato.widgets.common.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.segmented_control import SegmentedControl
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _ElidedToolButton
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
