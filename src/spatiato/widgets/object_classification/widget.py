@@ -97,7 +97,6 @@ from spatiato.widgets.shared_styles import (
     CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET,
 )
 from spatiato.widgets.shared_styles import (
-    SMALL_ACTION_BUTTON_STYLESHEET,
     WIDGET_BORDER_COLOR,
     WIDGET_PANEL_COLOR,
     CompactComboBox,
@@ -260,7 +259,7 @@ class ObjectClassificationWidget(QWidget):
         self.register_feature_matrix_button.clicked.connect(self._register_selected_feature_matrix_metadata)
         self.register_feature_matrix_button.setEnabled(False)
         self.register_feature_matrix_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.register_feature_matrix_button.setStyleSheet(SMALL_ACTION_BUTTON_STYLESHEET)
+        self.register_feature_matrix_button.setStyleSheet(_ACTION_BUTTON_STYLESHEET)
         self.feature_matrix_registration_row = QWidget()
         self.feature_matrix_registration_row.setObjectName("feature_matrix_registration_row")
         feature_matrix_registration_layout = QHBoxLayout(self.feature_matrix_registration_row)

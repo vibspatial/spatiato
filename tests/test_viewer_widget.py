@@ -435,8 +435,8 @@ def test_viewer_disclosure_toggle_uses_compact_metrics(qtbot) -> None:
 
     qtbot.addWidget(section)
 
-    assert "min-height: 26px" in section.toggle_button.styleSheet()
-    assert "padding: 3px 10px" in section.toggle_button.styleSheet()
+    assert "min-height: 22px" in section.toggle_button.styleSheet()
+    assert "padding: 3px 8px" in section.toggle_button.styleSheet()
 
 
 def test_overlay_color_button_uses_color_dialog_selection(qtbot, monkeypatch) -> None:
@@ -1161,16 +1161,16 @@ def test_viewer_widget_expanded_detail_panels_fit_current_minimum_width(qtbot, m
     content_margins = widget.content_layout.contentsMargins()
     content_width = WIDGET_MIN_WIDTH - scrollbar_width - content_margins.left() - content_margins.right()
 
-    for group, row, card in (
-        (widget.images_group, widget.image_rows[0], widget.image_cards[0]),
-        (widget.labels_group, widget.labels_rows[0], widget.labels_cards[0]),
-        (widget.shapes_group, widget.shape_rows[0], widget.shape_cards[0]),
+    for group, element_list, row, card in (
+        (widget.images_group, widget.images_section, widget.image_rows[0], widget.image_cards[0]),
+        (widget.labels_group, widget.labels_section, widget.labels_rows[0], widget.labels_cards[0]),
+        (widget.shapes_group, widget.shapes_section, widget.shape_rows[0], widget.shape_cards[0]),
     ):
-        group_margins = group.layout().contentsMargins()
-        row_margins = row.layout().contentsMargins()
-        available_detail_width = (
-            content_width - group_margins.left() - group_margins.right() - row_margins.left() - row_margins.right()
-        )
+        # A card shows in its row, inside the section's element list.
+        available_detail_width = content_width
+        for layout in (group.layout(), element_list.rows_layout, row.layout()):
+            margins = layout.contentsMargins()
+            available_detail_width -= margins.left() + margins.right()
 
         assert card.minimumSizeHint().width() <= available_detail_width
         assert card.sizeHint().width() <= available_detail_width

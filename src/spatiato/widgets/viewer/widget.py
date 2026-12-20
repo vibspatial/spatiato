@@ -63,7 +63,11 @@ from spatiato.widgets.shared_styles import (
 )
 from spatiato.widgets.spatialdata_replacement_dialog import confirm_spatialdata_replacement
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
-from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _DisclosureElementWidget
+from spatiato.widgets.viewer.disclosure import (
+    _CollapsibleSectionWidget,
+    _DisclosureElementList,
+    _DisclosureElementWidget,
+)
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
 from spatiato.widgets.viewer.labels_widget import _LabelsCardWidget
 from spatiato.widgets.viewer.points_controller import PointsController, PointsLoadRequest, PointsValueSource
@@ -226,11 +230,8 @@ class ViewerWidget(QWidget):
         self.images_empty_label.setWordWrap(True)
         self.images_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.images_section = QWidget()
-        self.images_section.setObjectName("viewer_widget_images_section")
-        self.images_section_layout = QVBoxLayout(self.images_section)
-        self.images_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.images_section_layout.setSpacing(8)
+        self.images_section = _DisclosureElementList(object_name="viewer_widget_images_section")
+        self.images_section_layout = self.images_section.rows_layout
         self.images_group = _CollapsibleSectionWidget(
             title="Images",
             object_name="viewer_widget_images_group",
@@ -247,11 +248,8 @@ class ViewerWidget(QWidget):
         self.labels_empty_label.setWordWrap(True)
         self.labels_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.labels_section = QWidget()
-        self.labels_section.setObjectName("viewer_widget_labels_section")
-        self.labels_section_layout = QVBoxLayout(self.labels_section)
-        self.labels_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.labels_section_layout.setSpacing(8)
+        self.labels_section = _DisclosureElementList(object_name="viewer_widget_labels_section")
+        self.labels_section_layout = self.labels_section.rows_layout
         self.labels_group = _CollapsibleSectionWidget(
             title="Labels",
             object_name="viewer_widget_labels_group",
@@ -268,11 +266,8 @@ class ViewerWidget(QWidget):
         self.shapes_empty_label.setWordWrap(True)
         self.shapes_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.shapes_section = QWidget()
-        self.shapes_section.setObjectName("viewer_widget_shapes_section")
-        self.shapes_section_layout = QVBoxLayout(self.shapes_section)
-        self.shapes_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.shapes_section_layout.setSpacing(8)
+        self.shapes_section = _DisclosureElementList(object_name="viewer_widget_shapes_section")
+        self.shapes_section_layout = self.shapes_section.rows_layout
         self.shapes_group = _CollapsibleSectionWidget(
             title="Shapes",
             object_name="viewer_widget_shapes_group",
@@ -310,10 +305,15 @@ class ViewerWidget(QWidget):
         self.content_layout.addWidget(self.summary_label)
         self.content_layout.addLayout(selector_layout)
         self.content_layout.addWidget(self.global_action_feedback_label)
-        self.content_layout.addWidget(self.images_group)
-        self.content_layout.addWidget(self.labels_group)
-        self.content_layout.addWidget(self.shapes_group)
-        self.content_layout.addWidget(self.points_group)
+        # The sections sit closer together than the rest of the content.
+        sections_layout = QVBoxLayout()
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(6)
+        sections_layout.addWidget(self.images_group)
+        sections_layout.addWidget(self.labels_group)
+        sections_layout.addWidget(self.shapes_group)
+        sections_layout.addWidget(self.points_group)
+        self.content_layout.addLayout(sections_layout)
         self.content_layout.addStretch(1)
 
         self.scroll_area.setWidget(self.scroll_content)

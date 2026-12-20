@@ -23,8 +23,8 @@ from spatiato.core._color_source import ShapeColorSourceKind, TableColorSourceKi
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.layer_row import _LayerRow
 from spatiato.widgets.shared_styles import (
+    ACTION_BUTTON_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
-    SMALL_ACTION_BUTTON_STYLESHEET,
     WIDGET_WARNING_TEXT_COLOR,
     CompactComboBox,
     CompleterPopupLineEdit,
@@ -211,7 +211,7 @@ class _ElementCardWidget(QFrame):
         self.primary_load_button.setObjectName(f"{object_names.primary_load_button}{element_name}")
         self.primary_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.primary_load_button.setMinimumHeight(28)
-        self.primary_load_button.setStyleSheet(SMALL_ACTION_BUTTON_STYLESHEET)
+        self.primary_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
         self.primary_load_button.clicked.connect(self._emit_primary_load_request)
         # At the width of its text, so that it reads as a button and not as an empty field.
         self.primary_layout.addWidget(self.primary_load_button, alignment=Qt.AlignmentFlag.AlignLeft)

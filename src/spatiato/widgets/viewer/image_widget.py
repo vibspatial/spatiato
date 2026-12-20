@@ -28,16 +28,16 @@ from spatiato.widgets.image_layer_row import (
     _solid_color_from_layer,
 )
 from spatiato.widgets.shared_styles import (
+    ACTION_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
-    SMALL_ACTION_BUTTON_STYLESHEET,
     WIDGET_WARNING_TEXT_COLOR,
     CompleterPopupLineEdit,
     build_input_control_stylesheet,
     format_tooltip,
 )
 from spatiato.widgets.viewer.styles import (
-    DETAIL_PANEL_STYLESHEET,
+    ELEMENT_CARD_STYLESHEET,
     EMPTY_STATE_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
@@ -134,10 +134,10 @@ class _ImageCardWidget(QFrame):
 
         self.setObjectName(f"viewer_widget_image_card_{image_name}")
         self.setProperty("spatiatoViewerDetailPanel", True)
-        self.setStyleSheet(DETAIL_PANEL_STYLESHEET)
+        self.setStyleSheet(ELEMENT_CARD_STYLESHEET)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(8, 8, 8, 10)
         layout.setSpacing(8)
 
         mode_layout = QHBoxLayout()
@@ -248,7 +248,7 @@ class _ImageCardWidget(QFrame):
         self.stack_load_button.setObjectName(f"viewer_widget_load_image_stack_button_{image_name}")
         self.stack_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stack_load_button.setMinimumHeight(28)
-        self.stack_load_button.setStyleSheet(SMALL_ACTION_BUTTON_STYLESHEET)
+        self.stack_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
         self.stack_load_button.setToolTip("")
 
         self.stack_load_button.clicked.connect(self._emit_stack_load_request)

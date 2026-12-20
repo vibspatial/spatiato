@@ -67,20 +67,8 @@ ACTION_BUTTON_STYLESHEET = (
     f"color: {WIDGET_TEXT_COLOR}; "
     "font-weight: 600; "
     "padding: 4px 10px; "
-    "min-height: 30px;}"
-    f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
-    f"QPushButton:pressed {{ background-color: {WIDGET_PRESSED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
-    f"QPushButton:disabled {{ background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
-    f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
-)
-SMALL_ACTION_BUTTON_STYLESHEET = (
-    "QPushButton {"
-    f"background-color: {WIDGET_PANEL_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 8px; "
-    f"color: {WIDGET_TEXT_COLOR}; "
-    "font-weight: 600; "
-    "padding: 4px 10px; "
+    # The minimum height is that of the content: with the padding and the
+    # border, a button is about as tall as a combo box or a line edit.
     "min-height: 20px;}"
     f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
     f"QPushButton:pressed {{ background-color: {WIDGET_PRESSED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
@@ -527,6 +515,11 @@ def create_form_label(text: str) -> QLabel:
     label = QLabel(text)
     label.setStyleSheet(FORM_LABEL_STYLESHEET)
     label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+    # napari's style sheet gives a label a frame, and a label with a frame gets
+    # an automatic indent of about one character. For a top-aligned label Qt
+    # adds that indent to the height too, which would make every form line
+    # taller than its field.
+    label.setIndent(0)
     return label
 
 
