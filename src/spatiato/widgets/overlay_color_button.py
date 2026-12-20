@@ -13,7 +13,10 @@ from spatiato.widgets.shared_styles import (
 )
 
 _OVERLAY_COLOR_BUTTON_WIDTH = 34
+# The height of the eye and remove buttons of a layer row, so that a row with a swatch
+# is as high as any other.
 _OVERLAY_COLOR_BUTTON_HEIGHT = 22
+_OVERLAY_COLOR_BUTTON_BORDER = 1
 _OVERLAY_COLOR_BUTTON_RADIUS = 6
 _MAX_GRADIENT_PREVIEW_STOPS = 7
 _OVERLAY_COLOR_NAMES_BY_HEX = {
@@ -98,15 +101,19 @@ class OverlayColorButton(QPushButton):
         self._set_background_stylesheet(f"qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, {stops})")
 
     def _set_background_stylesheet(self, background: str) -> None:
+        # A style sheet's sizes are those of the box inside the border, and a style
+        # sheet's sizes replace the fixed size, so they leave room for the border.
+        content_width = _OVERLAY_COLOR_BUTTON_WIDTH - 2 * _OVERLAY_COLOR_BUTTON_BORDER
+        content_height = _OVERLAY_COLOR_BUTTON_HEIGHT - 2 * _OVERLAY_COLOR_BUTTON_BORDER
         self.setStyleSheet(
             "QPushButton {"
             f"background: {background}; "
-            f"border: 1px solid {WIDGET_BORDER_STRONG_COLOR}; "
+            f"border: {_OVERLAY_COLOR_BUTTON_BORDER}px solid {WIDGET_BORDER_STRONG_COLOR}; "
             f"border-radius: {_OVERLAY_COLOR_BUTTON_RADIUS}px; "
-            f"min-height: {_OVERLAY_COLOR_BUTTON_HEIGHT}px; "
-            f"max-height: {_OVERLAY_COLOR_BUTTON_HEIGHT}px; "
-            f"min-width: {_OVERLAY_COLOR_BUTTON_WIDTH}px; "
-            f"max-width: {_OVERLAY_COLOR_BUTTON_WIDTH}px; "
+            f"min-height: {content_height}px; "
+            f"max-height: {content_height}px; "
+            f"min-width: {content_width}px; "
+            f"max-width: {content_width}px; "
             "padding: 0px;}"
             f"QPushButton:hover {{ border: 2px solid {WIDGET_ACCENT_BORDER_COLOR}; }}"
             f"QPushButton:focus {{ border: 2px solid {WIDGET_ACCENT_BORDER_COLOR}; }}"

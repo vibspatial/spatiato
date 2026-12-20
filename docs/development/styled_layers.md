@@ -353,9 +353,9 @@ one labels or shapes element. Both follow the image card's pattern:
   columns that can color it, "Shapes column" is the first **Color source**
   entry, whichever table is selected and also when the element has no linked
   table.
-- **The primary layer has its own row.** It is loaded only with the card's
-  **Load in viewer** button, never as a side effect of picking a source, and
-  is kept out of the list of styled layers and out of "Remove all".
+- **The primary layer has its own row.** It is loaded only with the **Load**
+  button of the card's "Not in viewer" row, never as a side effect of picking
+  a source, and is kept out of the list of styled layers and out of "Remove all".
 - **Removing a primary shapes layer asks first.** The primary shapes layer
   may be the layer Shapes Annotation edits, and removing it ends that edit
   session, with any unsaved edits. So the × of a primary shapes row asks
@@ -742,7 +742,8 @@ search, for the changed table only.
   [`src/spatiato/widgets/viewer/shapes_widget.py`](../../src/spatiato/widgets/viewer/shapes_widget.py),
   `_StyledLayerList` in
   [`src/spatiato/widgets/viewer/styled_layer_list.py`](../../src/spatiato/widgets/viewer/styled_layer_list.py),
-  and the row `_LayerRow` in
+  and the rows `_LayerRow` and `_LoadLayerRow`, the "Not in viewer" row with
+  its **Load** button, in
   [`src/spatiato/widgets/layer_row.py`](../../src/spatiato/widgets/layer_row.py).
 - Tests: [`tests/test_viewer_adapter.py`](../../tests/test_viewer_adapter.py),
   [`tests/test_labels_styling.py`](../../tests/test_labels_styling.py),

@@ -10,9 +10,13 @@ from qtpy.QtCore import QByteArray, QEvent, QObject, QPointF, QRectF, QSize, Qt,
 from qtpy.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import (
+    QButtonGroup,
     QComboBox,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSizePolicy,
     QStyle,
     QStyleOptionComboBox,
@@ -20,7 +24,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from spatiato._resources import get_logo_path
+from spatiato._resources import get_combo_arrow_path, get_logo_path
 
 WIDGET_SURFACE_COLOR = "#25272c"
 WIDGET_SURFACE_STYLESHEET = f"background-color: {WIDGET_SURFACE_COLOR};"
@@ -44,6 +48,9 @@ WIDGET_ACCENT_COLOR = "#4560c4"
 WIDGET_ACCENT_SOFT_COLOR = "#364163"
 # napari's `lighten(current, 20)`, the border of the focused row in napari's layer list.
 WIDGET_ACCENT_BORDER_COLOR = "#6382f3"
+# The accent for text, such as a text button: light enough for a contrast of at
+# least 4.5:1 on the panels, which the border color does not reach.
+WIDGET_ACCENT_TEXT_COLOR = "#8ea5f7"
 WIDGET_SELECTION_COLOR = WIDGET_ACCENT_COLOR
 WIDGET_PRESSED_COLOR = "#454a55"
 WIDGET_SUCCESS_COLOR = "#70c98a"
@@ -324,6 +331,8 @@ def build_input_control_stylesheet(control_selector: str) -> str:
         "width: 24px; "
         "border: 0px; "
         "background: transparent;}"
+        # A thin chevron, as on the disclosure toggles, instead of napari's solid triangle.
+        f'QComboBox::down-arrow {{ image: url("{get_combo_arrow_path().as_posix()}"); width: 12px; height: 12px; }}'
     )
 
 
@@ -500,6 +509,81 @@ class CompleterPopupLineEdit(CompactLineEdit):
             return
         if self.text().strip().casefold() == expected_text.strip().casefold():
             self.clear()
+
+
+# The dynamic property that marks a segmented control's track, so that its rule
+# reaches no other frame.
+_SEGMENTED_CONTROL_PROPERTY = "spatiatoSegmentedControl"
+# The track is inset like an input field, and as high: its border, margins and
+# segments add up to the border, padding and minimum height of an input field.
+# The padding replaces the one napari gives a frame.
+_SEGMENTED_TRACK_STYLESHEET = (
+    f"QFrame[{_SEGMENTED_CONTROL_PROPERTY}='true'] {{"
+    f"background-color: {WIDGET_SURFACE_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 8px; "
+    "padding: 0px;}"
+)
+_SEGMENTED_TRACK_MARGIN = 2
+# The segments are push buttons: a tool button adds a margin of its own around
+# its text, which would make the control higher than an input field. The
+# selected segment is a lighter neutral, not the accent: the accent marks the
+# active layer's row and an open section's header.
+_SEGMENT_STYLESHEET = (
+    "QPushButton {"
+    "background: transparent; "
+    "border: 1px solid transparent; "
+    "border-radius: 6px; "
+    f"color: {WIDGET_TEXT_MUTED_COLOR}; "
+    "font-weight: 500; "
+    "padding: 1px 10px; "
+    "min-height: 20px;}"
+    f"QPushButton:hover {{ color: {WIDGET_TEXT_COLOR}; }}"
+    "QPushButton:checked {"
+    f"background-color: {WIDGET_PANEL_MUTED_COLOR}; "
+    f"border-color: {WIDGET_BORDER_STRONG_COLOR}; "
+    f"color: {WIDGET_TEXT_COLOR}; "
+    "font-weight: 600;}"
+    f"QPushButton:focus {{ border-color: {WIDGET_TEXT_COLOR}; }}"
+    f"QPushButton:disabled {{ color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+)
+
+
+class SegmentedControl(QFrame):
+    """A choice of exactly one of a few options, shown as segments of one track.
+
+    The control lays out and styles its segments, which share its width, and
+    keeps exactly one of them checked once one is: checking a segment, by a
+    click or with `setChecked(True)`, unchecks the others, and the checked
+    segment cannot be unchecked. Its owner adds the segments with
+    `add_segment(...)`, checks one, and connects their ``toggled`` signals.
+    """
+
+    def __init__(self, parent: QWidget | None = None, *, accessible_name: str) -> None:
+        super().__init__(parent)
+        self.setProperty(_SEGMENTED_CONTROL_PROPERTY, True)
+        self.setStyleSheet(_SEGMENTED_TRACK_STYLESHEET)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName(accessible_name)
+        self._layout = QHBoxLayout(self)
+        margin = _SEGMENTED_TRACK_MARGIN
+        self._layout.setContentsMargins(margin, margin, margin, margin)
+        self._layout.setSpacing(2)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+
+    def add_segment(self, text: str) -> QPushButton:
+        """Add a segment that shows `text` after the others, and return it."""
+        segment = QPushButton(text, self)
+        segment.setCheckable(True)
+        segment.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Only the Tab key gives a segment focus, so that a click leaves no focus border.
+        segment.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        segment.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        segment.setStyleSheet(_SEGMENT_STYLESHEET)
+        self._group.addButton(segment)
+        self._layout.addWidget(segment)
+        return segment
 
 
 def build_type_scale_stylesheet(font_size: int) -> str:

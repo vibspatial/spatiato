@@ -1,4 +1,4 @@
-"""A row that presents one loaded napari layer in a widget card."""
+"""The rows that present a napari layer in a widget card: a loaded layer, or one that is not loaded."""
 
 from __future__ import annotations
 
@@ -12,9 +12,12 @@ from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QToolButton, QWidge
 from spatiato.viewer.adapter import BaseLayerBinding
 from spatiato.widgets.shared_styles import (
     WARNING_ICON_SIZE,
+    WIDGET_ACCENT_BORDER_COLOR,
+    WIDGET_ACCENT_SOFT_COLOR,
+    WIDGET_ACCENT_TEXT_COLOR,
     WIDGET_BORDER_COLOR,
+    WIDGET_DISABLED_TEXT_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
-    WIDGET_SELECTION_COLOR,
     WIDGET_TEXT_COLOR,
     _ElidedLabel,
     create_visibility_eye_icon,
@@ -39,11 +42,41 @@ _ROW_BUTTON_STYLESHEET = (
 _ACTIVE_PROPERTY = "spatiatoActiveLayer"
 # Only the row has the property, so the rules color the row and none of its
 # widgets. The rule for an inactive row also keeps out the background of an
-# outer style sheet.
+# outer style sheet; under the pointer, the row shows that a click activates it.
+# The active row has the soft accent and an accent bar on its left edge, as a
+# selected item in a list of VS Code or Figma, so that it fits the soft accent
+# of an open section header.
 _ROW_STYLESHEET = (
-    f"QWidget[{_ACTIVE_PROPERTY}='false'] {{ background: transparent; }}"
-    f"QWidget[{_ACTIVE_PROPERTY}='true'] {{ background-color: {WIDGET_SELECTION_COLOR}; border-radius: 6px; }}"
+    f"QWidget[{_ACTIVE_PROPERTY}='false'] {{ background: transparent; border-radius: 6px; }}"
+    f"QWidget[{_ACTIVE_PROPERTY}='false']:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; }}"
+    f"QWidget[{_ACTIVE_PROPERTY}='true'] {{"
+    f"background-color: {WIDGET_ACCENT_SOFT_COLOR}; "
+    f"border-left: 3px solid {WIDGET_ACCENT_BORDER_COLOR}; "
+    "border-top-left-radius: 0px; border-bottom-left-radius: 0px; "
+    "border-top-right-radius: 6px; border-bottom-right-radius: 6px; }"
 )
+# The margins and spacing of a row's layout, shared by `_LayerRow` and `_LoadLayerRow`.
+# The margins inset the widgets from the row's edges: the highlight of the active row
+# is the row's background, and without the inset the eye and remove buttons would cover
+# it at both ends of the row.
+_ROW_MARGINS = (4, 2, 4, 2)
+_ROW_SPACING = 8
+# The size of the eye and remove buttons.
+_ROW_BUTTON_SIZE = QSize(28, 22)
+# The "Load" button of a `_LoadLayerRow`: text in the accent, flat until hovered.
+_LOAD_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    "background: transparent; "
+    "border: 1px solid transparent; "
+    "border-radius: 5px; "
+    f"color: {WIDGET_ACCENT_TEXT_COLOR}; "
+    "font-weight: 600; "
+    "padding: 2px 8px;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_ACCENT_SOFT_COLOR}; color: {WIDGET_TEXT_COLOR}; }}"
+    f"QPushButton:focus {{ border-color: {WIDGET_TEXT_COLOR}; }}"
+    f"QPushButton:disabled {{ color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+)
+_NOT_LOADED_LABEL_STYLESHEET = f"color: {WIDGET_DISABLED_TEXT_COLOR};"
 
 
 class _LayerRow(QWidget):
@@ -117,23 +150,22 @@ class _LayerRow(QWidget):
         self._active = False
         prefix = self._object_name_prefix
         self.setObjectName(f"{prefix}_row")
-        # A plain `QWidget` paints a style sheet background only with this attribute.
+        # A plain `QWidget` paints a style sheet background only with this attribute,
+        # and follows the pointer for the `:hover` rule only with the other.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setProperty(_ACTIVE_PROPERTY, False)
         self.setStyleSheet(_ROW_STYLESHEET)
 
         self._row_layout = QHBoxLayout(self)
-        # Inset the widgets from the row's edges. The highlight of the active row is
-        # the row's background, and without the inset the eye and remove buttons would
-        # cover it at both ends of the row.
-        self._row_layout.setContentsMargins(4, 2, 4, 2)
-        self._row_layout.setSpacing(8)
+        self._row_layout.setContentsMargins(*_ROW_MARGINS)
+        self._row_layout.setSpacing(_ROW_SPACING)
 
         self.visibility_button = QToolButton(self)
         self.visibility_button.setObjectName(f"{prefix}_visibility_button")
         self.visibility_button.setCheckable(True)
         self.visibility_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.visibility_button.setFixedSize(28, 22)
+        self.visibility_button.setFixedSize(_ROW_BUTTON_SIZE)
         self.visibility_button.setIconSize(QSize(16, 16))
         self.visibility_button.setStyleSheet(_ROW_BUTTON_STYLESHEET)
 
@@ -148,7 +180,7 @@ class _LayerRow(QWidget):
         self.remove_button = QPushButton("×")
         self.remove_button.setObjectName(f"{prefix}_remove_button")
         self.remove_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.remove_button.setFixedSize(28, 22)
+        self.remove_button.setFixedSize(_ROW_BUTTON_SIZE)
         self.remove_button.setStyleSheet(_ROW_BUTTON_STYLESHEET)
         self.remove_button.clicked.connect(lambda _checked=False: self.remove_requested.emit())
         self._apply_accessibility_label()
@@ -288,3 +320,50 @@ class _LayerRow(QWidget):
         message = f"{action} {self.accessibility_label}"
         self.visibility_button.setAccessibleName(message)
         self.visibility_button.setToolTip(format_tooltip(message))
+
+
+class _LoadLayerRow(QWidget):
+    """Stand in for a layer that is not in the viewer, with a "Load" button.
+
+    The row has the shape of a `_LayerRow`: the same margins, buttons of the
+    same height, an empty slot where a layer row has its eye button, and its
+    text where a layer row shows the layer's label. So when the layer loads
+    and the owner shows a `_LayerRow` in its place, the text stays where it
+    was, and the height changes only if the layer row has a taller control.
+
+    The row only asks: a click on "Load" emits ``load_requested``, and the
+    owner, which connects it, loads the layer.
+    """
+
+    load_requested = Signal()
+
+    def __init__(
+        self,
+        *,
+        accessibility_label: str,
+        text: str = "Not in viewer",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(*_ROW_MARGINS)
+        layout.setSpacing(_ROW_SPACING)
+
+        eye_slot = QWidget(self)
+        eye_slot.setFixedSize(_ROW_BUTTON_SIZE)
+
+        self.status_label = QLabel(text, self)
+        self.status_label.setStyleSheet(_NOT_LOADED_LABEL_STYLESHEET)
+
+        self.load_button = QPushButton("Load", self)
+        self.load_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.load_button.setFixedHeight(_ROW_BUTTON_SIZE.height())
+        self.load_button.setStyleSheet(_LOAD_BUTTON_STYLESHEET)
+        load_message = f"Load {accessibility_label} in viewer"
+        self.load_button.setAccessibleName(load_message)
+        self.load_button.setToolTip(format_tooltip(load_message))
+        self.load_button.clicked.connect(lambda _checked=False: self.load_requested.emit())
+
+        layout.addWidget(eye_slot)
+        layout.addWidget(self.status_label, 1)
+        layout.addWidget(self.load_button)
