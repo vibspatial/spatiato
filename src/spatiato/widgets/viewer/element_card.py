@@ -194,6 +194,8 @@ class _ElementCardWidget(QFrame):
         form_layout.setContentsMargins(0, 0, 0, 0)
         form_layout.setHorizontalSpacing(8)
         form_layout.setVerticalSpacing(6)
+        # Left-align the labels, as the other forms do: on macOS the default aligns them right.
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         # Stretch the fields to the card's width. The default differs per platform:
         # on macOS fields keep their size hint, and the primary layer row, whose
         # label has no width of its own, would shrink to its buttons.

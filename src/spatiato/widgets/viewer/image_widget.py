@@ -39,6 +39,7 @@ from spatiato.widgets.shared_styles import (
 from spatiato.widgets.viewer.styles import (
     ELEMENT_CARD_STYLESHEET,
     EMPTY_STATE_STYLESHEET,
+    SUBSECTION_BUTTON_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
 )
@@ -205,6 +206,7 @@ class _ImageCardWidget(QFrame):
         self.remove_all_channels_button = QPushButton("Remove all")
         self.remove_all_channels_button.setObjectName(f"viewer_widget_remove_all_channels_button_{image_name}")
         self.remove_all_channels_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_all_channels_button.setStyleSheet(SUBSECTION_BUTTON_STYLESHEET)
         self.remove_all_channels_button.setToolTip(format_tooltip("Remove all overlay channels for this image"))
         self.remove_all_channels_button.setVisible(False)
 

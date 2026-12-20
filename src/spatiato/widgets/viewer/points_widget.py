@@ -97,6 +97,8 @@ class PointsValueWidget(QFrame):
 
         form_layout = QFormLayout()
         form_layout.setContentsMargins(0, 0, 0, 0)
+        # Left-align the labels, as the other forms do: on macOS the default aligns them right.
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         # Stretch the fields on every platform: macOS's default keeps them at their size hint.
         form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form_layout.setHorizontalSpacing(8)

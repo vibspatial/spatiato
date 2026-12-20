@@ -56,8 +56,10 @@ WARNING_ICON_SIZE = 16
 HEADER_LOGO_WIDTH = 220
 LOGO_NAVY_COLOR = "#10244B"
 LOGO_DARK_SURFACE_COLOR = WIDGET_TEXT_COLOR
+# A form label has the regular weight, so that only headings are semibold. Its
+# muted color, not its weight, sets it apart from the value in its field.
 FORM_LABEL_STYLESHEET = (
-    f"color: {WIDGET_TEXT_SECONDARY_COLOR}; font-weight: 600; padding-top: 6px; background: transparent;"
+    f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 400; padding-top: 6px; background: transparent;"
 )
 ACTION_BUTTON_STYLESHEET = (
     "QPushButton {"
