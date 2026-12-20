@@ -88,12 +88,12 @@ def test_load_in_viewer_asks_shapes_annotation_before_switching_from_unsaved_edi
     backed_sdata_blobs: SpatialData,
     accept: bool,
 ) -> None:
-    """The Viewer's "Load in viewer" asks Shapes Annotation before it discards unsaved edits of another element.
+    """The Viewer's "Load" asks Shapes Annotation before it discards unsaved edits of another element.
 
     The situation:
 
     1. Shapes Annotation edits one shapes element and has unsaved changes.
-    2. In the Viewer widget, "Load in viewer" on the card of a different shapes
+    2. In the Viewer widget, "Load" on the card of a different shapes
        element loads that element's primary layer.
     3. napari makes the newly loaded layer the active one.
     4. Shapes Annotation follows the active primary shapes layer: it switches its
@@ -400,7 +400,7 @@ def test_shapes_annotation_keeps_an_imported_csv_through_cancelled_switches_in_a
     2. Import a shapes CSV: Shapes Annotation takes the layer over as a new
        shapes element with unsaved edits.
     3. Import the CSV again, and cancel: the second import is removed.
-    4. "Load in viewer" another shapes element, and cancel; then click its row
+    4. "Load" another shapes element, and cancel; then click its row
        in napari's layer list, and cancel.
     5. Click the image row in the Viewer widget, then the other element's row,
        and cancel.
@@ -467,7 +467,7 @@ def test_shapes_annotation_keeps_an_imported_csv_through_cancelled_switches_in_a
     assert shapes_annotation._annotation_layer is annotation_layer
     assert annotation_widget.annotation_context.has_unsaved_shapes_changes is True
 
-    # 4. "Load in viewer" the other element, and cancel; then click its row in
+    # 4. "Load" the other element, and cancel; then click its row in
     #    napari's layer list, and cancel. Each time napari makes the other layer
     #    active, and Shapes Annotation makes its own layer active again a turn
     #    later.

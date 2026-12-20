@@ -20,7 +20,7 @@ from napari.layers import Image, Labels, Points, Shapes
 from napari.utils._proxies import PublicOnlyProxy
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor
-from qtpy.QtWidgets import QCheckBox, QComboBox, QCompleter, QLabel
+from qtpy.QtWidgets import QComboBox, QCompleter, QLabel
 from shapely.geometry import LineString, Point, Polygon
 from spatialdata import SpatialData
 from spatialdata.models import ShapesModel, TableModel
@@ -48,6 +48,7 @@ from spatiato.widgets.shared_styles import (
     STATUS_CARD_PALETTE,
     WIDGET_MIN_WIDTH,
     CompactComboBox,
+    SegmentedControl,
     _ElidedLabel,
 )
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
@@ -837,9 +838,9 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
         "blobs_polygons",
     ]
     assert widget.image_cards[0].channel_names == ["0", "1", "2"]
-    assert widget.image_cards[0].overlay_toggle.text() == "overlay"
+    assert widget.image_cards[0].overlay_toggle.text() == "Overlay"
     assert widget.image_cards[0].overlay_toggle.isChecked()
-    assert widget.image_cards[0].stack_toggle.text() == "stack"
+    assert widget.image_cards[0].stack_toggle.text() == "Stack"
     assert not widget.image_cards[0].stack_toggle.isChecked()
     assert widget.image_cards[0].available_channel_names == ("0", "1", "2")
     assert widget.image_cards[0].loaded_overlay_channel_indices == ()
@@ -858,7 +859,7 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
     assert widget.labels_rows[0].detail_widget.isHidden()
     assert widget.shape_rows[0].detail_widget.isHidden()
     assert widget.shape_cards[0].primary_row is None
-    assert not widget.shape_cards[0].primary_load_button.isHidden()
+    assert not widget.shape_cards[0].primary_load_row.isHidden()
     assert widget.shape_cards[0].primary_load_button.isEnabled()
     assert widget.labels_cards[0].linked_table_combo.count() == 1
     assert widget.labels_cards[0].linked_table_combo.itemText(0) == "table"
@@ -1304,7 +1305,7 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
 
     assert not hasattr(first_card, "add_update_button")
     assert not hasattr(first_card, "action_hint_label")
-    assert not first_card.primary_load_button.isHidden()
+    assert not first_card.primary_load_row.isHidden()
     assert first_card.primary_row is None
     assert first_card.styled_layer_list.count_label.text() == "0 colored layers"
     assert not first_card.styled_layer_list.empty_label.isHidden()
@@ -1353,7 +1354,7 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
     assert second_card.selected_source_kind is None
     assert second_card.selected_color_source is None
     assert not second_card.color_source_value_input.isEnabled()
-    assert not second_card.primary_load_button.isHidden()
+    assert not second_card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_blobs) -> None:
@@ -2037,7 +2038,7 @@ def test_viewer_widget_ignores_shapes_element_events_for_other_sdata_or_coordina
     assert "1 shapes element(s)" in widget.summary_label.text()
 
 
-def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_image_mode_segments_are_mutually_exclusive(qtbot, sdata_blobs) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -2048,17 +2049,18 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
 
     image_card = widget.image_cards[0]
 
-    assert isinstance(image_card.overlay_toggle, QCheckBox)
-    assert isinstance(image_card.stack_toggle, QCheckBox)
-    mode_layout = image_card.layout().itemAt(0).layout()
+    assert isinstance(image_card.display_mode_control, SegmentedControl)
+    assert image_card.layout().itemAt(0).widget() is image_card.display_mode_control
+    mode_layout = image_card.display_mode_control.layout()
     assert mode_layout.itemAt(0).widget() is image_card.overlay_toggle
     assert mode_layout.itemAt(1).widget() is image_card.stack_toggle
     assert image_card.overlay_toggle.isChecked()
     assert not image_card.stack_toggle.isChecked()
     assert not image_card.channel_panel.isHidden()
     assert image_card.channel_section_label.text() == "Channels"
-    assert image_card.stack_load_button.text() == "Load in viewer"
-    assert image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_button.text() == "Load"
+    assert image_card.stack_load_row.status_label.text() == "Stack not in viewer"
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
     assert not hasattr(image_card, "add_update_button")
     assert not hasattr(image_card, "add_update_requested")
 
@@ -2072,6 +2074,7 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
     assert not image_card.overlay_toggle.isChecked()
     assert image_card.stack_toggle.isChecked()
     assert image_card.channel_panel.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
     assert image_card.stack_load_button.isEnabled()
 
     image_card.overlay_toggle.setChecked(True)
@@ -2079,7 +2082,7 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
     assert image_card.overlay_toggle.isChecked()
     assert not image_card.stack_toggle.isChecked()
     assert not image_card.channel_panel.isHidden()
-    assert image_card.stack_load_button.isHidden()
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
 
 
 def test_viewer_widget_overlay_composer_keeps_many_channels_searchable(qtbot, monkeypatch) -> None:
@@ -2591,7 +2594,7 @@ def test_viewer_widget_primary_labels_load_button_loads_and_activates_layer(
     assert 'Created labels layer for "blobs_labels"' in widget.global_action_feedback_label.text()
     assert first_card.primary_row is not None
     assert first_card.primary_row.binding.layer is viewer.layers[0]
-    assert first_card.primary_load_button.isHidden()
+    assert first_card.primary_load_row.isHidden()
     # Loading the primary layer adds no colored layer.
     assert first_card.styled_rows == []
 
@@ -2981,7 +2984,7 @@ def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
 
     assert len(viewer.layers) == 0
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     _assert_action_feedback_card(widget, title="Labels Layer Removed", kind="success")
 
     # A primary layer removed in napari also brings the load button back.
@@ -2992,7 +2995,7 @@ def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
     viewer.layers.events.removed.emit(layer)
 
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_labels_styled_row_visibility_follows_intent_and_napari(
@@ -3039,7 +3042,7 @@ def test_viewer_widget_labels_cards_show_layers_loaded_before_the_widget(qtbot, 
 
     assert card.primary_row is not None
     assert card.primary_row.binding.layer is primary_layer
-    assert card.primary_load_button.isHidden()
+    assert card.primary_load_row.isHidden()
     assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
     assert card.loaded_styled_specs == (spec,)
     assert "instance_id" not in card.available_source_names
@@ -3791,7 +3794,7 @@ def test_viewer_widget_load_image_stack_creates_layer_and_live_row(qtbot, sdata_
     assert binding.image_display_mode == "stack"
     assert viewer.layers.selection.active is layer
     assert first_card.stack_row is not None
-    assert first_card.stack_load_button.isHidden()
+    assert not first_card.stack_load_row.isVisibleTo(first_card)
     _assert_action_feedback_card(widget, title="Image Layer Created", kind="success")
     assert 'Created image layer for "blobs_image" in stack mode' in widget.global_action_feedback_label.text()
 
@@ -3814,7 +3817,7 @@ def test_viewer_widget_loaded_stack_has_no_update_action(qtbot, sdata_blobs) -> 
     assert len(viewer.layers) == 1
     assert viewer.layers[0] is first_layer
     assert first_card.stack_row is not None
-    assert first_card.stack_load_button.isHidden()
+    assert not first_card.stack_load_row.isVisibleTo(first_card)
 
 
 def test_viewer_widget_mode_switch_is_presentation_only_until_first_overlay_is_accepted(
@@ -3875,7 +3878,7 @@ def test_viewer_widget_explicit_stack_load_replaces_overlays_after_mode_switch(
 
     assert list(viewer.layers) == overlay_layers
     assert card.stack_toggle.isChecked()
-    assert not card.stack_load_button.isHidden()
+    assert card.stack_load_row.isVisibleTo(card)
 
     card.stack_load_button.click()
 
@@ -3887,7 +3890,7 @@ def test_viewer_widget_explicit_stack_load_replaces_overlays_after_mode_switch(
     assert card.loaded_overlay_channel_indices == ()
     assert card.loaded_stack_binding is binding
     assert card.stack_row is not None
-    assert card.stack_load_button.isHidden()
+    assert not card.stack_load_row.isVisibleTo(card)
 
 
 def test_viewer_widget_overlay_composer_requests_one_channel_with_default_color(qtbot, monkeypatch) -> None:
@@ -4434,7 +4437,7 @@ def test_viewer_widget_hydrates_and_tracks_stack_membership(qtbot, sdata_blobs) 
     assert image_card.stack_toggle.isChecked()
     assert image_card.stack_row is not None
     assert image_card.stack_row.layer_label.text() == "Stack"
-    assert image_card.stack_load_button.isHidden()
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
 
     layer = result.primary_layer
     stale_row = image_card.stack_row
@@ -4444,7 +4447,7 @@ def test_viewer_widget_hydrates_and_tracks_stack_membership(qtbot, sdata_blobs) 
     assert image_card.loaded_stack_binding is None
     assert image_card.stack_row is None
     assert image_card.stack_toggle.isChecked()
-    assert not image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
 
     layer.visible = False
     layer.colormap = "#123456"
@@ -4534,7 +4537,7 @@ def test_viewer_widget_stack_row_syncs_visibility_colormap_and_removal(
     assert list(viewer.layers) == []
     assert image_card.stack_row is None
     assert image_card.stack_toggle.isChecked()
-    assert not image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
     assert "Removed Stack" in widget.global_action_feedback_label.text()
 
 
@@ -4771,7 +4774,7 @@ def test_viewer_widget_shapes_card_disables_color_source_when_no_sources(qtbot) 
     assert not card.color_source_value_input.isEnabled()
     assert card.available_source_names == ()
     # The primary layer can still be loaded.
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     assert card.primary_load_button.isEnabled()
 
 
@@ -5222,7 +5225,7 @@ def test_viewer_widget_primary_shapes_load_button_loads_and_activates_layer(qtbo
     assert binding.shapes_rendering_mode == "points"
     assert first_card.primary_row is not None
     assert first_card.primary_row.binding is binding
-    assert first_card.primary_load_button.isHidden()
+    assert first_card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_load_primary_shapes_layer_reuses_existing_layer(qtbot, sdata_blobs) -> None:
@@ -5455,7 +5458,7 @@ def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qt
 
     assert len(viewer.layers) == 0
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     _assert_action_feedback_card(widget, title="Shapes Layer Removed", kind="success")
     assert 'Removed shapes layer for "cells" from the viewer.' in widget.global_action_feedback_label.text()
 
@@ -5467,7 +5470,7 @@ def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qt
     viewer.layers.events.removed.emit(layer)
 
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_shapes_styled_rows_follow_visibility_removal_and_remove_all(qtbot) -> None:
@@ -5540,7 +5543,7 @@ def test_viewer_widget_shapes_cards_show_layers_loaded_before_the_widget(qtbot) 
 
     assert card.primary_row is not None
     assert card.primary_row.binding.layer is primary_layer
-    assert card.primary_load_button.isHidden()
+    assert card.primary_load_row.isHidden()
     assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
     assert card.loaded_styled_specs == (spec,)
     assert "cell_type" not in card.available_source_names

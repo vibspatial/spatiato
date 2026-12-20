@@ -13,7 +13,6 @@ from qtpy.QtWidgets import (
     QFormLayout,
     QFrame,
     QLabel,
-    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -21,9 +20,8 @@ from qtpy.QtWidgets import (
 
 from spatiato.core._color_source import ShapeColorSourceKind, TableColorSourceKind
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
-from spatiato.widgets.layer_row import _LayerRow
+from spatiato.widgets.layer_row import _LayerRow, _LoadLayerRow
 from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
     WIDGET_WARNING_TEXT_COLOR,
     CompactComboBox,
@@ -74,7 +72,7 @@ class _ElementCardWidget(QFrame):
     Its signals carry intent to ``ViewerWidget``:
 
     - ``primary_load_requested`` carries the element name when the user clicks
-      "Load in viewer" while no primary layer is loaded;
+      "Load" while no primary layer is loaded;
     - ``primary_remove_requested`` and ``primary_visibility_requested`` carry
       intent for the primary row;
     - ``styled_source_add_requested`` carries the element name and the spec of
@@ -98,7 +96,7 @@ class _ElementCardWidget(QFrame):
 
         _ElementCardWidget
         ├── primary_container: the primary row, built by the card,
-        │   or the "Load in viewer" button
+        │   or the "Not in viewer" row with its "Load" button
         └── styled_layer_list (_StyledLayerList): one row per loaded
             styled layer, built by the list
 
@@ -209,14 +207,16 @@ class _ElementCardWidget(QFrame):
         self.primary_layout.setContentsMargins(0, 0, 0, 0)
         self.primary_layout.setSpacing(0)
 
-        self.primary_load_button = QPushButton("Load in viewer")
+        # While the primary layer is not loaded, a row in the shape of its layer row
+        # stands in for it, so the form does not move when the layer loads.
+        self.primary_load_row = _LoadLayerRow(
+            accessibility_label=f"{self._element_kind} layer {element_name}",
+            parent=self.primary_container,
+        )
+        self.primary_load_row.load_requested.connect(self._emit_primary_load_request)
+        self.primary_load_button = self.primary_load_row.load_button
         self.primary_load_button.setObjectName(f"{object_names.primary_load_button}{element_name}")
-        self.primary_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.primary_load_button.setMinimumHeight(28)
-        self.primary_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
-        self.primary_load_button.clicked.connect(self._emit_primary_load_request)
-        # At the width of its text, so that it reads as a button and not as an empty field.
-        self.primary_layout.addWidget(self.primary_load_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.primary_layout.addWidget(self.primary_load_row)
 
         linked_table_label = create_form_label("Linked table")
         self.linked_table_combo = CompactComboBox(minimum_contents_length=8)
@@ -569,7 +569,7 @@ class _ElementCardWidget(QFrame):
         )
 
     def _refresh_primary_presentation(self) -> None:
-        self.primary_load_button.setVisible(self._primary_row is None)
+        self.primary_load_row.setVisible(self._primary_row is None)
 
     def _apply_active_layer_to_primary_row(self) -> None:
         row = self._primary_row

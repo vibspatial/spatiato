@@ -12,8 +12,8 @@ from qtpy.QtWidgets import QCheckBox, QWidget
 
 from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.image_layer_row import _ImageLayerRow
-from spatiato.widgets.layer_row import _LayerRow
-from spatiato.widgets.shared_styles import WIDGET_SELECTION_COLOR
+from spatiato.widgets.layer_row import _LayerRow, _LoadLayerRow
+from spatiato.widgets.shared_styles import WIDGET_ACCENT_BORDER_COLOR, WIDGET_ACCENT_SOFT_COLOR
 
 
 def _labels_binding() -> LabelsLayerBinding:
@@ -262,6 +262,29 @@ def test_image_layer_row_is_a_layer_row_with_its_color_button_as_a_control(qtbot
     assert _tab_order(row, widgets) == widgets
 
 
+def test_image_layer_row_with_its_color_button_is_as_high_as_a_layer_row(qtbot) -> None:
+    # The color button's style sheet sizes its box inside the border; a box of the
+    # full height would make the row taller than the rows without a color button.
+    binding = ImageLayerBinding(
+        layer=Image(np.zeros((4, 4)), colormap="#00FFFF"),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="overlay",
+        channel_index=0,
+        channel_name="DAPI",
+    )
+    container = QWidget()
+    qtbot.addWidget(container)
+    image_row = _ImageLayerRow(binding, display_label="DAPI", accessibility_label="channel DAPI", parent=container)
+    layer_row = _LayerRow(_labels_binding(), display_label="cells", accessibility_label="layer cells", parent=container)
+    container.show()
+    qtbot.waitExposed(container)
+
+    assert image_row.color_button.height() == image_row.remove_button.height()
+    assert image_row.sizeHint().height() == layer_row.sizeHint().height()
+
+
 def test_layer_row_requests_activation_for_a_left_click_outside_its_buttons_and_controls(qtbot) -> None:
     binding = _labels_binding()
     row = _make_row(binding)
@@ -304,24 +327,57 @@ def test_layer_row_is_highlighted_only_while_it_is_active(qtbot) -> None:
     container.show()
     qtbot.waitExposed(container)
 
-    def background_color() -> str:
-        # A point in the row's left margin, beside the eye button, as the
-        # parent paints it: a grab of the row itself always fills its background.
+    def colors() -> tuple[str, str]:
+        # Two points in the row's margins, beside the eye button and beside the
+        # remove button, as the parent paints them: a grab of the row itself
+        # always fills its background. The left one is on the accent bar.
         image = container.grab().toImage()
-        point = row.mapTo(container, QPoint(2, row.height() // 2)) * image.devicePixelRatio()
-        return QColor(image.pixel(point)).name()
+        middle = row.height() // 2
+        left = row.mapTo(container, QPoint(1, middle)) * image.devicePixelRatio()
+        right = row.mapTo(container, QPoint(row.width() - 2, middle)) * image.devicePixelRatio()
+        return QColor(image.pixel(left)).name(), QColor(image.pixel(right)).name()
 
     assert not row.is_active
-    assert background_color() != WIDGET_SELECTION_COLOR
+    inactive_colors = colors()
+    assert WIDGET_ACCENT_BORDER_COLOR not in inactive_colors
+    assert WIDGET_ACCENT_SOFT_COLOR not in inactive_colors
 
     row.set_active(True)
 
     assert row.is_active
-    assert background_color() == WIDGET_SELECTION_COLOR
+    assert colors() == (WIDGET_ACCENT_BORDER_COLOR, WIDGET_ACCENT_SOFT_COLOR)
     assert row.layer_label.accessibleDescription() == "Active layer"
 
     row.set_active(False)
 
     assert not row.is_active
-    assert background_color() != WIDGET_SELECTION_COLOR
+    assert colors() == inactive_colors
     assert row.layer_label.accessibleDescription() == ""
+
+
+def test_load_layer_row_asks_to_load_the_layer_it_names(qtbot) -> None:
+    row = _LoadLayerRow(accessibility_label="labels layer cells", text="Not in viewer")
+    qtbot.addWidget(row)
+    requests: list[str] = []
+    row.load_requested.connect(lambda: requests.append("load"))
+
+    row.load_button.click()
+
+    assert requests == ["load"]
+    assert row.status_label.text() == "Not in viewer"
+    assert row.load_button.text() == "Load"
+    assert row.load_button.accessibleName() == "Load labels layer cells in viewer"
+    assert "Load labels layer cells in viewer" in row.load_button.toolTip()
+
+
+def test_load_layer_row_has_the_height_and_label_position_of_a_layer_row(qtbot) -> None:
+    # The two rows take turns in one place: when the layer loads, its text stays where it was.
+    container = QWidget()
+    qtbot.addWidget(container)
+    load_row = _LoadLayerRow(accessibility_label="labels layer cells", parent=container)
+    layer_row = _LayerRow(_labels_binding(), display_label="cells", accessibility_label="layer cells", parent=container)
+    container.show()
+    qtbot.waitExposed(container)
+
+    assert load_row.sizeHint().height() == layer_row.sizeHint().height()
+    assert load_row.status_label.x() == layer_row.layer_label.x()

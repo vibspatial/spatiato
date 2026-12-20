@@ -529,7 +529,7 @@ class ShapesAnnotation(QWidget):
                 # what made the other layer active may not be finished:
                 # - a click in napari's layer list: Qt finishes the click
                 #   afterwards and would leave the clicked row selected;
-                # - "Load in viewer": the Viewer widget makes the loaded layer
+                # - "Load" in the Viewer widget: the Viewer widget makes the loaded layer
                 #   active once the load returns, which would switch again and
                 #   ask a second time.
                 QTimer.singleShot(0, lambda: self._app_state.viewer_adapter.activate_layer(current_layer))

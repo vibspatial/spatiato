@@ -42,8 +42,9 @@ _ELEMENT_LIST_STYLESHEET = (
     "border-radius: 8px;}"
 )
 _ELEMENT_DISCLOSURE_STYLESHEET = "QFrame[spatiatoViewerDisclosureRow='true'] {background: transparent; border: 0px;}"
-# An element's toggle is a flat row in its list. While the element is open, it
-# shows the same accent as an open section's header.
+# An element's toggle is a flat row in its list. While the element is open, its
+# name is white and semibold, without a fill: the accent fill marks an open
+# section's header and the active layer's row, and a third fill would compete with them.
 _ELEMENT_TOGGLE_STYLESHEET = (
     "QToolButton {"
     "background: transparent; "
@@ -55,7 +56,7 @@ _ELEMENT_TOGGLE_STYLESHEET = (
     "min-height: 20px; "
     "text-align: left;}"
     f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; color: {WIDGET_TEXT_COLOR}; }}"
-    f"QToolButton:checked {{ background-color: {WIDGET_ACCENT_SOFT_COLOR}; color: {WIDGET_TEXT_COLOR}; font-weight: 600; }}"
+    f"QToolButton:checked {{ color: {WIDGET_TEXT_COLOR}; font-weight: 600; }}"
 )
 _DISCLOSURE_CONTENT_STYLESHEET = "QWidget { background: transparent; }"
 

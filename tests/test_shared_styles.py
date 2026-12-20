@@ -6,15 +6,18 @@ import pytest
 from napari.settings import get_settings
 from napari.utils.theme import decrease, increase
 from qtpy.QtCore import QObject
-from qtpy.QtWidgets import QLabel, QLineEdit, QSizePolicy, QToolButton, QWidget
+from qtpy.QtGui import QPixmap
+from qtpy.QtWidgets import QLabel, QLineEdit, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-from spatiato._resources import get_logo_path
+from spatiato._resources import get_combo_arrow_path, get_logo_path
 from spatiato.widgets.shared_styles import (
     HEADER_LOGO_WIDTH,
     LOGO_NAVY_COLOR,
+    WIDGET_TEXT_MUTED_COLOR,
     CompactComboBox,
     CompactLineEdit,
     CompleterPopupLineEdit,
+    SegmentedControl,
     apply_widget_root_style,
     build_input_control_stylesheet,
     create_header_logo,
@@ -144,6 +147,60 @@ def test_create_header_logo_shows_packaged_logo_at_header_width(qtbot) -> None:
 def test_logo_svg_uses_navy_that_header_logo_recolors() -> None:
     # If the logo's navy changes, the header would silently draw it unreadable on the dark widget surface.
     assert LOGO_NAVY_COLOR in get_logo_path().read_text(encoding="utf-8")
+
+
+def test_combo_box_style_draws_the_packaged_chevron_in_the_muted_text_color(qtbot) -> None:
+    arrow_path = get_combo_arrow_path()
+
+    assert f'QComboBox::down-arrow {{ image: url("{arrow_path.as_posix()}")' in build_input_control_stylesheet(
+        "QComboBox"
+    )
+    # A style sheet that cannot load the image draws no arrow at all.
+    assert not QPixmap(str(arrow_path)).isNull()
+    # The chevron is a file, so the style sheet's colors do not reach it.
+    assert WIDGET_TEXT_MUTED_COLOR in arrow_path.read_text(encoding="utf-8")
+
+
+def test_segmented_control_keeps_exactly_one_segment_checked(qtbot) -> None:
+    control = SegmentedControl(accessible_name="Display mode")
+    qtbot.addWidget(control)
+    overlay = control.add_segment("Overlay")
+    stack = control.add_segment("Stack")
+    overlay.setChecked(True)
+    toggles: list[tuple[str, bool]] = []
+    overlay.toggled.connect(lambda checked: toggles.append(("Overlay", checked)))
+    stack.toggled.connect(lambda checked: toggles.append(("Stack", checked)))
+
+    stack.click()
+
+    assert (overlay.isChecked(), stack.isChecked()) == (False, True)
+    # The control unchecks the other segment before it checks the clicked one.
+    assert toggles == [("Overlay", False), ("Stack", True)]
+
+    # The checked segment cannot be unchecked, by a click or in code.
+    stack.click()
+    stack.setChecked(False)
+
+    assert (overlay.isChecked(), stack.isChecked()) == (False, True)
+    assert control.accessibleName() == "Display mode"
+
+
+def test_segmented_control_is_as_high_as_an_input_field(qtbot) -> None:
+    root = QWidget()
+    qtbot.addWidget(root)
+    apply_widget_root_style(root)
+    layout = QVBoxLayout(root)
+    control = SegmentedControl(accessible_name="Display mode")
+    control.add_segment("Overlay").setChecked(True)
+    control.add_segment("Stack")
+    line_edit = CompactLineEdit()
+    line_edit.setStyleSheet(build_input_control_stylesheet("QLineEdit"))
+    layout.addWidget(control)
+    layout.addWidget(line_edit)
+    root.show()
+    qtbot.waitExposed(root)
+
+    assert control.height() == line_edit.height()
 
 
 def test_compact_combo_box_elides_long_current_text_and_sets_tooltip(qtbot) -> None:
