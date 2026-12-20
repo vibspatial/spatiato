@@ -35,7 +35,7 @@ from spatiato.widgets.shared_styles import (
 from spatiato.widgets.viewer._table_color_sources import ColorSourceKindEntry, LinkedTableColorSources
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec, _StyledLayerList
 from spatiato.widgets.viewer.styles import (
-    DETAIL_PANEL_STYLESHEET,
+    ELEMENT_CARD_STYLESHEET,
     INPUT_CONTROL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
 )
@@ -178,10 +178,10 @@ class _ElementCardWidget(QFrame):
         object_names = self._object_names
         self.setObjectName(f"{object_names.card}{element_name}")
         self.setProperty("spatiatoViewerDetailPanel", True)
-        self.setStyleSheet(DETAIL_PANEL_STYLESHEET)
+        self.setStyleSheet(ELEMENT_CARD_STYLESHEET)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(8, 8, 8, 10)
         layout.setSpacing(8)
 
         self.membership_warning_label = QLabel()
