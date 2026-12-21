@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from qtpy.QtCore import QRectF, QSize, QStringListModel, Qt, QTimer, Signal
-from qtpy.QtGui import QPainter, QPalette
+from qtpy.QtCore import QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal
+from qtpy.QtGui import QFontMetricsF, QPainter, QPalette
 from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import (
     QComboBox,
@@ -257,7 +257,7 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         # so the text is selected on the next turn, for typing to replace it.
         self._select_all_timer = QTimer(self)
         self._select_all_timer.setSingleShot(True)
-        self._select_all_timer.timeout.connect(self.selectAll)
+        self._select_all_timer.timeout.connect(self._select_all_from_start)
 
         completer.activated[str].connect(self._accept_picked_text)
         self.returnPressed.connect(self._accept_typed_text)
@@ -303,7 +303,13 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         self._update_tooltip()
 
     def paintEvent(self, event) -> None:
-        super().paintEvent(event)
+        # Without the focus, a choice that does not fit ends in "…", as in a
+        # combo box. With the focus, the field is a plain line edit for typing.
+        elided_text = self._elided_text()
+        if self.hasFocus() or elided_text == self.text():
+            super().paintEvent(event)
+        else:
+            self._paint_text(elided_text)
         painter = QPainter(self)
         self._chevron.render(painter, self.chevron_rect())
         painter.end()
@@ -368,8 +374,16 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         text = self._value_text()
         if self.text() != text:
             self.setText(text)
-            self.setCursorPosition(0)
+        # Qt's completer writes a picked choice again, with the cursor at its
+        # end, after the `activated` slots return. The field scrolls to keep
+        # the cursor in view, so a long choice would show its end, also after
+        # the field loses the focus.
+        self.setCursorPosition(0)
         self._update_tooltip()
+
+    def _select_all_from_start(self) -> None:
+        # Selecting backwards leaves the cursor, and so the view, at the start.
+        self.setSelection(len(self.text()), -len(self.text()))
 
     def _value_text(self) -> str:
         return "" if self._value is None else self._value
@@ -377,13 +391,38 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
     def _update_tooltip(self) -> None:
         """Show the whole choice as the tooltip when it is wider than the field."""
         text = self._value_text()
-        fits = self.fontMetrics().horizontalAdvance(text) <= self._text_width()
+        fits = self.fontMetrics().horizontalAdvance(text) <= self._text_rect().width()
         self.setToolTip("" if not text or fits else format_tooltip(text))
 
-    def _text_width(self) -> int:
+    def _elided_text(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self._text_rect().width())
+
+    def _paint_text(self, text: str) -> None:
+        """Paint the field as QLineEdit does, with `text` in place of its own."""
+        painter = QPainter(self)
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_PanelLineEdit, option, painter, self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        # On the baseline where QLineEdit puts it, at the exact, fractional ascent.
+        text_rect = self._text_rect()
+        painter.drawText(QPointF(text_rect.x(), text_rect.y() + QFontMetricsF(self.font()).ascent()), text)
+        painter.end()
+
+    def _text_rect(self) -> QRect:
+        """Return where QLineEdit draws its text.
+
+        That is one line high, in the middle of the contents inside the text
+        margins, with the 2 pixels QLineEdit keeps on each side of its text.
+        """
         option = QStyleOptionFrame()
         self.initStyleOption(option)
         contents = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
-        margins = self.textMargins()
-        # QLineEdit keeps a margin of 2 pixels on each side of its text.
-        return contents.width() - margins.left() - margins.right() - 4
+        contents = contents.marginsRemoved(self.textMargins())
+        line_height = self.fontMetrics().height()
+        return QRect(
+            contents.x() + 2,
+            contents.y() + (contents.height() - line_height + 1) // 2,
+            contents.width() - 4,
+            line_height,
+        )
