@@ -80,6 +80,10 @@ These rules apply to every widget in the cleanup:
    For example, the Viewer's section heading style
    (`SUBSECTION_LABEL_STYLESHEET` in `src/spatiato/widgets/viewer/styles.py`)
    moves to `common/stylesheets.py` once another widget uses it.
+10. **A list that can be long is searchable.** A choice among names that can
+    be many, such as coordinate systems, is a `SearchableChoiceInput` (in
+    `common/inputs.py`), not a combo box: a field with a combo box's chevron
+    that lists every choice on entry and narrows the list as the user types.
 
 ## Findings In All Four Widgets
 
@@ -137,6 +141,14 @@ user does not see their case.
 
 Object Classification is one form of nine rows, followed by buttons. Annotation
 puts two tools in one column without a boundary.
+
+### Long coordinate system lists
+
+A SpatialData object can have many coordinate systems, for example one per
+sample. The coordinate system was a combo box in the Viewer, Annotation,
+Object Classification and each Histogram card, which then opens a long list
+that cannot be searched. Feature Extraction shows one checkbox per coordinate
+system, and that list grows the same way.
 
 ## Findings Per Widget
 
@@ -234,6 +246,8 @@ renders on macOS.
      action of each widget. `CALCULATE_BUTTON_STYLESHEET` is gone.
    - Next-step messages become `info` cards, chosen per reason in each
      widget.
+   - The coordinate system is a `SearchableChoiceInput` (rule 10) in the
+     Viewer, Annotation, Object Classification and each Histogram card.
 2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
    text.
 3. **Object Classification.** One status card; the user-class row without
@@ -241,9 +255,11 @@ renders on macOS.
    warning before a model exists.
 4. **Feature Extraction.** The group boxes become the Viewer's cards and
    section headings; two-column feature grid with All / None; one place for
-   the "choose an image" message; one card when the batch is ready.
+   the "choose an image" message; one card when the batch is ready; a filter
+   field over the coordinate system checkboxes, for long lists.
 5. **Image Histogram.** Card title row; "Add histogram"; empty plot state; the
-   "Not in viewer … Load" row; one-line card text.
+   "Not in viewer … Load" row; one-line card text; the channel field becomes
+   a `SearchableChoiceInput`, as the coordinate system field.
 
 ## Checking The Result
 
