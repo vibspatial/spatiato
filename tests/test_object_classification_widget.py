@@ -56,6 +56,7 @@ from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.object_classification.controller import (
     CLASSIFIER_CONFIG_KEY,
@@ -550,9 +551,12 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     assert "adata" not in layer.metadata
     assert widget.selected_instance_id is None
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.retrain_button)))
-    assert widget.retrain_button.text() == "Train Classifier"
-    assert widget.persistence_controls.write_button.text() == "Write Table State"
-    assert widget.persistence_controls.reload_button.text() == "Reload Table State"
+    assert widget.retrain_button.text() == "Train classifier"
+    assert widget.retrain_button.styleSheet() == MAIN_ACTION_BUTTON_STYLESHEET
+    assert widget.persistence_controls.write_button.text() == "Write table state"
+    assert widget.persistence_controls.reload_button.text() == "Reload table state"
+    assert widget.persistence_controls.write_button.styleSheet() == ACTION_BUTTON_STYLESHEET
+    assert widget.persistence_controls.reload_button.styleSheet() == ACTION_BUTTON_STYLESHEET
     assert not widget.persistence_controls.write_button.isEnabled()
     assert not widget.persistence_controls.reload_button.isEnabled()
     assert not widget.retrain_button.isEnabled()
@@ -1139,6 +1143,7 @@ def test_widget_disables_retrain_button_for_unregistered_feature_matrix_metadata
     assert widget.retrain_button.isEnabled() is False
     assert "Register feature metadata" in _tooltip_text(widget.retrain_button)
     assert "Register feature metadata" in widget.classifier_preparation_status.text()
+    assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.classifier_preparation_status.styleSheet()
 
     widget.auto_train_checkbox.setChecked(True)
     layer.selected_label = 5
@@ -1561,6 +1566,8 @@ def test_widget_disables_retrain_button_when_preparation_is_not_trainable(qtbot,
     assert not widget.retrain_button.isEnabled()
     assert "Need at least two labeled classes" in widget.classifier_preparation_status.text()
     assert "Need at least two labeled classes" in tooltip
+    # Labeling a second class is the next step, not a problem with the input.
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.classifier_preparation_status.styleSheet()
 
 
 def test_widget_refreshes_feature_matrix_selector_when_first_key_is_written(qtbot, sdata_blobs: SpatialData) -> None:
@@ -1889,7 +1896,7 @@ def test_widget_refreshes_persistence_for_any_selected_table_event(
     source: str,
     paths: frozenset[TableComponentPath],
 ) -> None:
-    """Keep Write Table State synchronized for every selected-table mutation.
+    """Keep Write table state synchronized for every selected-table mutation.
 
     Persistence readiness is table-wide, so domain-specific event filtering
     must not hide changes produced by other spatiato widgets or components.
@@ -1970,7 +1977,7 @@ def test_widget_disables_write_when_shared_table_event_cleans_selected_table(
     backed_sdata_blobs: SpatialData,
     clean_transition: str,
 ) -> None:
-    """Disable Write Table State after persistence or reload cleans the shared manifest."""
+    """Disable Write table state after persistence or reload cleans the shared manifest."""
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
     app_state = get_or_create_app_state(viewer)

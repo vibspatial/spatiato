@@ -264,7 +264,7 @@ def test_histogram_cards_can_be_added_and_removed_without_mutating_sdata(qtbot, 
     assert card.load_overlay_button.text() == "Load in viewer"
     assert card.calculate_button.text() == "Show histogram"
     assert card.sync_percentiles_button.text() == "Sync contrast limits"
-    assert card.sync_percentiles_button.styleSheet() == histogram_widget_module.CALCULATE_BUTTON_STYLESHEET
+    assert card.sync_percentiles_button.styleSheet() == histogram_widget_module.ACTION_BUTTON_STYLESHEET
     assert not card.sync_percentiles_button.isEnabled()
 
     card.remove_button.click()
@@ -296,7 +296,7 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     assert combo_texts(card.image_combo) == ["blobs_image", "blobs_multiscale_image"]
     assert card.channel_names == ("0", "1", "2")
     assert card.calculate_button.isEnabled()
-    assert card.calculate_button.styleSheet() == histogram_widget_module.CALCULATE_BUTTON_STYLESHEET
+    assert card.calculate_button.styleSheet() == histogram_widget_module.MAIN_ACTION_BUTTON_STYLESHEET
     assert not card.sync_percentiles_button.isEnabled()
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
@@ -377,11 +377,11 @@ def test_histogram_widget_channel_target_changes_only_after_valid_acceptance(
     accept_channel(card, "DAPI")
 
     card.channel_search_input.setText("CD3")
-    target, error = widget._resolve_card_target(card)
+    resolution = widget._resolve_card_target(card)
 
-    assert error is None
-    assert target is not None
-    assert target.channel_name == "DAPI"
+    assert resolution.message is None
+    assert resolution.target is not None
+    assert resolution.target.channel_name == "DAPI"
 
     card.channel_search_input.editingFinished.emit()
     assert card.channel_search_input.text() == "DAPI"
@@ -650,7 +650,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     _second_id, second_card = add_valid_histogram_card(widget)
 
     assert first_card.settings_panel.isHidden()
-    assert first_card.settings_toggle.text() == "Histogram Settings"
+    assert first_card.settings_toggle.text() == "Histogram settings"
     assert "scale: scale0" in tooltip_text(first_card.settings_toggle)
     assert "bins: 256" in tooltip_text(first_card.settings_toggle)
 
@@ -677,7 +677,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     assert second_settings.value_range is None
     assert second_settings.percentiles == ()
     first_settings_tooltip = tooltip_text(first_card.settings_toggle)
-    assert first_card.settings_toggle.text() == "Histogram Settings"
+    assert first_card.settings_toggle.text() == "Histogram settings"
     assert "value_range: (0.1, 0.9)" in first_settings_tooltip
     assert "density: True" in first_settings_tooltip
     assert "exclude_zeros: True" in first_settings_tooltip

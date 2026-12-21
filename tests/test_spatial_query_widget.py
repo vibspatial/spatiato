@@ -32,6 +32,8 @@ from spatiato.core.spatial_query.canonical_centers import (
 )
 from spatiato.viewer._styling import MISSING_CATEGORICAL_COLOR
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.spatial_query.controller import CanonicalCentersChangeResult
 from spatiato.widgets.spatial_query.widget import (
     CANONICAL_CENTERS_SOURCE,
@@ -116,7 +118,8 @@ def test_spatial_query_shell_starts_inactive_without_parent_context(qtbot) -> No
     assert widget.table_combo.isEnabled() is False
     assert widget.run_button.isEnabled() is False
     assert widget.status_label.objectName() == "spatial_query_status_label"
-    assert widget.run_button.text() == "Apply Annotation"
+    assert widget.run_button.text() == "Apply annotation"
+    assert widget.run_button.styleSheet() == MAIN_ACTION_BUTTON_STYLESHEET
     assert not hasattr(widget, "cache_status_label")
     assert not hasattr(widget, "readiness_status_label")
     assert "No SpatialData Loaded" in _status_text(widget.status_label)
@@ -395,6 +398,7 @@ def test_spatial_query_shell_requires_an_explicit_new_column_name_and_captures_r
     assert widget.centers_status is not None
     assert widget.run_button.isEnabled() is False
     assert "Enter a new annotation column name" in _status_text(widget.status_label)
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
     assert inspection_calls == 1
     assert len(viewer.layers) == 1  # Explicit labels selection may claim primary-label styling.
     neutral_rgba = np.asarray(to_rgba(MISSING_CATEGORICAL_COLOR), dtype=np.float32)
@@ -405,6 +409,7 @@ def test_spatial_query_shell_requires_an_explicit_new_column_name_and_captures_r
     assert widget.selected_column_name == "reviewed_annotation"
     assert widget.run_button.isEnabled() is False
     assert "Enter a non-empty annotation value" in _status_text(widget.status_label)
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
     widget.annotation_value_edit.setText("tumor")
     assert widget.run_button.isEnabled() is True
     assert inspection_calls == 1  # Status rendering reuses the checked status.
@@ -643,6 +648,8 @@ def test_spatial_query_shell_explains_incompatible_preferred_column_with_empty_n
     assert 'Existing annotation column "spatial_annotation" cannot be used' in status_text
     assert "categorical column containing only strings or positive integers" in status_text
     assert "different New-column name" in status_text
+    # An incompatible column is a problem with the table, not a next step.
+    assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.status_label.styleSheet()
     assert len(viewer.layers) == 1
     assert np.allclose(
         viewer.layers[0].colormap.map(1),

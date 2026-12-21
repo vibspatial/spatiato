@@ -289,6 +289,18 @@ def test_preparation_summary_requires_a_blocker_reason_with_its_kind(blocker: st
         )
 
 
+def test_preparation_summary_rejects_a_next_step_without_a_blocker() -> None:
+    with pytest.raises(ValueError, match="Only a training blocker can be a next step"):
+        classifier_module.ClassifierPreparationSummary(
+            training_scope=_resolved_scope([0, 1]),
+            prediction_scope=_resolved_scope([0, 1]),
+            labeled_count=0,
+            class_labels=(),
+            n_features=2,
+            training_blocker_is_next_step=True,
+        )
+
+
 _ENTRY_FIELDS = {
     "source",
     "pred_class_column",
@@ -1456,7 +1468,7 @@ def test_classifier_controller_freeze_for_reload_cancels_pending_debounce(
     assert created_job_ids == []
     assert controller.is_training is False
     assert controller.is_dirty is True
-    assert controller.status_message == "Classifier: model is stale. Click Train Classifier to refresh predictions."
+    assert controller.status_message == "Classifier: model is stale. Click Train classifier to refresh predictions."
 
 
 def test_classifier_controller_shutdown_cancels_pending_debounce(qtbot, monkeypatch, sdata_blobs: SpatialData) -> None:
@@ -1729,7 +1741,7 @@ def test_classifier_controller_reset_after_reload_marks_stale_when_the_model_doe
             "Need at least two labeled classes before training the classifier.",
             "Classifier: Need at least two labeled classes before training the classifier.",
         ),
-        (None, "Classifier: model is stale. Click Train Classifier to refresh predictions."),
+        (None, "Classifier: model is stale. Click Train classifier to refresh predictions."),
     ],
 )
 def test_classifier_controller_reset_after_reload_keeps_an_entry_without_a_model_stale(
@@ -1785,6 +1797,7 @@ def test_classifier_controller_reset_after_reload_asks_to_train_without_a_widget
 
     assert controller.is_dirty is True
     assert (
-        controller.status_message == "Classifier: no trained model for this table. Click Train Classifier to train one."
+        controller.status_message == "Classifier: no trained model for this table. Click Train classifier to train one."
     )
+    assert controller.status_kind == "info"
     assert controller.can_export_classifier is False

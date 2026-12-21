@@ -22,6 +22,8 @@ from spatiato.core.spatialdata import (
     SpatialDataImageOption,
     SpatialDataLabelsOption,
 )
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionBindingState,
     FeatureExtractionResult,
@@ -994,6 +996,7 @@ def test_feature_extraction_widget_blocks_intensity_features_without_selected_ch
     selection_status_text = unescape(widget.selection_status.text())
     assert "Batch Incomplete" in selection_status_text
     assert "select at least one channel" in selection_status_text.lower()
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.selection_status.styleSheet()
     assert widget.controller_feedback.isHidden()
 
     # Selecting a channel unblocks calculation and clears the hint.
@@ -1619,8 +1622,9 @@ def test_feature_extraction_widget_exposes_grouped_feature_checkboxes(qtbot) -> 
     scroll_area = widget.findChild(QScrollArea, "feature_extraction_scroll_area")
     assert scroll_area is not None
     assert scroll_area.widgetResizable()
-    assert widget.intensity_features_group.title() == "Intensity Features"
-    assert widget.morphology_features_group.title() == "Morphology Features"
+    assert widget.intensity_features_group.title() == "Intensity features"
+    assert widget.morphology_features_group.title() == "Morphology features"
+    assert widget.calculate_button.styleSheet() == MAIN_ACTION_BUTTON_STYLESHEET
     assert widget.findChild(QCheckBox, "feature_checkbox_mean") is not None
     assert widget.findChild(QCheckBox, "feature_checkbox_var") is not None
     assert widget.findChild(QCheckBox, "feature_checkbox_area") is not None

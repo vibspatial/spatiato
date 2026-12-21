@@ -134,8 +134,14 @@ def build_spatial_query_status_card_spec(
     layer_styling_error: str | None,
     waiting_for_centers_job: bool = False,
     table_busy_message: str | None = None,
+    annotation_column_error_is_next_step: bool = False,
+    annotation_mutation_error_is_next_step: bool = False,
 ) -> _SpatialQueryStatusCardSpec:
     """Build the unified Spatial Query status from already-derived child state.
+
+    A message that asks for the next choice is an `info` card; a problem with
+    the input is a `warning` card. `annotation_column_error_is_next_step` and
+    `annotation_mutation_error_is_next_step` tell which the two errors are.
 
     `waiting_for_centers_job` is set while a detached centers job still
     writes, without a Run: a new Run waits for it. `table_busy_message` is set
@@ -145,19 +151,19 @@ def build_spatial_query_status_card_spec(
         return _SpatialQueryStatusCardSpec(
             title="No SpatialData Loaded",
             lines=("Load a SpatialData object before configuring Spatial Query.",),
-            kind="warning",
+            kind="info",
         )
     if coordinate_system is None:
         return _SpatialQueryStatusCardSpec(
             title="Coordinate System Required",
             lines=("Choose a coordinate system in the Annotation widget.",),
-            kind="warning",
+            kind="info",
         )
     if saved_shapes_name is None:
         return _SpatialQueryStatusCardSpec(
             title="Saved Shapes Required",
             lines=("Select an existing Shapes element or save the new Shapes annotation first.",),
-            kind="warning",
+            kind="info",
         )
     if has_unsaved_shapes_changes:
         return _SpatialQueryStatusCardSpec(
@@ -169,7 +175,7 @@ def build_spatial_query_status_card_spec(
         return _SpatialQueryStatusCardSpec(
             title="Labels Required",
             lines=("Choose a supported 2D labels element.",),
-            kind="warning",
+            kind="info",
         )
     if table_name is None:
         return _SpatialQueryStatusCardSpec(
@@ -183,13 +189,13 @@ def build_spatial_query_status_card_spec(
         return _SpatialQueryStatusCardSpec(
             title="Annotation Column Not Ready",
             lines=(annotation_column_error,),
-            kind="warning",
+            kind="info" if annotation_column_error_is_next_step else "warning",
         )
     if annotation_mutation_error is not None:
         return _SpatialQueryStatusCardSpec(
             title="Annotation Value Required",
             lines=(annotation_mutation_error,),
-            kind="warning",
+            kind="info" if annotation_mutation_error_is_next_step else "warning",
         )
     if waiting_for_centers_job:
         return _SpatialQueryStatusCardSpec(
