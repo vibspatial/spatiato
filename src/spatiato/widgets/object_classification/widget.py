@@ -66,7 +66,7 @@ from spatiato.widgets.common.root_style import apply_scroll_content_surface, app
 from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
 from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET as _ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET
-from spatiato.widgets.common.stylesheets import build_input_control_stylesheet
+from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
 from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.common.theme import WIDGET_BORDER_COLOR, WIDGET_PANEL_COLOR
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
@@ -243,7 +243,7 @@ class ObjectClassificationWidget(QWidget):
         self.feature_matrix_combo.currentIndexChanged.connect(self._on_feature_matrix_changed)
         self.feature_matrix_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
 
-        self.register_feature_matrix_button = QPushButton("Register Feature Matrix")
+        self.register_feature_matrix_button = QPushButton("Register feature matrix")
         self.register_feature_matrix_button.setObjectName("register_feature_matrix_button")
         self.register_feature_matrix_button.clicked.connect(self._register_selected_feature_matrix_metadata)
         self.register_feature_matrix_button.setEnabled(False)
@@ -315,15 +315,15 @@ class ObjectClassificationWidget(QWidget):
         self.auto_train_checkbox.toggled.connect(self._on_auto_train_toggled)
         self._update_auto_train_tooltip()
 
-        self.retrain_button = QPushButton("Train Classifier")
+        self.retrain_button = QPushButton("Train classifier")
         self.retrain_button.setObjectName("retrain_button")
         self.retrain_button.clicked.connect(self._retrain_classifier)
         self.retrain_button.setEnabled(False)
         self.retrain_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.retrain_button.setMinimumHeight(28)
-        self.retrain_button.setStyleSheet(_ACTION_BUTTON_STYLESHEET)
+        self.retrain_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
 
-        self.export_classifier_button = QPushButton("Export Classifier")
+        self.export_classifier_button = QPushButton("Export classifier")
         self.export_classifier_button.setObjectName("export_classifier_button")
         self.export_classifier_button.clicked.connect(self._export_classifier)
         self.export_classifier_button.setEnabled(False)
@@ -1505,7 +1505,7 @@ class ObjectClassificationWidget(QWidget):
         ):
             tooltip = classifier_preparation_summary.training_blocker_reason
         elif self._classifier_controller.is_dirty:
-            tooltip = "The classifier model is stale. Click Train Classifier to refresh predictions."
+            tooltip = "The classifier model is stale. Click Train classifier to refresh predictions."
         else:
             tooltip = (
                 "Train the classifier using the current annotations and feature matrix, then write predictions "
@@ -1607,7 +1607,7 @@ class ObjectClassificationWidget(QWidget):
     def _export_classifier(self) -> None:
         selected_path, _selected_filter = QFileDialog.getSaveFileName(
             self,
-            "Export Classifier",
+            "Export classifier",
             str(self._default_classifier_export_path()),
             "Spatiato classifier (*.spatiato-classifier.joblib);;Joblib files (*.joblib);;All files (*)",
         )
@@ -1723,7 +1723,7 @@ class ObjectClassificationWidget(QWidget):
         elif self._auto_train_enabled:
             tooltip = "Automatically train the classifier after each annotation."
         else:
-            tooltip = "Keep predictions stale while annotating; click Train Classifier to update predictions."
+            tooltip = "Keep predictions stale while annotating; click Train classifier to update predictions."
 
         self._set_tooltip(self.auto_train_checkbox, tooltip)
 

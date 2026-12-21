@@ -160,6 +160,10 @@ class ClassifierPreparationSummary:
         does not match, and nothing changes; or `"data"`, the selection or
         the labels do not allow training, and Train clears the scope's
         predictions and records the reason. `None` when Train is allowed.
+    training_blocker_is_next_step
+        Whether the blocker only waits for the user's next step, such as
+        choosing a feature matrix or labeling more objects, rather than a
+        problem with the input. It sets the tone of the preparation card.
     """
 
     training_scope: ResolvedClassifierScope
@@ -169,6 +173,7 @@ class ClassifierPreparationSummary:
     n_features: int | None
     training_blocker_reason: str | None = None
     training_blocker_kind: ClassifierTrainingBlockerKind | None = None
+    training_blocker_is_next_step: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -178,6 +183,8 @@ class ClassifierPreparationSummary:
             raise ValueError(f"Unsupported classifier training blocker kind: {self.training_blocker_kind!r}.")
         if (self.training_blocker_reason is None) != (self.training_blocker_kind is None):
             raise ValueError("A training blocker needs both a reason and a kind, or neither.")
+        if self.training_blocker_is_next_step and self.training_blocker_reason is None:
+            raise ValueError("Only a training blocker can be a next step.")
 
     @property
     def eligible(self) -> bool:
@@ -681,7 +688,7 @@ class ClassifierController:
         table = self._get_bound_table()
         if table is None:
             self._is_dirty = False
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return context_changed
 
         self._update_idle_status()
@@ -710,7 +717,7 @@ class ClassifierController:
         if self._get_bound_table() is None:
             self._is_dirty = False
             self._clear_model_snapshot()
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return
 
         self._is_dirty = True
@@ -727,15 +734,15 @@ class ClassifierController:
             return False
 
         if self._get_bound_table() is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return False
         if self._selected_feature_key is None:
-            self._set_status("Classifier: choose a feature matrix before training.", kind="warning")
+            self._set_status("Classifier: choose a feature matrix before training.", kind="info")
             return False
 
         summary = self._prepare_classifier_summary()
         if summary is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return False
         if summary.training_blocker_kind == "metadata":
             self._set_status(f"Classifier: {summary.training_blocker_reason}", kind="warning")
@@ -815,7 +822,7 @@ class ClassifierController:
         table = self._get_bound_table()
         if table is None:
             self._is_dirty = False
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return
 
         self._is_dirty = False
@@ -904,6 +911,7 @@ class ClassifierController:
                 class_labels=(),
                 n_features=None,
                 training_blocker_kind="data",
+                training_blocker_is_next_step=True,
             )
 
         feature_matrix_metadata_state = inspect_feature_matrix_metadata(table, self._selected_feature_key)
@@ -998,6 +1006,7 @@ class ClassifierController:
                 class_labels=summary.class_labels,
                 n_features=summary.n_features,
                 training_blocker_kind="data",
+                training_blocker_is_next_step=True,
             )
         elif len(summary.class_labels) < 2:
             summary = ClassifierPreparationSummary(
@@ -1014,6 +1023,7 @@ class ClassifierController:
                 class_labels=summary.class_labels,
                 n_features=summary.n_features,
                 training_blocker_kind="data",
+                training_blocker_is_next_step=True,
             )
 
         return summary
@@ -1021,12 +1031,12 @@ class ClassifierController:
     def _prepare_classifier_job(self, job_id: int) -> ClassifierJob | None:
         table = self._get_bound_table()
         if table is None or self._selected_labels_name is None or self._selected_table_name is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return None
 
         summary = self._prepare_classifier_summary()
         if summary is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return None
 
         feature_key = "" if self._selected_feature_key is None else self._selected_feature_key
@@ -1357,11 +1367,11 @@ class ClassifierController:
 
     def _update_idle_status(self, *, reason: str | None = None) -> None:
         if self._get_bound_table() is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="warning")
+            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return
 
         if self._selected_feature_key is None:
-            self._set_status("Classifier: choose a feature matrix to enable training.", kind="warning")
+            self._set_status("Classifier: choose a feature matrix to enable training.", kind="info")
             return
 
         if self.is_training:
@@ -1370,7 +1380,7 @@ class ClassifierController:
         if self._is_dirty:
             if reason is None:
                 self._set_status(
-                    "Classifier: model is stale. Click Train Classifier to refresh predictions.",
+                    "Classifier: model is stale. Click Train classifier to refresh predictions.",
                     kind="warning",
                 )
             else:
@@ -1381,7 +1391,7 @@ class ClassifierController:
 
     def _update_status_from_reloaded_table(self, table: AnnData) -> None:
         if self._selected_feature_key is None:
-            self._set_status("Classifier: choose a feature matrix to enable training.", kind="warning")
+            self._set_status("Classifier: choose a feature matrix to enable training.", kind="info")
             return
 
         # Only the widget's own entry counts: a table whose `pred_class` column
@@ -1391,8 +1401,8 @@ class ClassifierController:
         if entry is None or entry.get("source") != "widget":
             self._is_dirty = True
             self._set_status(
-                "Classifier: no trained model for this table. Click Train Classifier to train one.",
-                kind="warning",
+                "Classifier: no trained model for this table. Click Train classifier to train one.",
+                kind="info",
             )
             return
 

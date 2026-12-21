@@ -87,7 +87,7 @@ def build_object_classification_selection_status_card_spec(
                 'Load a SpatialData object through the Spatiato Viewer widget, reader, or "Interactive(sdata)".',
                 "This form updates automatically from the shared Spatiato state.",
             ),
-            kind="warning",
+            kind="info",
         )
 
     if selected_coordinate_system is None:
@@ -196,7 +196,13 @@ def build_object_classification_classifier_preparation_card_spec(
     hidden_prediction_regions = tuple(
         region for region in summary.prediction_scope.regions if region != selected_segmentation_name
     )
-    kind: StatusCardKind = "warning" if not summary.eligible else "success"
+    kind: StatusCardKind
+    if summary.eligible:
+        kind = "success"
+    elif summary.training_blocker_is_next_step:
+        kind = "info"
+    else:
+        kind = "warning"
     feature_key_text, feature_key_shortened = format_feedback_identifier(selected_feature_key, max_length=32)
     lines = [
         f"Training annotations: {_format_count(summary.labeled_count, 'row')}",

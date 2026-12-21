@@ -109,7 +109,7 @@ class TablePersistenceControls(QWidget):
         action_layout.setContentsMargins(0, 0, 0, 0)
         action_layout.setSpacing(8)
 
-        self.write_button = QPushButton("Write Table State")
+        self.write_button = QPushButton("Write table state")
         self.write_button.setObjectName("sync_to_zarr_button")
         self.write_button.setEnabled(False)
         self.write_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -117,7 +117,7 @@ class TablePersistenceControls(QWidget):
         self.write_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
         self.write_button.clicked.connect(self.write_table_state)
 
-        self.reload_button = QPushButton("Reload Table State")
+        self.reload_button = QPushButton("Reload table state")
         self.reload_button.setObjectName("reload_from_zarr_button")
         self.reload_button.setEnabled(False)
         self.reload_button.setCursor(Qt.CursorShape.PointingHandCursor)
