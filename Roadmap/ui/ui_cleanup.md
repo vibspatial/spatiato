@@ -45,9 +45,11 @@ These rules apply to every widget in the cleanup:
 1. **One main action per widget.** Calculate, Train classifier, Apply
    annotation and Show histogram use `MAIN_ACTION_BUTTON_STYLESHEET`: filled
    napari blue when enabled, and like any other disabled action when not, so
-   the fill also says the action can run. Other actions stay outlined. Write
-   table state and Reload table state use `QUIET_ACTION_BUTTON_STYLESHEET`:
-   flat and muted until hovered.
+   the fill also says the action can run. Other actions stay outlined
+   (`ACTION_BUTTON_STYLESHEET`), Write table state and Reload table state
+   too: a flat, muted style makes an enabled button look like a disabled one,
+   and an enabled Write table state is how the widget shows unsaved table
+   changes.
 2. **Amber and red mean a problem.** A message that tells the user what to do
    next ("choose a labels element", "annotate at least 2 objects") is an
    `info` card, not a `warning` card. The kind follows the reason, not the
@@ -230,8 +232,6 @@ renders on macOS.
    - Sentence case for buttons, form labels and group titles.
    - `MAIN_ACTION_BUTTON_STYLESHEET` in `common/stylesheets.py`, on the main
      action of each widget. `CALCULATE_BUTTON_STYLESHEET` is gone.
-   - `QUIET_ACTION_BUTTON_STYLESHEET` on Write table state and Reload table
-     state.
    - Next-step messages become `info` cards, chosen per reason in each
      widget.
 2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
