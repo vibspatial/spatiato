@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
@@ -81,9 +82,7 @@ def _context(
 
 
 def _select_labels(widget: SpatialQuery, labels_name: str = "blobs_labels") -> None:
-    index = widget.labels_combo.findData(labels_name)
-    assert index >= 0
-    widget.labels_combo.setCurrentIndex(index)
+    choose(widget.labels_input, labels_name)
 
 
 def _add_default_annotation_column(sdata: SpatialData) -> None:
@@ -113,9 +112,9 @@ def test_spatial_query_shell_starts_inactive_without_parent_context(qtbot) -> No
     qtbot.addWidget(widget)
 
     assert widget.selected_spatialdata is None
-    assert widget.labels_combo.placeholderText() == "Choose a labels element"
-    assert widget.labels_combo.isEnabled() is False
-    assert widget.table_combo.isEnabled() is False
+    assert widget.labels_input.placeholderText() == "Choose a labels element"
+    assert widget.labels_input.isEnabled() is False
+    assert widget.table_input.isEnabled() is False
     assert widget.run_button.isEnabled() is False
     assert widget.status_label.objectName() == "spatial_query_status_label"
     assert widget.run_button.text() == "Apply annotation"
@@ -341,7 +340,7 @@ def test_spatial_query_adopts_reloaded_columns_centers_status_and_neutral_stylin
     widget.apply_annotation_context(_context(backed_sdata_blobs))
     _select_labels(widget)
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("existing"))
-    widget.existing_column_combo.setCurrentIndex(widget.existing_column_combo.findData("old_annotation"))
+    choose(widget.existing_column_input, "old_annotation")
     widget.new_column_edit.setText("draft_annotation")
 
     assert widget.selected_column_name == "old_annotation"
@@ -497,15 +496,13 @@ def test_spatial_query_shell_lists_user_class_but_excludes_classifier_outputs(
     widget.apply_annotation_context(_context(sdata_blobs))
     _select_labels(widget)
 
-    available_columns = [
-        widget.existing_column_combo.itemData(index) for index in range(widget.existing_column_combo.count())
-    ]
+    available_columns = widget.existing_column_input.choices()
     assert "user_class" in available_columns
     assert "pred_class" not in available_columns
     assert "pred_class_confidence" not in available_columns
 
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("existing"))
-    widget.existing_column_combo.setCurrentIndex(widget.existing_column_combo.findData("user_class"))
+    choose(widget.existing_column_input, "user_class")
 
     assert widget.selected_column_name == "user_class"
     assert np.allclose(viewer.layers[0].colormap.map(1), np.asarray(to_rgba("#ff0000"), dtype=np.float32))
@@ -525,7 +522,7 @@ def test_spatial_query_shell_uses_typed_set_editor_and_explicit_remove_action(
     _select_labels(widget)
 
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("existing"))
-    widget.existing_column_combo.setCurrentIndex(widget.existing_column_combo.findData("user_class"))
+    choose(widget.existing_column_input, "user_class")
 
     assert widget.annotation_value_stack.currentWidget() is widget.annotation_class_spinbox
     assert widget.selected_annotation_action == "set"
@@ -583,9 +580,7 @@ def test_spatial_query_shell_uses_named_default_when_preferred_existing_column_d
     widget.apply_annotation_context(_context(sdata_blobs))
     _select_labels(widget)
 
-    old_index = widget.existing_column_combo.findData("old_annotation")
-    assert old_index >= 0
-    widget.existing_column_combo.setCurrentIndex(old_index)
+    choose(widget.existing_column_input, "old_annotation")
     assert widget.selected_column_name == "old_annotation"
     widget.new_column_edit.setText("draft_annotation")
 
@@ -602,8 +597,8 @@ def test_spatial_query_shell_uses_named_default_when_preferred_existing_column_d
 
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("new"))
 
-    assert widget.existing_column_combo.currentIndex() == -1
-    assert widget.existing_column_combo.placeholderText() == "Choose an existing column"
+    assert widget.existing_column_input.value() is None
+    assert widget.existing_column_input.placeholderText() == "Choose an existing column"
     assert widget.new_column_edit.text() == "draft_annotation"
     assert widget.selected_column_name == "draft_annotation"
     neutral_rgba = np.asarray(to_rgba(MISSING_CATEGORICAL_COLOR), dtype=np.float32)
@@ -611,12 +606,12 @@ def test_spatial_query_shell_uses_named_default_when_preferred_existing_column_d
 
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("existing"))
 
-    assert widget.existing_column_combo.currentIndex() == -1
+    assert widget.existing_column_input.value() is None
     assert widget.selected_column_name is None
     assert widget.new_column_edit.text() == "draft_annotation"
     assert np.allclose(viewer.layers[0].colormap.map(1), neutral_rgba)
 
-    widget.existing_column_combo.setCurrentIndex(widget.existing_column_combo.findData("spatial_annotation"))
+    choose(widget.existing_column_input, "spatial_annotation")
 
     assert widget.selected_column_name == "spatial_annotation"
     assert np.allclose(viewer.layers[0].colormap.map(1), np.asarray(to_rgba("#ff0000"), dtype=np.float32))
@@ -679,9 +674,7 @@ def test_spatial_query_shell_clears_new_column_draft_when_table_changes(
     assert widget.run_button.isEnabled() is True
 
     next_table = "table" if widget.selected_table_name == "second_table" else "second_table"
-    next_table_index = widget.table_combo.findData(next_table)
-    assert next_table_index >= 0
-    widget.table_combo.setCurrentIndex(next_table_index)
+    choose(widget.table_input, next_table)
 
     assert widget.selected_table_name == next_table
     assert widget.selected_column_mode == "new"
@@ -771,10 +764,10 @@ def test_spatial_query_shell_coordinate_change_clears_valid_labels_without_reins
     )
     widget.apply_annotation_context(_context(sdata_blobs, coordinate_system="shared"))
 
-    assert widget.labels_combo.isEnabled() is True
-    assert widget.labels_combo.currentIndex() == -1
-    assert widget.labels_combo.currentText() == ""
-    assert widget.labels_combo.placeholderText() == "Choose a labels element"
+    assert widget.labels_input.isEnabled() is True
+    assert widget.labels_input.value() is None
+    assert widget.labels_input.text() == ""
+    assert widget.labels_input.placeholderText() == "Choose a labels element"
     assert widget.selected_labels_name is None
     assert widget.selected_table_name is None
     assert widget.centers_status is None
@@ -820,8 +813,8 @@ def test_spatial_query_shell_tracks_only_its_selected_primary_labels_layer(
     viewer.layers.remove(selected_layer)
     viewer.layers.events.removed.emit(selected_layer)
 
-    assert widget.labels_combo.currentIndex() == -1
-    assert widget.labels_combo.placeholderText() == "Choose a labels element"
+    assert widget.labels_input.value() is None
+    assert widget.labels_input.placeholderText() == "Choose a labels element"
     assert widget.selected_labels_name is None
     assert widget.selected_table_name is None
     assert widget.centers_status is None

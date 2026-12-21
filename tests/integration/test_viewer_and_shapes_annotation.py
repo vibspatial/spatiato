@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _choice_input import choose
 from _napari_layer_list import click_layer_list_row, is_selected_in_napari_and_layer_list, show_layer_list
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
@@ -37,8 +38,7 @@ def _show_viewer_and_annotation(
 
 def _edit_shapes_in_annotation(annotation_widget: AnnotationWidget, shapes_name: str) -> Shapes:
     """Pick `shapes_name` in Shapes Annotation, which loads its primary layer, and return that layer."""
-    combo = annotation_widget.shapes_combo
-    combo.setCurrentIndex(combo.findText(shapes_name))
+    choose(annotation_widget.shapes_input, shapes_name)
     layer = annotation_widget.shapes_annotation._annotation_layer
     assert isinstance(layer, Shapes)
     return layer

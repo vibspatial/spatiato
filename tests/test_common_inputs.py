@@ -317,3 +317,29 @@ def test_searchable_choice_input_shows_a_long_value_in_its_tooltip(qtbot) -> Non
     choice_input.set_value(long_name)
 
     assert long_name in unescape(choice_input.toolTip()).replace("&#8203;", "").replace("\u200b", "")
+
+
+def test_searchable_choice_input_shows_its_description_below_a_long_value_in_its_tooltip(qtbot) -> None:
+    choice_input = SearchableChoiceInput(description="Select a labels element.")
+    qtbot.addWidget(choice_input)
+    choice_input.resize(160, 32)
+    choice_input.set_choices(("blobs", _LONG_CHOICE), value="blobs")
+
+    def tooltip_text() -> str:
+        return unescape(choice_input.toolTip()).replace("&#8203;", "").replace("\u200b", "")
+
+    assert "Select a labels element." in tooltip_text()
+    assert "blobs" not in tooltip_text()
+
+    choice_input.set_value(_LONG_CHOICE)
+
+    assert tooltip_text().index(_LONG_CHOICE) < tooltip_text().index("Select a labels element.")
+
+
+def test_searchable_choice_input_accepts_a_picked_choice_with_spaces_at_its_ends_as_it_is(qtbot) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("local", " local "), value="local")
+
+    choice_input.completer().activated[str].emit(" local ")
+
+    assert choice_input.value() == " local "
+    assert emitted == [" local "]

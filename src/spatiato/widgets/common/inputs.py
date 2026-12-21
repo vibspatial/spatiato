@@ -223,6 +223,9 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
     choice other than the current one. `set_choices(...)` and `set_value(...)`
     set the field from code and emit nothing, so a slot that refuses a choice
     can put the previous one back with `set_value(...)`.
+
+    `description`, when given, is the tooltip. A choice that does not fit the
+    field goes in the tooltip too, on the line above it.
     """
 
     value_changed = Signal(str)
@@ -232,11 +235,13 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         parent: QWidget | None = None,
         *,
         placeholder_text: str = "",
+        description: str = "",
         preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
     ) -> None:
         super().__init__(parent, preferred_contents_length=preferred_contents_length)
         self._choices: tuple[str, ...] = ()
         self._value: str | None = None
+        self._description = description
 
         self._choices_model = QStringListModel(self)
         completer = QCompleter(self._choices_model, self)
@@ -269,6 +274,7 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         self.setStyleSheet(SEARCHABLE_CHOICE_INPUT_STYLESHEET)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._update_tooltip()
 
     def choices(self) -> tuple[str, ...]:
         """Return the choices, in their order in the list."""
@@ -357,6 +363,9 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         self.value_changed.emit(choice)
 
     def _resolve_choice(self, text: str) -> str | None:
+        # A choice picked in the list matches as it is, also with spaces at its ends.
+        if text in self._choices:
+            return text
         normalized_text = text.strip()
         if not normalized_text:
             return None
@@ -389,10 +398,14 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         return "" if self._value is None else self._value
 
     def _update_tooltip(self) -> None:
-        """Show the whole choice as the tooltip when it is wider than the field."""
+        """Show the description, and the whole choice when it is wider than the field."""
         text = self._value_text()
-        fits = self.fontMetrics().horizontalAdvance(text) <= self._text_rect().width()
-        self.setToolTip("" if not text or fits else format_tooltip(text))
+        lines = []
+        if text and self.fontMetrics().horizontalAdvance(text) > self._text_rect().width():
+            lines.append(text)
+        if self._description:
+            lines.append(self._description)
+        self.setToolTip(format_tooltip("\n".join(lines)) if lines else "")
 
     def _elided_text(self) -> str:
         return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self._text_rect().width())

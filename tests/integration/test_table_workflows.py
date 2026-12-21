@@ -68,9 +68,7 @@ def _annotation_context(sdata: SpatialData) -> AnnotationContext:
 
 
 def _select_spatial_query_labels(widget: SpatialQuery) -> None:
-    index = widget.labels_combo.findData("blobs_labels")
-    assert index >= 0
-    widget.labels_combo.setCurrentIndex(index)
+    choose(widget.labels_input, "blobs_labels")
     assert widget.selected_table_name == "table"
 
 
@@ -456,9 +454,7 @@ def test_later_object_classification_styling_wins_on_shared_primary_labels_layer
     spatial_query.apply_annotation_context(_annotation_context(backed_sdata_blobs))
     _select_spatial_query_labels(spatial_query)
     spatial_query.column_mode_combo.setCurrentIndex(spatial_query.column_mode_combo.findData("existing"))
-    spatial_query.existing_column_combo.setCurrentIndex(
-        spatial_query.existing_column_combo.findData("spatial_annotation")
-    )
+    choose(spatial_query.existing_column_input, "spatial_annotation")
 
     labels_layer = app_state.viewer_adapter.get_loaded_primary_labels_layer(
         backed_sdata_blobs,

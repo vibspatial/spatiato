@@ -3189,9 +3189,7 @@ def test_spatial_query_reload_prepares_object_classification_for_shared_table(
             has_unsaved_shapes_changes=False,
         )
     )
-    labels_index = spatial_query.labels_combo.findData("blobs_labels")
-    assert labels_index >= 0
-    spatial_query.labels_combo.setCurrentIndex(labels_index)
+    choose(spatial_query.labels_input, "blobs_labels")
     assert object_classification.selected_table_name == spatial_query.selected_table_name == "table"
 
     freeze_calls: list[str] = []

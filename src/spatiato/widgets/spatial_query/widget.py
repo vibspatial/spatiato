@@ -57,7 +57,7 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.core.validation import normalize_spatialdata_dataframe_column_name
 from spatiato.widgets.annotation.models import AnnotationContext
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.status_card import set_status_card
 from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
@@ -292,13 +292,13 @@ class SpatialQuery(QWidget):
         form_layout.setHorizontalSpacing(12)
         form_layout.setVerticalSpacing(10)
 
-        self.labels_combo = self._create_combo(
-            "spatial_query_labels_combo",
+        self.labels_input = self._create_choice_input(
+            "spatial_query_labels_input",
             "Select a supported 2D labels element.",
+            placeholder_text="Choose a labels element",
         )
-        self.labels_combo.setPlaceholderText("Choose a labels element")
-        self.table_combo = self._create_combo(
-            "spatial_query_table_combo",
+        self.table_input = self._create_choice_input(
+            "spatial_query_table_input",
             "Select a table that annotates the labels element.",
         )
         self.column_mode_combo = self._create_combo(
@@ -308,11 +308,11 @@ class SpatialQuery(QWidget):
         self.column_mode_combo.addItem("Existing column", "existing")
         self.column_mode_combo.addItem("New column", "new")
 
-        self.existing_column_combo = self._create_combo(
-            "spatial_query_existing_column_combo",
+        self.existing_column_input = self._create_choice_input(
+            "spatial_query_existing_column_input",
             "Select an existing categorical column with string or positive-integer categories.",
+            placeholder_text="Choose an existing column",
         )
-        self.existing_column_combo.setPlaceholderText("Choose an existing column")
         self.new_column_edit = QLineEdit()
         self.new_column_edit.setObjectName("spatial_query_new_column_edit")
         self.new_column_edit.setAccessibleName("New annotation column name")
@@ -363,10 +363,10 @@ class SpatialQuery(QWidget):
         self.existing_column_label = create_form_label("Existing column")
         self.new_column_label = create_form_label("New column name")
         self.annotation_value_label = create_form_label("Annotation value")
-        form_layout.addRow(create_form_label("Labels"), self.labels_combo)
-        form_layout.addRow(create_form_label("Table"), self.table_combo)
+        form_layout.addRow(create_form_label("Labels"), self.labels_input)
+        form_layout.addRow(create_form_label("Table"), self.table_input)
         form_layout.addRow(create_form_label("Target mode"), self.column_mode_combo)
-        form_layout.addRow(self.existing_column_label, self.existing_column_combo)
+        form_layout.addRow(self.existing_column_label, self.existing_column_input)
         form_layout.addRow(self.new_column_label, self.new_column_edit)
         form_layout.addRow(create_form_label("Action"), self.annotation_action_combo)
         form_layout.addRow(self.annotation_value_label, self.annotation_value_stack)
@@ -397,10 +397,10 @@ class SpatialQuery(QWidget):
         )
         root_layout.addWidget(self.persistence_controls)
 
-        self.labels_combo.currentIndexChanged.connect(self._on_labels_changed)
-        self.table_combo.currentIndexChanged.connect(self._on_table_changed)
+        self.labels_input.value_changed.connect(self._on_labels_changed)
+        self.table_input.value_changed.connect(self._on_table_changed)
         self.column_mode_combo.currentIndexChanged.connect(self._on_column_mode_changed)
-        self.existing_column_combo.currentIndexChanged.connect(self._on_existing_column_changed)
+        self.existing_column_input.value_changed.connect(self._on_existing_column_changed)
         self.new_column_edit.textChanged.connect(self._on_new_column_changed)
         self.annotation_action_combo.currentIndexChanged.connect(self._on_annotation_action_changed)
         self.annotation_value_edit.textChanged.connect(self._on_annotation_value_changed)
@@ -455,13 +455,11 @@ class SpatialQuery(QWidget):
 
     @property
     def selected_labels_name(self) -> str | None:
-        value = self.labels_combo.currentData()
-        return value if isinstance(value, str) else None
+        return self.labels_input.value()
 
     @property
     def selected_table_name(self) -> str | None:
-        value = self.table_combo.currentData()
-        return value if isinstance(value, str) else None
+        return self.table_input.value()
 
     @property
     def selected_column_mode(self) -> _TargetColumnMode | None:
@@ -539,6 +537,19 @@ class SpatialQuery(QWidget):
         combo.setToolTip(format_tooltip(tooltip))
         return combo
 
+    def _create_choice_input(
+        self,
+        object_name: str,
+        description: str,
+        *,
+        placeholder_text: str = "",
+    ) -> SearchableChoiceInput:
+        choice_input = SearchableChoiceInput(placeholder_text=placeholder_text, description=description)
+        choice_input.setObjectName(object_name)
+        choice_input.setAccessibleName(object_name.replace("spatial_query_", "").replace("_", " "))
+        choice_input.setMinimumWidth(_FIELD_MIN_WIDTH)
+        return choice_input
+
     def _refresh_labels(self) -> None:
         options = []
         sdata = self.selected_spatialdata
@@ -554,17 +565,12 @@ class SpatialQuery(QWidget):
                 if is_canonical_query_labels(sdata, option.labels_name):
                     options.append(option)
 
-        with QSignalBlocker(self.labels_combo):
-            self.labels_combo.clear()
-            for option in options:
-                self.labels_combo.addItem(option.display_name, option.labels_name)
-            self.labels_combo.setCurrentIndex(-1)
-            self.labels_combo.setEnabled(bool(options))
+        self.labels_input.set_choices([option.labels_name for option in options], value=None)
+        self.labels_input.setEnabled(bool(options))
 
     def _clear_labels_selection_and_dependents(self) -> None:
         """Clear labels-owned UI state without checking or changing the canonical centers."""
-        with QSignalBlocker(self.labels_combo):
-            self.labels_combo.setCurrentIndex(-1)
+        self.labels_input.set_value(None)
         self._refresh_tables(preferred_table=None)
         self._refresh_columns(
             preferred_mode=None,
@@ -674,12 +680,14 @@ class SpatialQuery(QWidget):
         if sdata is not None and labels_name is not None:
             table_names = get_annotating_table_names(sdata, labels_name)
 
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            for table_name in table_names:
-                self.table_combo.addItem(table_name, table_name)
-            self._select_combo_data(self.table_combo, preferred_table)
-            self.table_combo.setEnabled(bool(table_names))
+        # Take the preferred table when it is there, else the first.
+        next_table = None
+        if preferred_table in table_names:
+            next_table = preferred_table
+        elif table_names:
+            next_table = table_names[0]
+        self.table_input.set_choices(table_names, value=next_table)
+        self.table_input.setEnabled(bool(table_names))
 
     def _refresh_columns(
         self,
@@ -696,11 +704,6 @@ class SpatialQuery(QWidget):
             else get_compatible_spatial_annotation_column_names(sdata, table_name)
         )
 
-        with QSignalBlocker(self.existing_column_combo):
-            self.existing_column_combo.clear()
-            for column_name in column_names:
-                self.existing_column_combo.addItem(column_name, column_name)
-
         preferred_conventional_column = (
             _PREFERRED_ANNOTATION_COLUMN_NAME if _PREFERRED_ANNOTATION_COLUMN_NAME in column_names else None
         )
@@ -716,16 +719,12 @@ class SpatialQuery(QWidget):
 
         with QSignalBlocker(self.column_mode_combo):
             self.column_mode_combo.setCurrentIndex(self.column_mode_combo.findData(next_mode))
-        with QSignalBlocker(self.existing_column_combo):
-            next_existing_index = (
-                self.existing_column_combo.findData(next_existing_column) if next_existing_column is not None else -1
-            )
-            self.existing_column_combo.setCurrentIndex(next_existing_index)
+        self.existing_column_input.set_choices(column_names, value=next_existing_column)
         with QSignalBlocker(self.new_column_edit):
             self.new_column_edit.setText(preferred_new_column)
 
         self.column_mode_combo.setEnabled(table_name is not None)
-        self.existing_column_combo.setEnabled(bool(column_names))
+        self.existing_column_input.setEnabled(bool(column_names))
         self.new_column_edit.setEnabled(table_name is not None)
         self._set_column_control_visibility()
         self._reset_annotation_input_for_target()
@@ -751,8 +750,8 @@ class SpatialQuery(QWidget):
             return
         self._canonical_centers_status = canonical_centers_status(sdata, table_name=table_name)
 
-    def _on_labels_changed(self, index: int) -> None:
-        del index
+    def _on_labels_changed(self, labels_name: str) -> None:
+        del labels_name
         self._invalidate_run()
         previous_table = self.selected_table_name
         previous_mode = self.selected_column_mode
@@ -773,8 +772,8 @@ class SpatialQuery(QWidget):
         self._apply_explicit_labels_styling()
         self._refresh_controls_and_status()
 
-    def _on_table_changed(self, index: int) -> None:
-        del index
+    def _on_table_changed(self, table_name: str) -> None:
+        del table_name
         self._invalidate_run()
         self._layer_styling_error = None
         self._refresh_columns(
@@ -785,8 +784,8 @@ class SpatialQuery(QWidget):
         self._bind_persistence_controls()
         self._check_canonical_centers_status()
         # This callback represents an explicit user table choice. Programmatic
-        # table refreshes block the combo signal and therefore do not reclaim
-        # the shared primary layer's presentation.
+        # table refreshes set the input from code, which emits nothing, and
+        # therefore do not reclaim the shared primary layer's presentation.
         self._apply_explicit_labels_styling()
         self._refresh_controls_and_status()
 
@@ -796,14 +795,13 @@ class SpatialQuery(QWidget):
         self._layer_styling_error = None
         self._set_column_control_visibility()
         if self.selected_column_mode == "new":
-            with QSignalBlocker(self.existing_column_combo):
-                self.existing_column_combo.setCurrentIndex(-1)
+            self.existing_column_input.set_value(None)
         self._reset_annotation_input_for_target()
         self._apply_explicit_labels_styling()
         self._refresh_controls_and_status()
 
-    def _on_existing_column_changed(self, index: int) -> None:
-        del index
+    def _on_existing_column_changed(self, column_name: str) -> None:
+        del column_name
         self._invalidate_run()
         self._layer_styling_error = None
         self._reset_annotation_input_for_target()
@@ -1401,18 +1399,12 @@ class SpatialQuery(QWidget):
     def _set_column_control_visibility(self) -> None:
         existing = self.selected_column_mode == "existing"
         self.existing_column_label.setVisible(existing)
-        self.existing_column_combo.setVisible(existing)
+        self.existing_column_input.setVisible(existing)
         self.new_column_label.setVisible(not existing)
         self.new_column_edit.setVisible(not existing)
 
     def _selected_existing_column_name(self) -> str | None:
-        value = self.existing_column_combo.currentData()
-        return value if isinstance(value, str) else None
-
-    @staticmethod
-    def _select_combo_data(combo: CompactComboBox, preferred: str | None) -> None:
-        index = combo.findData(preferred) if preferred is not None else -1
-        combo.setCurrentIndex(index if index >= 0 else (0 if combo.count() else -1))
+        return self.existing_column_input.value()
 
     @staticmethod
     def _apply_status_card_spec(label: QLabel, spec: _SpatialQueryStatusCardSpec) -> None:
