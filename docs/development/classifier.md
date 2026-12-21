@@ -84,7 +84,7 @@ the main thread prepares the job and writes its result.
 
 ```mermaid
 flowchart TD
-    w_start(["Train Classifier,<br/>or an annotation change with Auto-train on"]) --> w_schedule["schedule_retrain<br/>Train: at once;<br/>Auto-train: 300 ms after the last change"]
+    w_start(["Train classifier,<br/>or an annotation change with Auto-train on"]) --> w_schedule["schedule_retrain<br/>Train: at once;<br/>Auto-train: 300 ms after the last change"]
     w_schedule --> w_summary["Main thread: the summary,<br/>from obs, uns and the matrix's shape"]
     w_summary -- "ClassifierJob<br/>(with the summary)" --> w_blocker{"Blocked?"}
     w_blocker -- metadata --> w_status[/"Status only;<br/>the table is unchanged"/]
@@ -197,7 +197,7 @@ tooltip says the model is stale, and Export is unavailable. An ineligible
 result also marks the model stale, but it clears the prediction scope as well.
 
 The status shows "model is stale because …" when the change gives a reason,
-and "model is stale. Click Train Classifier to refresh predictions." when it
+and "model is stale. Click Train classifier to refresh predictions." when it
 does not. A scheduled retrain, a failed job, an ineligible result, an
 untrained table after a reload and a reloaded entry without a model each show
 their own message instead.
@@ -336,7 +336,7 @@ prediction creates them.
   (`_adopt_reloaded_table_state(...)`), `reset_after_reload()` reads the
   widget's own entry of `pred_class` (`source == "widget"`):
   - no such entry, because nothing was trained or another writer wrote the
-    column last: untrained and stale, "Click Train Classifier to train one";
+    column last: untrained and stale, "Click Train classifier to train one";
   - an entry for another feature key, prediction scope or training scope, one
     that does not cover the selected labels element, or one whose
     `model_provenance` names another feature count than the matrix has:
