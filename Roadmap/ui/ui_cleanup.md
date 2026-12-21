@@ -1,0 +1,246 @@
+# UI Cleanup Of The Analysis Widgets
+
+## Motivation
+
+The Viewer widget has had a UI pass: napari blue accent, grouped sections,
+muted form labels, compact layer rows with an active-row highlight, the
+"Not in viewer … Load" row, the Overlay | Stack segmented control and a thin
+combo-box chevron. The four other dock widgets did not get this pass:
+
+- Feature Extraction
+- Image Histogram
+- Object Classification
+- Annotation (Shapes Annotation and Spatial Query)
+
+Next to the Viewer they look unfinished. They are not yet good enough to show
+to customers. This document records what a review of the four widgets found,
+the rules the cleanup follows, and the order of the work.
+
+The review rendered each widget on macOS in napari's dark theme, at the dock
+width, with the blobs dataset, once in its first state and once with its main
+choices made.
+
+## Goals
+
+- Give the four widgets the look and behavior of the Viewer widget.
+- Make the main action of each widget obvious.
+- Show amber and red only for real problems, not for the next step.
+- Make long forms readable through sections.
+- Keep behavior: the cleanup changes presentation, wording and layout, not
+  what the widgets do.
+
+## Non-Goals
+
+- New features or new controls beyond what the cleanup needs.
+- Changes to controllers, workers or `spatiato.core`.
+- A light theme.
+- Changes to the Viewer widget, other than shared parts that change for all
+  widgets (for example a status-card tone).
+
+## Rules
+
+These rules apply to every widget in the cleanup:
+
+1. **One main action per widget.** Calculate, Train classifier, Apply
+   annotation and Show histogram are filled napari blue when enabled. Other
+   actions stay outlined. Write table state and Reload table state are a
+   quieter row at the bottom.
+2. **Amber and red mean a problem.** A message that tells the user what to do
+   next ("choose a labels element", "annotate at least 2 objects") is an
+   `info` card, not a `warning` card.
+3. **One status card per area.** A widget does not stack several cards. The
+   most important message comes first; details go in the tooltip.
+4. **Sentence case** for buttons, form labels, section headings and card
+   titles: "Train classifier", "Coordinate system", "Histogram settings".
+5. **Forms fill the width.** Every `QFormLayout` uses
+   `AllNonFixedFieldsGrow`. On macOS, `FieldsStayAtSizeHint` centers the form
+   and leaves the fields narrow.
+6. **Long forms have sections**, with the Viewer's small muted section heading
+   (as "Channels" in the image card).
+7. **A placeholder is a hint, never a value.** A field with a default has the
+   default as its text. A placeholder that looks like a value, followed by a
+   "must not be empty" warning, is a trap.
+8. **Empty states say what to do**, instead of showing an empty control (an
+   empty combo box, empty plot axes).
+9. **Shared parts live in `spatiato.widgets.common`.** A style or widget that
+   a second widget starts to use moves there, as the package docstring says.
+   For example, the Viewer's section heading style
+   (`SUBSECTION_LABEL_STYLESHEET` in `src/spatiato/widgets/viewer/styles.py`)
+   moves to `common/stylesheets.py` once another widget uses it.
+
+## Findings In All Four Widgets
+
+### Amber on first open
+
+Feature Extraction shows an amber "Choose coordinate systems" card before the
+user has done anything. Annotation shows two amber cards on first open
+("Invalid shapes name", "Saved shapes required"). Object Classification shows
+an amber "Classifier preparation" card of eight lines when the only thing
+missing is labeled samples. The widgets look broken on first open.
+
+### Too many status cards
+
+Object Classification shows three cards at once: `classifier_feedback`
+("Classifier preparation"), `selection_status` ("Selection") and
+`warning_status` ("Classifier warning"), in
+`src/spatiato/widgets/object_classification/widget.py`. Together they are a
+wall of colored text.
+
+Cards also sit in a different place in each widget: under the load button in
+the Viewer, near the top in Feature Extraction, between the form rows in
+Annotation, at the bottom in Object Classification and in each card in the
+Histogram.
+
+### No main action
+
+Every action button uses `ACTION_BUTTON_STYLESHEET` from
+`src/spatiato/widgets/common/stylesheets.py`, so Calculate, Train and Apply
+look like Reload. The only filled style, `PRIMARY_BUTTON_STYLESHEET`, is green
+and is used in dialogs only. The cleanup needs a filled napari-blue style for
+the main action, built on `WIDGET_ACCENT_COLOR`.
+
+### Mixed capitalization
+
+Title Case:
+
+- "Train Classifier", "Export Classifier", "Register Feature Matrix" in
+  `object_classification/widget.py`
+- "Apply Annotation" in `spatial_query/widget.py`
+- "Write Table State", "Reload Table State" in `persistence/controls.py`
+- "Histogram Settings" in `histogram/widget.py`
+- "Intensity Features", "Morphology Features" in
+  `feature_extraction/widget.py`
+- the form label "Coordinate System" in `annotation/widget.py`, where every
+  other widget says "Coordinate system"
+- status-card titles such as "Choose Coordinate Systems" and "Coordinate
+  System Required" in the `status_card.py` modules
+
+Sentence case: "Create layer", "Save shapes", "Load SpatialData", "Load",
+"Remove all".
+
+### Long forms without sections
+
+Object Classification is one form of nine rows, followed by buttons. Annotation
+puts two tools in one column without a boundary.
+
+## Findings Per Widget
+
+### Annotation
+
+- **Narrow, centered forms.** Three forms set `FieldsStayAtSizeHint`: the
+  selector form in `annotation/widget.py`, the form in
+  `shapes_annotation/widget.py` and the form in `spatial_query/widget.py`. On
+  macOS the form is then centered and its fields stay narrow, so the labels
+  column does not line up with the other widgets and "Choose a labels element"
+  is elided.
+- **Two tools, no boundary.** Shapes annotation and Spatial query follow each
+  other without a heading. A "Shapes" and a "Spatial query" section would show
+  where one ends.
+- **Placeholders that look like values.** The shapes name field shows
+  `_DEFAULT_NEW_SHAPES_NAME` ("new_shapes") as its placeholder, and the widget
+  then warns "Shapes element name must not be empty". The new column field
+  shows `_PREFERRED_ANNOTATION_COLUMN_NAME` ("spatial_annotation") as its
+  placeholder, and the widget then warns "Enter a new annotation column name".
+  Filling in the default as text removes both warnings.
+- **Many disabled buttons** on first open: Create layer, Create holes, Save
+  shapes, Reload shapes, Apply annotation, Write table state, Reload table
+  state.
+
+### Object Classification
+
+- **Three status cards**, see above. One card for the classifier, with the
+  selection message folded in.
+- **The user-class editor is a box in a box.** `class_editor` has its own
+  border and radius (`_CLASS_EDITOR_STYLESHEET`) around the class spin box and
+  the Add (A) / Remove (R) buttons, inside the form. It reads better as a plain
+  row.
+- **"Feature metadata" row.** A form row holds only the "Register feature
+  matrix" button, which is disabled most of the time.
+- **Sections:** Data (coordinate system, labels element, table, feature
+  matrix), Annotate (user class, color by), Classifier (training scope,
+  prediction scope, auto-train, train, export), Table state.
+- **Main action:** "Train classifier".
+- **Empty table combo.** Before a labels element is chosen, the Table and
+  Feature matrix combos are empty, without a placeholder.
+
+### Feature Extraction
+
+- **Group boxes with notched titles.** The coordinate-system card
+  (`_create_triplet_card_widgets`) and the two feature groups
+  (`_create_feature_group`) are `QGroupBox`es with the title cut into the top
+  border. No other widget uses this; it looks dated next to the Viewer's
+  sections and cards.
+- **One long column of checkboxes.** 7 intensity and 12 morphology features in
+  one column take about 860 px. Two columns, with All / None per group, about
+  halve that.
+- **Repeated message.** The amber `intensity_features_hint` inside the
+  intensity group ("Intensity features are selected, so choose an image …")
+  repeats the "Batch incomplete" card at the top.
+- **Empty table combo** on first open, without a placeholder.
+- **Main action:** "Calculate".
+
+### Image Histogram
+
+- **A lone "Add" button.** A small "Add" button, left aligned, above a dashed
+  "No histograms" box. A full-width "Add histogram" button, or the action
+  inside the empty state, says what it adds.
+- **Card without a title.** Each card's first row holds only the trash
+  button (`remove_button`), and the rest of the row is empty. A title such as
+  "blobs_image · 0", with the remove button on the same row, uses the row and
+  tells cards apart.
+- **Empty axes before calculating.** `_HistogramPlotWidget` shows axes with
+  ticks 0.2–0.8 before there is a histogram. A "Not calculated yet" state looks
+  finished.
+- **"Load in viewer" with a color swatch** differs from the Viewer's
+  "Not in viewer … Load" row (`_LoadLayerRow` in `common/layer_row.py`).
+- **Narrow settings fields.** The settings form sets `FieldsStayAtSizeHint`,
+  so its fields are narrower than the card's other fields.
+- **Repeated card text.** "Histogram calculated" is both the card title and
+  its first line.
+- **Main action:** "Show histogram". "Sync contrast limits" stays secondary.
+
+## Plan
+
+Each step is one change that can be reviewed on its own, with before/after
+renders on macOS.
+
+1. **Shared pass.**
+   - Forms fill the width: `AllNonFixedFieldsGrow` in the Annotation, Shapes
+     annotation, Spatial query and Histogram settings forms.
+   - Sentence case for buttons, labels, headings and card titles.
+   - A filled napari-blue style for the main action in
+     `common/stylesheets.py`, applied to the main action of each widget.
+   - Next-step messages become `info` cards.
+2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
+   text.
+3. **Object Classification.** One status card; the user-class row without
+   its box; sections; placeholders on the empty combos.
+4. **Feature Extraction.** The group boxes become the Viewer's cards and
+   section headings; two-column feature grid with All / None; one place for
+   the "choose an image" message.
+5. **Image Histogram.** Card title row; "Add histogram"; empty plot state; the
+   "Not in viewer … Load" row; one-line card text.
+
+## Checking The Result
+
+- Render each widget before and after, on macOS (`QT_QPA_PLATFORM=cocoa`), in
+  napari's dark style, at the dock width, in its first state and with its main
+  choices made.
+- Render at napari's default font size and at a large one (20 pt), because the
+  widgets follow napari's font size setting.
+- Run the focused tests of each widget changed, and pre-commit on the changed
+  files.
+
+## Open Questions
+
+- **Header logo.** The logo header takes about 95 px at the top of every dock
+  widget. With several widgets docked, a smaller header leaves more room. This
+  is a brand decision.
+- **Card titles in capitals.** Status-card titles are uppercase with letter
+  spacing ("CURRENT VIEW"). Keep this, or use sentence case in semibold?
+- **Tone of `info`.** Is the filled blue `info` card quiet enough for next-step
+  messages, or do they need a quieter kind without a fill?
+- **"Register feature matrix".** Show the row only when the chosen feature
+  matrix has no metadata, instead of a disabled button most of the time?
+- **Histogram button wording.** "Show histogram" or "Calculate", as in Feature
+  Extraction?
