@@ -32,7 +32,8 @@ choices made.
 ## Non-Goals
 
 - New features or new controls beyond what the cleanup needs.
-- Changes to controllers, workers or `spatiato.core`.
+- Changes to workers or `spatiato.core`. A controller changes only where it
+  chooses the kind of a status message (rule 2).
 - A light theme.
 - Changes to the Viewer widget, other than shared parts that change for all
   widgets (for example a status-card tone).
@@ -42,19 +43,29 @@ choices made.
 These rules apply to every widget in the cleanup:
 
 1. **One main action per widget.** Calculate, Train classifier, Apply
-   annotation and Show histogram are filled napari blue when enabled. Other
-   actions stay outlined. Write table state and Reload table state are a
-   quieter row at the bottom.
+   annotation and Show histogram use `MAIN_ACTION_BUTTON_STYLESHEET`: filled
+   napari blue when enabled, and like any other disabled action when not, so
+   the fill also says the action can run. Other actions stay outlined. Write
+   table state and Reload table state use `QUIET_ACTION_BUTTON_STYLESHEET`:
+   flat and muted until hovered.
 2. **Amber and red mean a problem.** A message that tells the user what to do
    next ("choose a labels element", "annotate at least 2 objects") is an
-   `info` card, not a `warning` card.
+   `info` card, not a `warning` card. The kind follows the reason, not the
+   card title: "Annotation column not ready" is `info` while the new column
+   name is still empty, and `warning` when the name is a table linkage
+   column. The code that knows the reason marks it as a next step; the card
+   builder does not guess from the text.
 3. **One status card per area.** A widget does not stack several cards. The
    most important message comes first; details go in the tooltip.
-4. **Sentence case** for buttons, form labels, section headings and card
-   titles: "Train classifier", "Coordinate system", "Histogram settings".
-5. **Forms fill the width.** Every `QFormLayout` uses
-   `AllNonFixedFieldsGrow`. On macOS, `FieldsStayAtSizeHint` centers the form
-   and leaves the fields narrow.
+4. **Sentence case** for buttons, form labels and section headings: "Train
+   classifier", "Coordinate system", "Histogram settings". Card titles are
+   uppercased by the card style, so their case shows only if the capitals go
+   (see Open Questions).
+5. **Forms fill the width.** A `QFormLayout` uses `AllNonFixedFieldsGrow`. On
+   macOS, `FieldsStayAtSizeHint` centers the form and leaves the fields
+   narrow. The exception is the Histogram settings form: its fields have a
+   fixed width on purpose (`_set_compact_setting_control`), so it keeps
+   `FieldsStayAtSizeHint`.
 6. **Long forms have sections**, with the Viewer's small muted section heading
    (as "Channels" in the image card).
 7. **A placeholder is a hint, never a value.** A field with a default has the
@@ -112,11 +123,13 @@ Title Case:
   `feature_extraction/widget.py`
 - the form label "Coordinate System" in `annotation/widget.py`, where every
   other widget says "Coordinate system"
-- status-card titles such as "Choose Coordinate Systems" and "Coordinate
-  System Required" in the `status_card.py` modules
 
 Sentence case: "Create layer", "Save shapes", "Load SpatialData", "Load",
 "Remove all".
+
+Status-card titles such as "Choose Coordinate Systems" are Title Case in the
+`status_card.py` modules, but the card style renders them in capitals, so the
+user does not see their case.
 
 ### Long forms without sections
 
@@ -162,6 +175,12 @@ puts two tools in one column without a boundary.
 - **Main action:** "Train classifier".
 - **Empty table combo.** Before a labels element is chosen, the Table and
   Feature matrix combos are empty, without a placeholder.
+- **Stale model before any model.** Choosing a labels element marks the
+  classifier stale with the reason "the labels element selection changed"
+  (`classifier_dirty_reason` in `object_classification/widget.py`), so the
+  amber "model is stale because the labels element selection changed" shows
+  before a model was ever trained. Without a model, the card should say what
+  to do next instead.
 
 ### Feature Extraction
 
@@ -177,6 +196,9 @@ puts two tools in one column without a boundary.
   intensity group ("Intensity features are selected, so choose an image …")
   repeats the "Batch incomplete" card at the top.
 - **Empty table combo** on first open, without a placeholder.
+- **Two green cards when ready.** Once the batch can run, the selection card
+  ("Batch ready") and the controller feedback card ("Feature extraction
+  ready") are both green and say the same thing.
 - **Main action:** "Calculate".
 
 ### Image Histogram
@@ -193,8 +215,6 @@ puts two tools in one column without a boundary.
   finished.
 - **"Load in viewer" with a color swatch** differs from the Viewer's
   "Not in viewer … Load" row (`_LoadLayerRow` in `common/layer_row.py`).
-- **Narrow settings fields.** The settings form sets `FieldsStayAtSizeHint`,
-  so its fields are narrower than the card's other fields.
 - **Repeated card text.** "Histogram calculated" is both the card title and
   its first line.
 - **Main action:** "Show histogram". "Sync contrast limits" stays secondary.
@@ -204,20 +224,24 @@ puts two tools in one column without a boundary.
 Each step is one change that can be reviewed on its own, with before/after
 renders on macOS.
 
-1. **Shared pass.**
+1. **Shared pass.** Done.
    - Forms fill the width: `AllNonFixedFieldsGrow` in the Annotation, Shapes
-     annotation, Spatial query and Histogram settings forms.
-   - Sentence case for buttons, labels, headings and card titles.
-   - A filled napari-blue style for the main action in
-     `common/stylesheets.py`, applied to the main action of each widget.
-   - Next-step messages become `info` cards.
+     annotation and Spatial query forms.
+   - Sentence case for buttons, form labels and group titles.
+   - `MAIN_ACTION_BUTTON_STYLESHEET` in `common/stylesheets.py`, on the main
+     action of each widget. `CALCULATE_BUTTON_STYLESHEET` is gone.
+   - `QUIET_ACTION_BUTTON_STYLESHEET` on Write table state and Reload table
+     state.
+   - Next-step messages become `info` cards, chosen per reason in each
+     widget.
 2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
    text.
 3. **Object Classification.** One status card; the user-class row without
-   its box; sections; placeholders on the empty combos.
+   its box; sections; placeholders on the empty combos; no stale-model
+   warning before a model exists.
 4. **Feature Extraction.** The group boxes become the Viewer's cards and
    section headings; two-column feature grid with All / None; one place for
-   the "choose an image" message.
+   the "choose an image" message; one card when the batch is ready.
 5. **Image Histogram.** Card title row; "Add histogram"; empty plot state; the
    "Not in viewer … Load" row; one-line card text.
 
@@ -237,7 +261,9 @@ renders on macOS.
   widget. With several widgets docked, a smaller header leaves more room. This
   is a brand decision.
 - **Card titles in capitals.** Status-card titles are uppercase with letter
-  spacing ("CURRENT VIEW"). Keep this, or use sentence case in semibold?
+  spacing ("CURRENT VIEW"). Keep this, or use sentence case in semibold? Only
+  in the second case do the titles in the `status_card.py` modules need
+  sentence case.
 - **Tone of `info`.** Is the filled blue `info` card quiet enough for next-step
   messages, or do they need a quieter kind without a fill?
 - **"Register feature matrix".** Show the row only when the chosen feature
