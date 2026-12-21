@@ -41,7 +41,7 @@ def build_annotation_no_spatialdata_card_spec() -> _ShapesAnnotationStatusCardSp
     return _ShapesAnnotationStatusCardSpec(
         title="No SpatialData Loaded",
         lines=("Load a SpatialData object before creating shapes.",),
-        kind="warning",
+        kind="info",
     )
 
 
@@ -57,7 +57,7 @@ def build_annotation_coordinate_system_missing_card_spec() -> _ShapesAnnotationS
     return _ShapesAnnotationStatusCardSpec(
         title="Choose Coordinate System",
         lines=("Select a coordinate system before creating shapes.",),
-        kind="warning",
+        kind="info",
     )
 
 
@@ -65,7 +65,7 @@ def build_annotation_target_missing_card_spec() -> _ShapesAnnotationStatusCardSp
     return _ShapesAnnotationStatusCardSpec(
         title="Choose Shapes Target",
         lines=("Select whether to create a new shapes element or edit an existing one.",),
-        kind="warning",
+        kind="info",
     )
 
 

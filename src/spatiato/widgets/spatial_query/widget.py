@@ -60,7 +60,7 @@ from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.common.inputs import CompactComboBox
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.status_card import set_status_card
-from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
+from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
 from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.persistence.controls import TablePersistenceControls
 from spatiato.widgets.spatial_query.controller import CanonicalCentersChangeResult, SpatialQueryController
@@ -86,12 +86,17 @@ type _AnnotationAction = Literal["set", "remove"]
 
 @dataclass(frozen=True)
 class _AnnotationColumnResolution:
-    """Validated destination column selection and categorical value kind."""
+    """Validated destination column selection and categorical value kind.
+
+    `error_is_next_step` tells that `error` asks for the next choice, such as
+    a column name, rather than reporting a problem with the input.
+    """
 
     mode: _TargetColumnMode | None
     column_name: str | None
     error: str | None
     value_kind: SpatialAnnotationValueKind | None = None
+    error_is_next_step: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in (None, "existing", "new"):
@@ -100,6 +105,8 @@ class _AnnotationColumnResolution:
             raise ValueError(f"Unsupported spatial annotation value kind: {self.value_kind!r}.")
 
         if self.error is None:
+            if self.error_is_next_step:
+                raise ValueError("A ready annotation column resolution cannot ask for a next step.")
             if self.mode is None or self.column_name is None or self.value_kind is None:
                 raise ValueError("A ready annotation column resolution requires a mode, column name, and value kind.")
             if not self.column_name:
@@ -126,11 +133,16 @@ class _AnnotationColumnResolution:
 
 @dataclass(frozen=True)
 class _AnnotationMutationResolution:
-    """Validated Set/Remove action and normalized annotation value."""
+    """Validated Set/Remove action and normalized annotation value.
+
+    `error_is_next_step` tells that `error` asks for the next choice, such as
+    a value, rather than reporting a problem with the input.
+    """
 
     action: _AnnotationAction | None
     value: SpatialAnnotationValue
     error: str | None
+    error_is_next_step: bool = False
 
     def __post_init__(self) -> None:
         if self.action not in (None, "set", "remove"):
@@ -143,6 +155,8 @@ class _AnnotationMutationResolution:
                 raise ValueError("An invalid annotation mutation resolution must contain only an error.")
             return
 
+        if self.error_is_next_step:
+            raise ValueError("A ready annotation mutation resolution cannot ask for a next step.")
         if self.action is None:
             raise ValueError("A ready annotation mutation resolution requires an action.")
         if self.action == "remove":
@@ -213,7 +227,7 @@ class SpatialQuery(QWidget):
 
     As a child of ``AnnotationWidget``, this independently embeddable widget
     receives coordinate-system and Shapes state only through
-    ``apply_annotation_context()``. Apply Annotation captures one immutable
+    ``apply_annotation_context()``. Apply annotation captures one immutable
     column, action, and value intent and delegates sequential center
     calculation and containment work to its controller. The child records the
     canonical-centers and annotation table changes and applies the captured
@@ -274,7 +288,7 @@ class SpatialQuery(QWidget):
         form_layout = QFormLayout()
         form_layout.setContentsMargins(0, 0, 0, 0)
         form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form_layout.setHorizontalSpacing(12)
         form_layout.setVerticalSpacing(10)
 
@@ -363,11 +377,11 @@ class SpatialQuery(QWidget):
         self.status_label.setWordWrap(True)
         root_layout.addWidget(self.status_label)
 
-        self.run_button = QPushButton("Apply Annotation")
+        self.run_button = QPushButton("Apply annotation")
         self.run_button.setObjectName("spatial_query_run_button")
         self.run_button.setAccessibleName("Apply annotation")
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.run_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
+        self.run_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
         self.run_button.setToolTip(
             format_tooltip(
                 "Find labeled objects inside the selected saved Shapes geometry and apply the configured annotation."
@@ -1124,6 +1138,7 @@ class SpatialQuery(QWidget):
                 mode=None,
                 column_name=None,
                 error="Choose a linked table before configuring the annotation target.",
+                error_is_next_step=True,
             )
         if mode == "existing":
             column_name = self._selected_existing_column_name()
@@ -1132,6 +1147,7 @@ class SpatialQuery(QWidget):
                     mode=None,
                     column_name=None,
                     error="Choose a compatible existing categorical column.",
+                    error_is_next_step=True,
                 )
             try:
                 table = sdata.tables[table_name]
@@ -1158,6 +1174,7 @@ class SpatialQuery(QWidget):
                 mode=None,
                 column_name=None,
                 error="Choose Existing column or New column.",
+                error_is_next_step=True,
             )
 
         table = sdata.tables[table_name]
@@ -1185,6 +1202,7 @@ class SpatialQuery(QWidget):
                 mode=None,
                 column_name=None,
                 error="Enter a new annotation column name.",
+                error_is_next_step=True,
             )
 
         try:
@@ -1249,6 +1267,7 @@ class SpatialQuery(QWidget):
                 action=None,
                 value=None,
                 error="Choose a valid annotation column before configuring its value.",
+                error_is_next_step=True,
             )
 
         action = self.selected_annotation_action
@@ -1265,6 +1284,7 @@ class SpatialQuery(QWidget):
                 action=None,
                 value=None,
                 error="Choose Set annotation or Remove annotation.",
+                error_is_next_step=True,
             )
 
         if column_resolution.value_kind == "string":
@@ -1274,6 +1294,7 @@ class SpatialQuery(QWidget):
                     action=None,
                     value=None,
                     error="Enter a non-empty annotation value.",
+                    error_is_next_step=True,
                 )
             return _AnnotationMutationResolution(action="set", value=value, error=None)
         if column_resolution.value_kind == "positive_integer":
@@ -1366,8 +1387,10 @@ class SpatialQuery(QWidget):
                 table_name=self.selected_table_name,
                 centers_status=self._canonical_centers_status,
                 annotation_column_error=column_resolution.error,
+                annotation_column_error_is_next_step=column_resolution.error_is_next_step,
                 annotation_column_description=column_resolution.description,
                 annotation_mutation_error=mutation_resolution.error if column_resolution.is_ready else None,
+                annotation_mutation_error_is_next_step=mutation_resolution.error_is_next_step,
                 annotation_mutation_description=mutation_resolution.description,
                 layer_styling_error=self._layer_styling_error,
                 waiting_for_centers_job=waiting_for_centers_job,
