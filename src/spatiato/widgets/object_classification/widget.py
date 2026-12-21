@@ -60,7 +60,7 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.viewer.labels_styling import apply_neutral_labels_style
 from spatiato.widgets.common.icons import create_header_logo
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
@@ -222,10 +222,9 @@ class ObjectClassificationWidget(QWidget):
         selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("object_classification_coordinate_system_combo")
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.coordinate_system_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        self.coordinate_system_input.setObjectName("object_classification_coordinate_system_input")
+        self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
 
         self.segmentation_combo = CompactComboBox()
         self.segmentation_combo.setObjectName("segmentation_mask_combo")
@@ -380,7 +379,7 @@ class ObjectClassificationWidget(QWidget):
         self.classifier_preparation_status.setWordWrap(True)
         self.classifier_preparation_status.hide()
 
-        selector_layout.addRow(self._create_form_label("Coordinate system"), self.coordinate_system_combo)
+        selector_layout.addRow(self._create_form_label("Coordinate system"), self.coordinate_system_input)
         selector_layout.addRow(self._create_form_label("Labels element"), self.segmentation_combo)
         selector_layout.addRow(self._create_form_label("Table"), self.table_combo)
         selector_layout.addRow(self._create_form_label("Feature matrix"), self.feature_matrix_combo)
@@ -517,10 +516,10 @@ class ObjectClassificationWidget(QWidget):
         del event
         self._is_handling_coordinate_system_change = True
         try:
-            self._sync_coordinate_system_combo_selection(
-                self._app_state.coordinate_system
-            )  # we prefer to read .coordinate_system from authorative app state instead of from event
-            self._set_selected_coordinate_system(self.coordinate_system_combo.currentIndex())
+            # Read the coordinate system from the authoritative app state, not from the event.
+            # Rebuild the choices too: `set_sdata(...)` emits this event before
+            # `sdata_changed`, while the input still lists the previous SpatialData.
+            self._refresh_coordinate_systems()
             self._refresh_label_options()
             # Coordinate-system switches intentionally clear the selected
             # segmentation instead of trying to preserve or auto-reload it in
@@ -690,10 +689,8 @@ class ObjectClassificationWidget(QWidget):
         self._feature_matrix_keys = []
         self._selected_feature_key = None
 
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            self.coordinate_system_combo.setEnabled(False)
-            self.coordinate_system_combo.setCurrentIndex(-1)
+        self.coordinate_system_input.set_choices((), value=None)
+        self.coordinate_system_input.setEnabled(False)
 
         with QSignalBlocker(self.segmentation_combo):
             self.segmentation_combo.clear()
@@ -786,47 +783,23 @@ class ObjectClassificationWidget(QWidget):
         else:
             self._coordinate_systems = get_coordinate_system_names_from_sdata(self.selected_spatialdata)
 
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            for coordinate_system in self._coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
+        self.coordinate_system_input.set_choices(self._coordinate_systems, value=self._app_state.coordinate_system)
+        self.coordinate_system_input.setEnabled(bool(self._coordinate_systems))
+        self._selected_coordinate_system = self.coordinate_system_input.value()
 
-            has_coordinate_systems = bool(self._coordinate_systems)
-            self.coordinate_system_combo.setEnabled(has_coordinate_systems)
-
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
-        self._set_selected_coordinate_system(self.coordinate_system_combo.currentIndex())
-
-    def _on_coordinate_system_changed(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
+    def _on_coordinate_system_changed(self, coordinate_system: str) -> None:
         # Publish the UI choice to shared app state. `_on_app_state_coordinate_system_changed(...)`
         # owns local selection and downstream refresh so all sources follow one path.
-        changed = self._app_state.set_coordinate_system(
-            coordinate_system if isinstance(coordinate_system, str) else None,
-            source="object_classification_widget",
-        )
+        changed = self._app_state.set_coordinate_system(coordinate_system, source="object_classification_widget")
         # changed is True
         #     → app state emits coordinate_system_changed
         #     → the shared event handler synchronizes all widgets
         #
         # changed is False
         #     → no event is emitted
-        #     → this initiating widget must restore its own combo
+        #     → this initiating widget must restore its own input
         if not changed:
-            self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
-
-    def _set_selected_coordinate_system(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        self._selected_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-
-    def _sync_coordinate_system_combo_selection(self, coordinate_system: str | None) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-                return
-
-            index = self.coordinate_system_combo.findData(coordinate_system)
-            self.coordinate_system_combo.setCurrentIndex(index)
+            self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
     def _on_segmentation_changed(self, index: int) -> None:
         self._set_selected_label_option(index)

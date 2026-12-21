@@ -127,6 +127,11 @@ SECONDARY_BUTTON_STYLESHEET = (
 )
 
 
+# The drop-down area at the right of a combo box, and the chevron in it.
+INPUT_DROP_DOWN_WIDTH = 24
+INPUT_DROP_DOWN_ARROW_SIZE = 12
+
+
 def build_input_control_stylesheet(control_selector: str) -> str:
     selectors = [selector.strip() for selector in control_selector.split(",")]
     disabled_selector = ", ".join(f"{selector}:disabled" for selector in selectors)
@@ -147,13 +152,22 @@ def build_input_control_stylesheet(control_selector: str) -> str:
         f"{focus_selector} {{"
         f"border-color: {WIDGET_ACCENT_COLOR}; "
         f"background-color: {WIDGET_PANEL_COLOR};}}"
-        "QComboBox { padding-right: 24px; }"
+        f"QComboBox {{ padding-right: {INPUT_DROP_DOWN_WIDTH}px; }}"
         "QComboBox::drop-down {"
         "subcontrol-origin: padding; "
         "subcontrol-position: top right; "
-        "width: 24px; "
+        f"width: {INPUT_DROP_DOWN_WIDTH}px; "
         "border: 0px; "
         "background: transparent;}"
         # A thin chevron, as on the disclosure toggles, instead of napari's solid triangle.
-        f'QComboBox::down-arrow {{ image: url("{get_combo_arrow_path().as_posix()}"); width: 12px; height: 12px; }}'
+        f'QComboBox::down-arrow {{ image: url("{get_combo_arrow_path().as_posix()}"); '
+        f"width: {INPUT_DROP_DOWN_ARROW_SIZE}px; height: {INPUT_DROP_DOWN_ARROW_SIZE}px; }}"
     )
+
+
+# A line edit that reads as a combo box: room at the right for the chevron it
+# paints, and its text where a combo box has its text. QLineEdit keeps 2 pixels
+# on each side of its text, so its left padding is 2 pixels less than 10.
+SEARCHABLE_CHOICE_INPUT_STYLESHEET = build_input_control_stylesheet("QLineEdit") + (
+    f"QLineEdit {{ padding-left: 8px; padding-right: {INPUT_DROP_DOWN_WIDTH}px; }}"
+)

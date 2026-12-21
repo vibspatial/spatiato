@@ -23,7 +23,7 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
 from spatiato.widgets.common.icons import create_header_logo
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.stylesheets import build_input_control_stylesheet
@@ -153,17 +153,16 @@ class AnnotationWidget(QWidget):
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("annotation_coordinate_system_combo")
-        self.coordinate_system_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.coordinate_system_combo.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
+        self.coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        self.coordinate_system_input.setObjectName("annotation_coordinate_system_input")
+        self.coordinate_system_input.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
         self.shapes_combo = CompactComboBox()
         self.shapes_combo.setObjectName("annotation_shapes_combo")
         self.shapes_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.shapes_combo.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_combo)
+        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_input)
         selector_layout.addRow(create_form_label("Shapes"), self.shapes_combo)
         self.content_layout.addLayout(selector_layout)
 
@@ -178,7 +177,7 @@ class AnnotationWidget(QWidget):
 
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.coordinate_system_changed.connect(self._on_app_state_coordinate_system_changed)
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
+        self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
         self.shapes_combo.currentIndexChanged.connect(self._on_shapes_target_changed)
         self.shapes_annotation.edit_session_dirty_changed.connect(self._on_child_dirty_state_changed)
         self.shapes_annotation.shapes_target_change_requested.connect(self._on_child_shapes_target_change_requested)
@@ -214,14 +213,7 @@ class AnnotationWidget(QWidget):
 
     def refresh_from_sdata(self, sdata: SpatialData | None) -> None:
         """Refresh parent-owned selectors and publish one resulting context."""
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            coordinate_systems = [] if sdata is None else get_coordinate_system_names_from_sdata(sdata)
-            for coordinate_system in coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-            self.coordinate_system_combo.setEnabled(bool(coordinate_systems))
-
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        self._refresh_coordinate_system_input(sdata)
         preferred_target = None if sdata is self._annotation_context.sdata else ShapesAnnotationTarget.create_new()
         self._refresh_shapes_targets(preferred_target=preferred_target)
         self._apply_and_publish_context()
@@ -229,19 +221,24 @@ class AnnotationWidget(QWidget):
     def _on_sdata_changed(self, sdata: SpatialData | None) -> None:
         self.refresh_from_sdata(sdata)
 
+    def _refresh_coordinate_system_input(self, sdata: SpatialData | None) -> None:
+        coordinate_systems = [] if sdata is None else get_coordinate_system_names_from_sdata(sdata)
+        self.coordinate_system_input.set_choices(coordinate_systems, value=self._app_state.coordinate_system)
+        self.coordinate_system_input.setEnabled(bool(coordinate_systems))
+
     def _on_app_state_coordinate_system_changed(self, event: CoordinateSystemChangedEvent) -> None:
         del event
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        # Rebuild the choices too: `set_sdata(...)` emits this event before
+        # `sdata_changed`, while the input still lists the previous SpatialData.
+        self._refresh_coordinate_system_input(self._app_state.sdata)
         # The previously accepted target may remain selected when it is also
         # available in the new frame. Refreshing the names does not repeat its
         # intrinsic GeoDataFrame validation.
         self._refresh_shapes_targets()
         self._apply_and_publish_context()
 
-    def _on_coordinate_system_changed(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        next_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-        if next_coordinate_system == self._app_state.coordinate_system:
+    def _on_coordinate_system_changed(self, coordinate_system: str) -> None:
+        if coordinate_system == self._app_state.coordinate_system:
             return
 
         # Result of the set_coordinate_system() call immediately below:
@@ -260,9 +257,9 @@ class AnnotationWidget(QWidget):
         #     → set_coordinate_system() returns False
         # rejected-request handling
         #     → no event exists
-        #     → restore the combo and local derived state here
-        if not self._app_state.set_coordinate_system(next_coordinate_system, source=_SOURCE):
-            self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        #     → restore the input and local derived state here
+        if not self._app_state.set_coordinate_system(coordinate_system, source=_SOURCE):
+            self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
     def prepare_coordinate_system_change(self, request: CoordinateSystemChangeRequest) -> bool:
         """Prepare the Shapes child for a coordinate change from any widget.
@@ -397,13 +394,6 @@ class AnnotationWidget(QWidget):
         # final context after the Shapes child has adopted the committed parent
         # selection.
         self.annotation_context_changed.emit(self._annotation_context)
-
-    def _sync_coordinate_system_combo_selection(self, coordinate_system: str | None) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-                return
-            self.coordinate_system_combo.setCurrentIndex(self.coordinate_system_combo.findData(coordinate_system))
 
     def _refresh_shapes_targets(self, *, preferred_target: ShapesAnnotationTarget | None = None) -> None:
         previous_target = preferred_target if preferred_target is not None else self._annotation_context.shapes_target

@@ -3,6 +3,7 @@ from __future__ import annotations
 from html import unescape
 
 import numpy as np
+from _choice_input import choose
 from _napari_fakes import NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
 from napari.layers import Shapes
 from qtpy.QtWidgets import QComboBox, QLabel
@@ -20,14 +21,6 @@ from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 _SPACE_PAN_TIP_TEXT = (
     "Tip: while drawing in polygon, path, polyline or lasso mode, hold Space and drag to pan without ending the shape."
 )
-
-
-def _combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
-
-
-def _combo_data(combo: QComboBox) -> list[object]:
-    return [combo.itemData(index) for index in range(combo.count())]
 
 
 def _combo_index_for_text(combo: QComboBox, text: str) -> int:
@@ -114,9 +107,9 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert header_logo is not None
     pixmap = header_logo.pixmap()
     assert (pixmap is not None and not pixmap.isNull()) or header_logo.text() == "spatiato"
-    assert parent.coordinate_system_combo.minimumWidth() == widget.name_edit.minimumWidth()
-    assert parent.coordinate_system_combo.count() == 0
-    assert parent.coordinate_system_combo.isEnabled() is False
+    assert parent.coordinate_system_input.minimumWidth() == widget.name_edit.minimumWidth()
+    assert parent.coordinate_system_input.choices() == ()
+    assert parent.coordinate_system_input.isEnabled() is False
     assert parent.shapes_combo.count() == 0
     assert parent.shapes_combo.isEnabled() is False
     assert parent.content_layout.indexOf(parent.shapes_annotation) < parent.content_layout.indexOf(parent.spatial_query)
@@ -161,9 +154,8 @@ def test_annotation_widget_refreshes_when_shared_sdata_changes(
     app_state.set_sdata(sdata_blobs)
 
     assert widget.selected_spatialdata is sdata_blobs
-    assert _combo_texts(widget._test_parent.coordinate_system_combo) == ["global"]
-    assert _combo_data(widget._test_parent.coordinate_system_combo) == ["global"]
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.choices() == ("global",)
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert widget.selected_coordinate_system == "global"
     assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
     assert widget.name_edit.isEnabled() is True
@@ -334,7 +326,7 @@ def test_annotation_widget_coordinate_change_updates_app_state_and_clears_spatia
     assert selected_layer is not None
     assert spatial_query.centers_status is not None
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "local"
     assert widget.selected_coordinate_system == "local"
@@ -357,7 +349,7 @@ def test_annotation_widget_external_coordinate_system_change_updates_selector(
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     app_state.set_coordinate_system("local", source="viewer_widget")
 
-    assert widget._test_parent.coordinate_system_combo.currentText() == "local"
+    assert widget._test_parent.coordinate_system_input.value() == "local"
     assert widget.selected_coordinate_system == "local"
 
 
@@ -372,7 +364,7 @@ def test_annotation_widget_disables_create_when_coordinate_system_is_cleared(
     widget.name_edit.setText("new_regions")
     app_state.clear_coordinate_system(source="test")
 
-    assert widget._test_parent.coordinate_system_combo.currentIndex() == -1
+    assert widget._test_parent.coordinate_system_input.value() is None
     assert widget.selected_coordinate_system is None
     assert widget.create_layer_button.isEnabled() is False
     assert "Choose Coordinate System" in _status_text(widget)
@@ -402,13 +394,13 @@ def test_annotation_widget_cancelling_coordinate_change_preserves_annotation_lay
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert discard_contexts == ["coordinate_system"]
     assert published_contexts == []
     assert parent.annotation_context is previous_context
     assert widget.app_state.coordinate_system == "global"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert widget.selected_coordinate_system == "global"
     assert list(viewer.layers) == [layer]
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None
@@ -441,7 +433,7 @@ def test_annotation_widget_accepted_dirty_coordinate_change_publishes_only_final
     parent.annotation_context_changed.connect(published_contexts.append)
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", lambda *, reason: True)
 
-    parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(parent.coordinate_system_input, "local")
 
     assert len(published_contexts) == 1
     assert published_contexts[0] is parent.annotation_context
@@ -477,7 +469,7 @@ def test_annotation_widget_rejects_external_coordinate_change_before_losing_unsa
     assert discard_contexts == ["coordinate_system"]
     assert coordinate_events == []
     assert widget.app_state.coordinate_system == "global"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert list(viewer.layers) == [layer]
     assert widget._annotation_layer is layer
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None
@@ -500,10 +492,10 @@ def test_annotation_widget_clean_coordinate_change_closes_empty_create_layer_wit
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", fail_if_confirmed)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert widget.app_state.coordinate_system == "local"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "local"
+    assert widget._test_parent.coordinate_system_input.value() == "local"
     assert widget.selected_coordinate_system == "local"
     assert list(viewer.layers) == []
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is None

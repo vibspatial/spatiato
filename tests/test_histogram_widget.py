@@ -292,7 +292,7 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
 
     widget._histogram_controller._create_histogram_worker = capture_worker  # type: ignore[method-assign]
 
-    assert card.coordinate_system_combo.currentText() == "global"
+    assert card.coordinate_system_input.value() == "global"
     assert combo_texts(card.image_combo) == ["blobs_image", "blobs_multiscale_image"]
     assert card.channel_names == ("0", "1", "2")
     assert card.calculate_button.isEnabled()

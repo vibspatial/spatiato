@@ -13,6 +13,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
@@ -43,7 +44,7 @@ from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSo
 from spatiato.core.persistence import TableComponentPath
 from spatiato.viewer.adapter import ImageLayerBinding, PointsLayerIdentity
 from spatiato.viewer.shapes_styling import SHAPES_FACE_ALPHA
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.labels import _ElidedLabel
 from spatiato.widgets.common.overlay_color_button import OverlayColorButton
 from spatiato.widgets.common.segmented_control import SegmentedControl
@@ -329,12 +330,9 @@ def test_viewer_widget_can_be_instantiated(qtbot) -> None:
     assert not widget.empty_state_label.isHidden()
     assert "No SpatialData Loaded" in _label_text(widget.summary_label)
     assert "No SpatialData loaded." in _label_text(widget.summary_label)
-    assert widget.coordinate_system_combo.count() == 0
-    assert not widget.coordinate_system_combo.isEnabled()
-    assert isinstance(widget.coordinate_system_combo, CompactComboBox)
-    assert widget.coordinate_system_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
+    assert widget.coordinate_system_input.choices() == ()
+    assert not widget.coordinate_system_input.isEnabled()
+    assert isinstance(widget.coordinate_system_input, SearchableChoiceInput)
     assert widget.image_cards == []
     assert widget.labels_cards == []
     assert widget.shape_cards == []
@@ -823,8 +821,7 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
 
     assert widget.app_state.sdata is sdata_blobs
     assert widget.empty_state_label.isHidden()
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert len(widget.image_cards) == 2
     assert len(widget.labels_cards) == 2
     assert len(widget.shape_cards) == 3
@@ -2233,14 +2230,14 @@ def test_viewer_widget_filters_cards_by_selected_coordinate_system(qtbot, monkey
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    assert widget.coordinate_system_combo.count() == 2
+    assert widget.coordinate_system_input.choices() == ("global", "local")
     assert widget.app_state.coordinate_system == "global"
     assert [card.image_name for card in widget.image_cards] == ["image_global"]
     assert [card.labels_name for card in widget.labels_cards] == ["labels_global"]
     assert [card.shapes_name for card in widget.shape_cards] == ["shape_global"]
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed) as blocker:
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert blocker.args[0].previous_coordinate_system == "global"
     assert blocker.args[0].coordinate_system == "local"
@@ -2291,7 +2288,7 @@ def test_viewer_widget_refreshes_from_shared_coordinate_system_changes(qtbot, mo
     changed = widget.app_state.set_coordinate_system("local", source="object_classification_widget")
 
     assert changed is True
-    assert widget.coordinate_system_combo.currentText() == "local"
+    assert widget.coordinate_system_input.value() == "local"
     assert [card.image_name for card in widget.image_cards] == ["image_local"]
     assert [card.labels_name for card in widget.labels_cards] == ["labels_local"]
     assert [card.shapes_name for card in widget.shape_cards] == ["shape_local"]
@@ -2341,7 +2338,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
         widget.app_state.set_sdata(first_sdata)
 
     assert refreshed_coordinate_systems == ["global"]
-    assert widget.coordinate_system_combo.currentText() == "global"
+    assert widget.coordinate_system_input.value() == "global"
     assert [card.labels_name for card in widget.labels_cards] == ["labels_global"]
 
     # Replacing the SpatialData object with one in another coordinate system.
@@ -2351,7 +2348,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
         widget.app_state.set_sdata(second_sdata, discard_current=True)
 
     assert refreshed_coordinate_systems == ["local"]
-    assert widget.coordinate_system_combo.currentText() == "local"
+    assert widget.coordinate_system_input.value() == "local"
     assert [card.labels_name for card in widget.labels_cards] == ["labels_local"]
     assert widget.global_action_feedback_label.isHidden()
 
@@ -2362,7 +2359,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
 
     assert refreshed_coordinate_systems == []
     assert widget.labels_cards == []
-    assert widget.coordinate_system_combo.count() == 0
+    assert widget.coordinate_system_input.choices() == ()
 
 
 def test_viewer_widget_coordinate_system_switch_prunes_old_spatiato_layers(qtbot, monkeypatch) -> None:
@@ -2402,7 +2399,7 @@ def test_viewer_widget_coordinate_system_switch_prunes_old_spatiato_layers(qtbot
     )
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.app_state.coordinate_system == "local"
     assert widget.global_action_feedback_label.text() == ""
@@ -2446,8 +2443,7 @@ def test_viewer_widget_open_spatialdata_loads_selected_store(qtbot, monkeypatch,
     assert recorded_paths == ["/tmp/example.zarr"]
     assert recorded_sdata == [sdata_blobs]
     assert widget.app_state.sdata is sdata_blobs
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.global_action_feedback_label.text() == ""
     assert widget.global_action_feedback_label.isHidden()
 
@@ -4698,7 +4694,7 @@ def test_viewer_widget_load_image_stack_uses_selected_coordinate_system(qtbot, m
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget.coordinate_system_input, "local")
     image_card = widget.image_cards[0]
 
     image_card.stack_toggle.setChecked(True)
@@ -5295,7 +5291,7 @@ def test_viewer_widget_primary_shapes_load_uses_selected_coordinate_system(qtbot
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget.coordinate_system_input, "local")
     shape_card = widget.shape_cards[0]
 
     shape_card.primary_load_button.click()

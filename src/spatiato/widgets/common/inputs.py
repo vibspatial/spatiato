@@ -1,19 +1,31 @@
-"""Input fields for narrow docks: a compact combo box, and line edits with a compact width hint."""
+"""Input fields for narrow docks: a compact combo box, line edits with a compact width hint, and a searchable choice."""
 
 from __future__ import annotations
 
-from qtpy.QtCore import QSize, Qt, QTimer
-from qtpy.QtGui import QPalette
+from collections.abc import Sequence
+
+from qtpy.QtCore import QRectF, QSize, QStringListModel, Qt, QTimer, Signal
+from qtpy.QtGui import QPainter, QPalette
+from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import (
     QComboBox,
+    QCompleter,
     QLineEdit,
     QSizePolicy,
     QStyle,
     QStyleOptionComboBox,
+    QStyleOptionFrame,
     QStylePainter,
     QWidget,
 )
 
+from spatiato._resources import get_combo_arrow_path
+from spatiato.widgets.common.stylesheets import (
+    COMPLETER_POPUP_STYLESHEET,
+    INPUT_DROP_DOWN_ARROW_SIZE,
+    INPUT_DROP_DOWN_WIDTH,
+    SEARCHABLE_CHOICE_INPUT_STYLESHEET,
+)
 from spatiato.widgets.common.text import format_tooltip
 
 # QLineEdit.sizeHint makes room for this many "x" characters of text.
@@ -193,3 +205,185 @@ class CompleterPopupLineEdit(CompactLineEdit):
             return
         if self.text().strip().casefold() == expected_text.strip().casefold():
             self.clear()
+
+
+class SearchableChoiceInput(CompleterPopupLineEdit):
+    """Line edit that picks one of a list of choices, found by searching.
+
+    It replaces a combo box where the list can be long, such as the coordinate
+    systems of a SpatialData object, and has a combo box's chevron, so that it
+    reads as a list. On entry the field selects its text and lists every
+    choice; typing narrows the list to the choices that contain the text, in
+    any case. The user accepts a choice by picking it in the list, or with
+    Return when the text names one choice, in any case, or is part of exactly
+    one choice. Other text goes back to the accepted choice on Return or when
+    the field loses focus.
+
+    `value_changed` is emitted with the choice only when the user accepts a
+    choice other than the current one. `set_choices(...)` and `set_value(...)`
+    set the field from code and emit nothing, so a slot that refuses a choice
+    can put the previous one back with `set_value(...)`.
+    """
+
+    value_changed = Signal(str)
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        placeholder_text: str = "",
+        preferred_contents_length: int = _QT_LINE_EDIT_HINT_CHARACTERS,
+    ) -> None:
+        super().__init__(parent, preferred_contents_length=preferred_contents_length)
+        self._choices: tuple[str, ...] = ()
+        self._value: str | None = None
+
+        self._choices_model = QStringListModel(self)
+        completer = QCompleter(self._choices_model, self)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setMaxVisibleItems(10)
+        completer.popup().setStyleSheet(COMPLETER_POPUP_STYLESHEET)
+        self.setCompleter(completer)
+
+        # On macOS, Qt can write a picked choice into the field again after the
+        # `activated` slots return, also when a `value_changed` slot refused the
+        # choice. The value is therefore shown once more on the next turn.
+        self._show_value_timer = QTimer(self)
+        self._show_value_timer.setSingleShot(True)
+        self._show_value_timer.timeout.connect(self._show_value)
+        # The click that gives the focus places the cursor after `focusInEvent`,
+        # so the text is selected on the next turn, for typing to replace it.
+        self._select_all_timer = QTimer(self)
+        self._select_all_timer.setSingleShot(True)
+        self._select_all_timer.timeout.connect(self.selectAll)
+
+        completer.activated[str].connect(self._accept_picked_text)
+        self.returnPressed.connect(self._accept_typed_text)
+        self.editingFinished.connect(self._show_value)
+
+        self._chevron = QSvgRenderer(str(get_combo_arrow_path()), self)
+
+        self.setPlaceholderText(placeholder_text)
+        self.setStyleSheet(SEARCHABLE_CHOICE_INPUT_STYLESHEET)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def choices(self) -> tuple[str, ...]:
+        """Return the choices, in their order in the list."""
+        return self._choices
+
+    def value(self) -> str | None:
+        """Return the accepted choice, or `None` when there is none."""
+        return self._value
+
+    def set_choices(self, choices: Sequence[str], *, value: str | None) -> None:
+        """Replace the choices and show `value`, one of them, or no choice for `None`."""
+        choices = tuple(choices)
+        if len(set(choices)) != len(choices):
+            raise ValueError(f"The choices must be unique; got {list(choices)!r}.")
+        self._choices = choices
+        self._choices_model.setStringList(list(choices))
+        self.set_value(value)
+
+    def set_value(self, value: str | None) -> None:
+        """Show `value`, one of the choices, or no choice for `None`."""
+        if value is not None and value not in self._choices:
+            raise ValueError(f"{value!r} is not one of the choices {list(self._choices)!r}.")
+        self._value = value
+        self._show_value()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self._select_all_timer.start(0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_tooltip()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        self._chevron.render(painter, self.chevron_rect())
+        painter.end()
+
+    def chevron_rect(self) -> QRectF:
+        """Return where the chevron is painted: where a combo box paints its arrow.
+
+        That is the middle of the drop-down area, inside the 1-pixel border at
+        the right; the style sheet's right padding keeps the text out of it.
+        """
+        border_width = 1
+        drop_down_left = self.width() - border_width - INPUT_DROP_DOWN_WIDTH
+        return QRectF(
+            drop_down_left + (INPUT_DROP_DOWN_WIDTH - INPUT_DROP_DOWN_ARROW_SIZE) / 2,
+            (self.height() - INPUT_DROP_DOWN_ARROW_SIZE) / 2,
+            INPUT_DROP_DOWN_ARROW_SIZE,
+            INPUT_DROP_DOWN_ARROW_SIZE,
+        )
+
+    def show_completion_popup(self) -> None:
+        if not self.isEnabled() or not self._choices:
+            return
+
+        completer = self.completer()
+        # While the field shows the accepted choice, list every choice; once
+        # the user types, list the choices that contain the text.
+        completer.setCompletionPrefix("" if self.text() == self._value_text() else self.text())
+        completer.complete()
+
+    def _accept_picked_text(self, text: str) -> None:
+        self._accept(text)
+        self._show_value_timer.start(0)
+
+    def _accept_typed_text(self) -> None:
+        self._accept(self.text())
+
+    def _accept(self, text: str) -> None:
+        choice = self._resolve_choice(text)
+        if choice is None or choice == self._value:
+            self._show_value()
+            return
+
+        self._value = choice
+        self._show_value()
+        self.value_changed.emit(choice)
+
+    def _resolve_choice(self, text: str) -> str | None:
+        normalized_text = text.strip()
+        if not normalized_text:
+            return None
+        if normalized_text in self._choices:
+            return normalized_text
+
+        folded_text = normalized_text.casefold()
+        same_name = [choice for choice in self._choices if choice.casefold() == folded_text]
+        if same_name:
+            return same_name[0] if len(same_name) == 1 else None
+        containing = [choice for choice in self._choices if folded_text in choice.casefold()]
+        return containing[0] if len(containing) == 1 else None
+
+    def _show_value(self) -> None:
+        text = self._value_text()
+        if self.text() != text:
+            self.setText(text)
+            self.setCursorPosition(0)
+        self._update_tooltip()
+
+    def _value_text(self) -> str:
+        return "" if self._value is None else self._value
+
+    def _update_tooltip(self) -> None:
+        """Show the whole choice as the tooltip when it is wider than the field."""
+        text = self._value_text()
+        fits = self.fontMetrics().horizontalAdvance(text) <= self._text_width()
+        self.setToolTip("" if not text or fits else format_tooltip(text))
+
+    def _text_width(self) -> int:
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        margins = self.textMargins()
+        # QLineEdit keeps a margin of 2 pixels on each side of its text.
+        return contents.width() - margins.left() - margins.right() - 4

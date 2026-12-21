@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import pandas as pd
 from harpy.io import read_zarr
 from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_object_dtype, is_string_dtype
-from qtpy.QtCore import QSignalBlocker, Qt, QTimer
+from qtpy.QtCore import Qt, QTimer
 from qtpy.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -50,7 +50,7 @@ from spatiato.widgets.common.image_layer_row import (
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
@@ -81,10 +81,7 @@ from spatiato.widgets.viewer.status_card import (
     build_viewer_feedback_card_spec,
 )
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec
-from spatiato.widgets.viewer.styles import (
-    EMPTY_STATE_STYLESHEET,
-    INPUT_CONTROL_STYLESHEET,
-)
+from spatiato.widgets.viewer.styles import EMPTY_STATE_STYLESHEET
 from spatiato.widgets.viewer.tiled_points_controller import TiledPointsController
 
 if TYPE_CHECKING:
@@ -210,11 +207,10 @@ class ViewerWidget(QWidget):
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("viewer_widget_coordinate_system_combo")
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.coordinate_system_combo.setStyleSheet(INPUT_CONTROL_STYLESHEET)
-        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_combo)
+        self.coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        self.coordinate_system_input.setObjectName("viewer_widget_coordinate_system_input")
+        self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
+        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_input)
 
         self.global_action_feedback_label = QLabel("")
         self.global_action_feedback_label.setObjectName("viewer_widget_action_feedback")
@@ -384,34 +380,30 @@ class ViewerWidget(QWidget):
         """Refresh the widget when the shared loaded `SpatialData` changes."""
         self.refresh_from_sdata(sdata)
 
-    def _on_coordinate_system_changed(self, index: int) -> None:
+    def _on_coordinate_system_changed(self, coordinate_system: str) -> None:
         """Publish explicit user coordinate-system changes to shared app state."""
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        changed = self._app_state.set_coordinate_system(
-            coordinate_system if isinstance(coordinate_system, str) else None,
-            source="viewer_widget",
-        )
+        changed = self._app_state.set_coordinate_system(coordinate_system, source="viewer_widget")
         # changed is True
         #     → app state emits coordinate_system_changed
         #     → the shared event handler synchronizes all widgets
         #
         # changed is False
         #     → no event is emitted
-        #     → this initiating widget must restore its own combo
+        #     → this initiating widget must restore its own input
         if not changed:
-            self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+            self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
     def _on_app_state_coordinate_system_changed(self, event: CoordinateSystemChangedEvent) -> None:
-        """Refresh the combo and cards when the shared coordinate system changes.
+        """Refresh the coordinate system input and cards when the shared coordinate system changes.
 
         A change made by `set_sdata(...)` only clears the action feedback:
         `sdata_changed` follows it, and `refresh_from_sdata(...)` then
-        refreshes the combo and the cards once, for the new SpatialData object.
+        refreshes the input and the cards once, for the new SpatialData object.
         """
         self._clear_action_feedback()
         if event.source == SET_SDATA_COORDINATE_SYSTEM_SOURCE:
             return
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        self.coordinate_system_input.set_value(self._app_state.coordinate_system)
         self._refresh_coordinate_system_content()
 
     def _on_table_state_changed(self, event: object) -> None:
@@ -689,30 +681,24 @@ class ViewerWidget(QWidget):
 
     def refresh_from_sdata(self, sdata: SpatialData | None) -> None:
         """Refresh the viewer widget from the currently loaded `SpatialData`."""
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
+        if sdata is None:
+            self.coordinate_system_input.set_choices((), value=None)
+            self.coordinate_system_input.setEnabled(False)
+            self.empty_state_label.show()
+            set_status_card(
+                self.summary_label,
+                title="No SpatialData Loaded",
+                lines=["No SpatialData loaded."],
+                kind="info",
+            )
+            self._clear_cards()
+            self._update_section_empty_states([], [], [], [])
+            return
 
-            if sdata is None:
-                self.empty_state_label.show()
-                set_status_card(
-                    self.summary_label,
-                    title="No SpatialData Loaded",
-                    lines=["No SpatialData loaded."],
-                    kind="info",
-                )
-                self.coordinate_system_combo.setEnabled(False)
-                self._clear_cards()
-                self._update_section_empty_states([], [], [], [])
-                return
-
-            coordinate_systems = get_coordinate_system_names_from_sdata(sdata)
-            for coordinate_system in coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-
-            self.empty_state_label.hide()
-            self.coordinate_system_combo.setEnabled(bool(coordinate_systems))
-
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        coordinate_systems = get_coordinate_system_names_from_sdata(sdata)
+        self.coordinate_system_input.set_choices(coordinate_systems, value=self._app_state.coordinate_system)
+        self.coordinate_system_input.setEnabled(bool(coordinate_systems))
+        self.empty_state_label.hide()
         self._refresh_coordinate_system_content()
 
     def _refresh_coordinate_system_content(self) -> None:
@@ -2402,15 +2388,6 @@ class ViewerWidget(QWidget):
 
     def _clear_action_feedback(self) -> None:
         self._apply_status_card_spec(self.global_action_feedback_label, None)
-
-    def _sync_coordinate_system_combo_selection(self, coordinate_system: str | None) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-                return
-
-            index = self.coordinate_system_combo.findData(coordinate_system)
-            self.coordinate_system_combo.setCurrentIndex(index)
 
 
 def _get_linked_tables(

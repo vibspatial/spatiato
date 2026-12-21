@@ -12,6 +12,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
 from _napari_fakes import AutoActivatingDummyViewer, NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
 from _napari_layer_list import click_layer_list_row, is_selected_in_napari_and_layer_list, show_layer_list
 from _shapes_regression_fixtures import (
@@ -449,7 +450,7 @@ def test_shapes_annotation_child_constructs_without_shared_selectors_or_transiti
 
     assert widget.selected_spatialdata is None
     assert widget.selected_coordinate_system is None
-    assert not hasattr(widget, "coordinate_system_combo")
+    assert not hasattr(widget, "coordinate_system_input")
     assert not hasattr(widget, "shapes_combo")
     assert widget.app_state._coordinate_system_change_participant is None
     assert widget.app_state._primary_shapes_layer_removal_participant is None
@@ -5698,7 +5699,7 @@ def test_shapes_annotation_widget_coordinate_discard_guard_avoids_duplicate_clea
     monkeypatch.setattr(widget, "_remove_annotation_layer", remove_annotation_layer)
     monkeypatch.setattr(widget, "_clear_annotation_state", clear_annotation_state)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert layer_transition_guard_values == [True]
     assert clear_call_count == 1

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import zarr
+from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table._metadata import _FEATURE_MATRICES_KEY
 from matplotlib.colors import to_rgba
@@ -55,6 +56,7 @@ from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
@@ -424,9 +426,7 @@ def test_widget_can_be_instantiated(qtbot) -> None:
     assert widget._auto_train_enabled is False
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.retrain_button)))
     assert "No SpatialData Loaded" in widget.selection_status.text()
-    assert widget.coordinate_system_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
+    assert isinstance(widget.coordinate_system_input, SearchableChoiceInput)
     assert (
         widget.segmentation_combo.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
     )
@@ -480,8 +480,7 @@ def test_widget_refreshes_when_shared_sdata_changes(qtbot, sdata_blobs: SpatialD
 
     app_state.set_sdata(sdata_blobs)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
     assert widget.segmentation_combo.count() == 2
     assert widget.selected_segmentation_name is None
@@ -508,8 +507,8 @@ def test_widget_clears_when_shared_sdata_is_cleared(qtbot, sdata_blobs: SpatialD
     assert widget.selected_spatialdata is None
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
-    assert widget.coordinate_system_combo.count() == 0
-    assert not widget.coordinate_system_combo.isEnabled()
+    assert widget.coordinate_system_input.choices() == ()
+    assert not widget.coordinate_system_input.isEnabled()
     assert widget.segmentation_combo.count() == 0
     assert not widget.segmentation_combo.isEnabled()
     assert widget.table_combo.count() == 0
@@ -526,8 +525,7 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
     assert widget.segmentation_combo.count() == 2
     assert [widget.segmentation_combo.itemText(index) for index in range(widget.segmentation_combo.count())] == [
@@ -579,8 +577,7 @@ def test_widget_populates_segmentation_choices_from_shared_sdata_without_loaded_
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
     assert widget.segmentation_combo.count() == 2
     assert [widget.segmentation_combo.itemText(index) for index in range(widget.segmentation_combo.count())] == [
@@ -625,13 +622,7 @@ def test_widget_filters_segmentation_choices_by_selected_coordinate_system(
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 2
-    assert [
-        widget.coordinate_system_combo.itemText(index) for index in range(widget.coordinate_system_combo.count())
-    ] == [
-        "cells",
-        "global",
-    ]
+    assert widget.coordinate_system_input.choices() == ("cells", "global")
     assert widget.selected_coordinate_system == "cells"
     assert widget.segmentation_combo.count() == 1
     assert widget.segmentation_combo.itemText(0) == "blobs_multiscale_labels"
@@ -640,7 +631,7 @@ def test_widget_filters_segmentation_choices_by_selected_coordinate_system(
     assert widget.selected_feature_key is None
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed) as blocker:
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "global")
 
     assert blocker.args[0].previous_coordinate_system == "cells"
     assert blocker.args[0].coordinate_system == "global"
@@ -687,17 +678,17 @@ def test_widget_coordinate_system_change_updates_viewer_widget(qtbot, monkeypatc
     qtbot.addWidget(viewer_widget)
     qtbot.addWidget(object_widget)
 
-    assert viewer_widget.coordinate_system_combo.currentText() == "global"
-    assert object_widget.coordinate_system_combo.currentText() == "global"
+    assert viewer_widget.coordinate_system_input.value() == "global"
+    assert object_widget.coordinate_system_input.value() == "global"
 
     with qtbot.waitSignal(app_state.coordinate_system_changed) as blocker:
-        object_widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(object_widget.coordinate_system_input, "local")
 
     assert blocker.args[0].previous_coordinate_system == "global"
     assert blocker.args[0].coordinate_system == "local"
     assert blocker.args[0].source == "object_classification_widget"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
 
 
 def test_shared_coordinate_system_switch_prunes_registered_layers_and_keeps_external_layers(qtbot, monkeypatch) -> None:
@@ -754,11 +745,11 @@ def test_shared_coordinate_system_switch_prunes_registered_layers_and_keeps_exte
     )
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        viewer_widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(viewer_widget.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "local"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
     assert list(viewer.layers) == [local_image, external_image, local_labels, external_labels]
     assert app_state.viewer_adapter.layer_bindings.get_binding(global_image) is None
     assert app_state.viewer_adapter.layer_bindings.get_binding(global_labels) is None
@@ -820,7 +811,7 @@ def test_widget_clears_selected_segmentation_on_coordinate_system_change_even_wh
     assert viewer.layers.selection.active is global_layer
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.selected_coordinate_system == "local"
     assert widget.selected_segmentation_name is None
@@ -876,7 +867,7 @@ def test_widget_unbinds_when_selected_segmentation_is_not_valid_in_new_coordinat
     assert widget._annotation_controller.labels_layer is global_layer
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.selected_coordinate_system == "local"
     assert widget.selected_segmentation_name is None
@@ -980,8 +971,7 @@ def test_widget_auto_loads_selected_segmentation_when_shared_sdata_is_set(qtbot,
     assert widget.segmentation_combo.count() == 0
 
     app_state.set_sdata(sdata_blobs)
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
     assert widget.segmentation_combo.count() == 2
     assert len(viewer.layers) == 0

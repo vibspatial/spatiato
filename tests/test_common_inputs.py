@@ -1,7 +1,15 @@
-import pytest
-from qtpy.QtWidgets import QLineEdit, QSizePolicy
+from html import unescape
 
-from spatiato.widgets.common.inputs import CompactComboBox, CompactLineEdit, CompleterPopupLineEdit
+import pytest
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QLineEdit, QSizePolicy, QStyle, QStyleOptionFrame
+
+from spatiato.widgets.common.inputs import (
+    CompactComboBox,
+    CompactLineEdit,
+    CompleterPopupLineEdit,
+    SearchableChoiceInput,
+)
 
 
 def test_compact_combo_box_uses_compact_width_policy(qtbot) -> None:
@@ -108,3 +116,164 @@ def test_completer_line_edit_preserves_unrelated_text_after_accepted_completion(
     line_edit._completion_clear_timer.timeout.emit()
 
     assert line_edit.text() == "CD3"
+
+
+def _choice_input(qtbot, choices: tuple[str, ...], *, value: str | None) -> tuple[SearchableChoiceInput, list[str]]:
+    choice_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+    qtbot.addWidget(choice_input)
+    choice_input.set_choices(choices, value=value)
+    emitted: list[str] = []
+    choice_input.value_changed.connect(emitted.append)
+    return choice_input, emitted
+
+
+def _type_and_return(choice_input: SearchableChoiceInput, text: str) -> None:
+    choice_input.setText(text)
+    choice_input.returnPressed.emit()
+
+
+def test_searchable_choice_input_set_from_code_shows_the_value_and_emits_nothing(qtbot) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("global", "local"), value="global")
+
+    assert choice_input.choices() == ("global", "local")
+    assert choice_input.value() == "global"
+    assert choice_input.text() == "global"
+    assert choice_input.placeholderText() == "Search coordinate systems"
+
+    choice_input.set_value("local")
+    choice_input.set_choices(("aligned",), value=None)
+
+    assert choice_input.value() is None
+    assert choice_input.text() == ""
+    assert emitted == []
+
+
+def test_searchable_choice_input_rejects_a_value_outside_its_choices_and_duplicate_choices(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, ("global", "local"), value=None)
+
+    with pytest.raises(ValueError, match="not one of the choices"):
+        choice_input.set_value("aligned")
+    with pytest.raises(ValueError, match="must be unique"):
+        choice_input.set_choices(("global", "global"), value=None)
+
+
+@pytest.mark.parametrize(
+    ("typed_text", "expected_choice"),
+    [("local", "local"), ("  LOCAL ", "local"), ("cal", "local"), ("ALIGN", "aligned_cells")],
+    ids=["exact", "other case", "part of one choice", "part of one choice in other case"],
+)
+def test_searchable_choice_input_accepts_text_that_names_one_choice_on_return(
+    qtbot,
+    typed_text: str,
+    expected_choice: str,
+) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("global", "local", "aligned_cells"), value="global")
+
+    _type_and_return(choice_input, typed_text)
+
+    assert choice_input.value() == expected_choice
+    assert choice_input.text() == expected_choice
+    assert emitted == [expected_choice]
+
+
+@pytest.mark.parametrize("typed_text", ["", "unknown", "l"], ids=["empty", "no match", "part of several choices"])
+def test_searchable_choice_input_puts_back_the_value_for_other_text(qtbot, typed_text: str) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("global", "local"), value="global")
+
+    _type_and_return(choice_input, typed_text)
+
+    assert choice_input.value() == "global"
+    assert choice_input.text() == "global"
+
+    choice_input.setText(typed_text)
+    choice_input.editingFinished.emit()
+
+    assert choice_input.text() == "global"
+    assert emitted == []
+
+
+def test_searchable_choice_input_does_not_emit_for_the_current_choice(qtbot) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("global", "local"), value="global")
+
+    _type_and_return(choice_input, "GLOBAL")
+
+    assert choice_input.text() == "global"
+    assert emitted == []
+
+
+def test_searchable_choice_input_keeps_the_value_a_refusing_slot_puts_back(qtbot) -> None:
+    choice_input = SearchableChoiceInput()
+    qtbot.addWidget(choice_input)
+    choice_input.set_choices(("global", "local"), value="global")
+    choice_input.value_changed.connect(lambda _choice: choice_input.set_value("global"))
+
+    choice_input.completer().activated[str].emit("local")
+
+    assert choice_input.value() == "global"
+    assert choice_input.text() == "global"
+
+    # Match Cocoa Qt's write of the picked choice after the activated slots return.
+    choice_input.setText("local")
+    choice_input._show_value_timer.timeout.emit()
+
+    assert choice_input.text() == "global"
+
+
+def test_searchable_choice_input_lists_every_choice_while_it_shows_the_value(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, ("global", "local", "aligned"), value="global")
+    completer = choice_input.completer()
+
+    choice_input.show_completion_popup()
+
+    assert completer.completionPrefix() == ""
+    assert completer.completionCount() == 3
+
+    choice_input.setText("al")
+    choice_input.show_completion_popup()
+
+    assert completer.completionPrefix() == "al"
+    assert completer.completionCount() == 3
+    choice_input.setText("loc")
+    choice_input.show_completion_popup()
+
+    assert completer.completionCount() == 1
+    assert completer.currentCompletion() == "local"
+
+
+def test_searchable_choice_input_keeps_its_text_out_of_the_chevron(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, ("global",), value="global")
+    choice_input.resize(200, 32)
+    option = QStyleOptionFrame()
+    choice_input.initStyleOption(option)
+
+    text_area = choice_input.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, choice_input)
+    chevron = choice_input.chevron_rect()
+
+    assert text_area.right() < chevron.left()
+    assert chevron.right() < choice_input.width()
+
+
+def test_searchable_choice_input_lists_every_choice_on_a_click_on_the_chevron(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, ("global", "local"), value="global")
+    choice_input.resize(200, 32)
+    choice_input.show()
+    qtbot.waitExposed(choice_input)
+
+    qtbot.mouseClick(choice_input, Qt.MouseButton.LeftButton, pos=choice_input.chevron_rect().center().toPoint())
+
+    assert choice_input.completer().popup().isVisible()
+    assert choice_input.completer().completionCount() == 2
+
+
+def test_searchable_choice_input_shows_a_long_value_in_its_tooltip(qtbot) -> None:
+    long_name = "coordinate_system_of_a_very_long_region_of_interest_name"
+    choice_input, _emitted = _choice_input(qtbot, ("global", long_name), value="global")
+    choice_input.resize(160, 32)
+
+    choice_input.set_value("global")
+
+    assert choice_input.toolTip() == ""
+
+    choice_input.set_value(long_name)
+
+    assert long_name in unescape(choice_input.toolTip()).replace("&#8203;", "").replace("\u200b", "")

@@ -50,7 +50,7 @@ from spatiato.widgets.common.image_layer_row import (
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.common.inputs import CompactComboBox, CompleterPopupLineEdit
+from spatiato.widgets.common.inputs import CompactComboBox, CompleterPopupLineEdit, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.overlay_color_button import OverlayColorButton
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
@@ -220,7 +220,7 @@ class _HistogramCard:
 
     card_id: str
     container: QFrame
-    coordinate_system_combo: CompactComboBox
+    coordinate_system_input: SearchableChoiceInput
     image_combo: CompactComboBox
     channel_search_input: CompleterPopupLineEdit
     channel_completer_model: QStringListModel
@@ -432,12 +432,10 @@ class HistogramWidget(QWidget):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
 
-        coordinate_system_combo = self._create_combo(
-            f"histogram_coordinate_system_combo_{card_id}",
-            placeholder="Choose coordinate system",
-        )
-        coordinate_system_combo.currentIndexChanged.connect(
-            lambda _index, current_card_id=card_id: self._on_card_coordinate_system_changed(current_card_id)
+        coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        coordinate_system_input.setObjectName(f"histogram_coordinate_system_input_{card_id}")
+        coordinate_system_input.value_changed.connect(
+            lambda _coordinate_system, current_card_id=card_id: self._on_card_coordinate_system_changed(current_card_id)
         )
         image_combo = self._create_combo(f"histogram_image_combo_{card_id}", placeholder="Choose image")
         image_combo.currentIndexChanged.connect(
@@ -518,7 +516,7 @@ class HistogramWidget(QWidget):
         viewer_controls_layout.addWidget(pending_overlay_controls)
         viewer_controls_layout.addWidget(overlay_state_label)
 
-        form.addRow(create_form_label("Coordinate system"), coordinate_system_combo)
+        form.addRow(create_form_label("Coordinate system"), coordinate_system_input)
         form.addRow(create_form_label("Image"), image_combo)
         form.addRow(create_form_label("Channel"), channel_search_input)
         form.addRow(create_form_label("Viewer"), viewer_controls)
@@ -675,7 +673,7 @@ class HistogramWidget(QWidget):
         histogram_card = _HistogramCard(
             card_id=card_id,
             container=container,
-            coordinate_system_combo=coordinate_system_combo,
+            coordinate_system_input=coordinate_system_input,
             image_combo=image_combo,
             channel_search_input=channel_search_input,
             channel_completer_model=channel_completer_model,
@@ -751,7 +749,7 @@ class HistogramWidget(QWidget):
             return
 
         for histogram_card in self._cards.values():
-            if self._current_text_data(histogram_card.coordinate_system_combo) is None:
+            if histogram_card.coordinate_system_input.value() is None:
                 self._refresh_card_selectors(
                     histogram_card, preferred_coordinate_system=self._app_state.coordinate_system
                 )
@@ -841,21 +839,21 @@ class HistogramWidget(QWidget):
             if self.selected_spatialdata is None
             else get_coordinate_system_names_from_sdata(self.selected_spatialdata)
         )
-        current_coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
+        current_coordinate_system = histogram_card.coordinate_system_input.value()
         selected_coordinate_system = None
         if preferred_coordinate_system in coordinate_systems:
             selected_coordinate_system = preferred_coordinate_system
         elif current_coordinate_system in coordinate_systems:
             selected_coordinate_system = current_coordinate_system
 
-        self._set_combo_items(histogram_card.coordinate_system_combo, coordinate_systems, selected_coordinate_system)
+        histogram_card.coordinate_system_input.set_choices(coordinate_systems, value=selected_coordinate_system)
         self._refresh_card_image_options(histogram_card)
         self._refresh_card_channel_options(histogram_card)
         self._refresh_card_scale_options(histogram_card, select_default=select_default_scale)
 
     def _refresh_card_image_options(self, histogram_card: _HistogramCard) -> None:
         sdata = self.selected_spatialdata
-        coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
+        coordinate_system = histogram_card.coordinate_system_input.value()
         current_image_name = self._current_text_data(histogram_card.image_combo)
         items: list[tuple[str, str]] = []
         if sdata is not None and coordinate_system is not None:
@@ -1665,7 +1663,7 @@ class HistogramWidget(QWidget):
         if self.selected_spatialdata is None:
             return _HistogramTargetResolution(None, "No SpatialData loaded.", message_is_next_step=True)
 
-        coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
+        coordinate_system = histogram_card.coordinate_system_input.value()
         if coordinate_system is None:
             return _HistogramTargetResolution(None, "Choose a coordinate system.", message_is_next_step=True)
 
