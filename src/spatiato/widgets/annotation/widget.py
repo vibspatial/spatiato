@@ -149,7 +149,7 @@ class AnnotationWidget(QWidget):
         selector_layout = QFormLayout()
         selector_layout.setContentsMargins(0, 0, 0, 0)
         selector_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
@@ -163,7 +163,7 @@ class AnnotationWidget(QWidget):
         self.shapes_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.shapes_combo.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        selector_layout.addRow(create_form_label("Coordinate System"), self.coordinate_system_combo)
+        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_combo)
         selector_layout.addRow(create_form_label("Shapes"), self.shapes_combo)
         self.content_layout.addLayout(selector_layout)
 

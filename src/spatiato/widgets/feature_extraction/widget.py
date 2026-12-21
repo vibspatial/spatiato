@@ -51,9 +51,9 @@ from spatiato.widgets.common.inputs import CompactComboBox
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
-from spatiato.widgets.common.stylesheets import CALCULATE_BUTTON_STYLESHEET as _CALCULATE_BUTTON_STYLESHEET
 from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET
 from spatiato.widgets.common.stylesheets import (
+    MAIN_ACTION_BUTTON_STYLESHEET,
     PRIMARY_BUTTON_STYLESHEET,
     SECONDARY_BUTTON_STYLESHEET,
     build_input_control_stylesheet,
@@ -76,6 +76,9 @@ from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionTriplet,
 )
 from spatiato.widgets.feature_extraction.status_card import (
+    BLOCKING_REASON_CHOOSE_IMAGE,
+    BLOCKING_REASON_CHOOSE_LABELS,
+    BLOCKING_REASON_SELECT_CHANNEL,
     _FeatureExtractionStatusCardSpec,
     build_feature_extraction_controller_feedback_card_spec,
     build_feature_extraction_selection_status_card_spec,
@@ -586,7 +589,7 @@ class FeatureExtractionWidget(QWidget):
         )
 
         self.intensity_features_group = self._create_feature_group(
-            "Intensity Features",
+            "Intensity features",
             _INTENSITY_FEATURES,
             object_name="feature_extraction_intensity_features_group",
         )
@@ -596,7 +599,7 @@ class FeatureExtractionWidget(QWidget):
         self.intensity_features_group.layout().addWidget(self.intensity_features_hint)
 
         self.morphology_features_group = self._create_feature_group(
-            "Morphology Features",
+            "Morphology features",
             _MORPHOLOGY_FEATURES,
             object_name="feature_extraction_morphology_features_group",
         )
@@ -613,7 +616,7 @@ class FeatureExtractionWidget(QWidget):
         self.calculate_button.setEnabled(False)
         self.calculate_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.calculate_button.setMinimumHeight(28)
-        self.calculate_button.setStyleSheet(_CALCULATE_BUTTON_STYLESHEET)
+        self.calculate_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
         self._set_tooltip(
             self.calculate_button,
             "Calculation is enabled once the shared SpatialData selection and feature choices form a valid extraction request.",
@@ -2338,13 +2341,13 @@ class FeatureExtractionWidget(QWidget):
 
             blocking_reason: str | None = None
             if selected_label_option is None:
-                blocking_reason = "choose a labels element"
+                blocking_reason = BLOCKING_REASON_CHOOSE_LABELS
             elif requires_image and selected_image_option is None:
-                blocking_reason = "choose an image"
+                blocking_reason = BLOCKING_REASON_CHOOSE_IMAGE
             elif requires_image and coordinate_system in incompatible_coordinate_systems:
                 blocking_reason = channel_blocking_reason
             elif has_empty_channel_selection:
-                blocking_reason = "select at least one channel"
+                blocking_reason = BLOCKING_REASON_SELECT_CHANNEL
 
             blocking_reasons_by_coordinate_system[coordinate_system] = blocking_reason
 

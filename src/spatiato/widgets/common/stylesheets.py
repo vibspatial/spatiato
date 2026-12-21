@@ -4,6 +4,8 @@ from spatiato._resources import get_combo_arrow_path
 from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_COLOR,
+    WIDGET_ACCENT_HOVER_COLOR,
+    WIDGET_ACCENT_PRESSED_COLOR,
     WIDGET_BORDER_COLOR,
     WIDGET_BORDER_STRONG_COLOR,
     WIDGET_DISABLED_BORDER_COLOR,
@@ -45,7 +47,24 @@ ACTION_BUTTON_STYLESHEET = (
     f"QPushButton:disabled {{ background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
     f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
 )
-CALCULATE_BUTTON_STYLESHEET = ACTION_BUTTON_STYLESHEET
+# The main action of a widget, such as Calculate or Train classifier: filled with
+# the accent once it can run. A widget has one. Disabled, it looks like any other
+# disabled action, so that the accent also says the action is ready.
+MAIN_ACTION_BUTTON_STYLESHEET = (
+    "QPushButton {"
+    f"background-color: {WIDGET_ACCENT_COLOR}; "
+    f"border: 1px solid {WIDGET_ACCENT_COLOR}; "
+    "border-radius: 8px; "
+    f"color: {WIDGET_TEXT_COLOR}; "
+    "font-weight: 600; "
+    "padding: 4px 10px; "
+    "min-height: 20px;}"
+    f"QPushButton:hover {{ background-color: {WIDGET_ACCENT_HOVER_COLOR}; border-color: {WIDGET_ACCENT_BORDER_COLOR}; }}"
+    f"QPushButton:pressed {{ background-color: {WIDGET_ACCENT_PRESSED_COLOR}; "
+    f"border-color: {WIDGET_ACCENT_PRESSED_COLOR}; }}"
+    f"QPushButton:disabled {{ background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
+    f"border-color: {WIDGET_DISABLED_BORDER_COLOR}; color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+)
 CHECKBOX_STYLESHEET = (
     "QCheckBox {"
     f"color: {WIDGET_TEXT_COLOR}; "

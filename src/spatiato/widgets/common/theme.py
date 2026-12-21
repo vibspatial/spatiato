@@ -22,6 +22,10 @@ WIDGET_ACCENT_BORDER_COLOR = "#6382f3"
 # The accent for text, such as a text button: light enough for a contrast of at
 # least 4.5:1 on the panels, which the border color does not reach.
 WIDGET_ACCENT_TEXT_COLOR = "#8ea5f7"
+# The accent of a hovered and of a pressed main action button: `WIDGET_TEXT_COLOR`
+# keeps a contrast of at least 4.5:1 on both, which a lighter hover blue does not.
+WIDGET_ACCENT_HOVER_COLOR = "#4d69cc"
+WIDGET_ACCENT_PRESSED_COLOR = "#3a52a8"
 WIDGET_SELECTION_COLOR = WIDGET_ACCENT_COLOR
 WIDGET_PRESSED_COLOR = "#454a55"
 WIDGET_SUCCESS_COLOR = "#70c98a"

@@ -10,6 +10,15 @@ from spatiato.widgets.common.text import format_feedback_identifier
 _FeatureExtractionTableBlocker = Literal["choose_table", "no_eligible", "invalid", "create_invalid"] | None
 _COORDINATE_SYSTEM_STATUS_MAX_LENGTH = 28
 
+# The blocking reasons of an extraction target that ask for the next choice. Any
+# other reason, such as incompatible channel names, is a problem with the input.
+BLOCKING_REASON_CHOOSE_LABELS = "choose a labels element"
+BLOCKING_REASON_CHOOSE_IMAGE = "choose an image"
+BLOCKING_REASON_SELECT_CHANNEL = "select at least one channel"
+_NEXT_STEP_BLOCKING_REASONS = frozenset(
+    {BLOCKING_REASON_CHOOSE_LABELS, BLOCKING_REASON_CHOOSE_IMAGE, BLOCKING_REASON_SELECT_CHANNEL}
+)
+
 
 @dataclass(frozen=True)
 class _FeatureExtractionStatusCardEntry:
@@ -21,6 +30,11 @@ class _FeatureExtractionStatusCardEntry:
     @property
     def is_valid(self) -> bool:
         return self.blocking_reason is None
+
+    @property
+    def waits_for_next_step(self) -> bool:
+        """Return whether the target only waits for the user's next choice."""
+        return self.blocking_reason in _NEXT_STEP_BLOCKING_REASONS
 
 
 @dataclass(frozen=True)
@@ -67,22 +81,24 @@ def build_feature_extraction_selection_status_card_spec(
                 'Load a SpatialData object through the Spatiato Viewer widget, reader, or "Interactive(sdata)".',
                 "This form updates automatically from the shared Spatiato state.",
             ),
-            kind="warning",
+            kind="info",
         )
 
     if not checked_coordinate_systems:
         return _FeatureExtractionStatusCardSpec(
             title="Choose Coordinate Systems",
             lines=("Choose one or more coordinate systems to start building extraction targets.",),
-            kind="warning",
+            kind="info",
         )
 
-    if any(not entry.is_valid for entry in entries):
+    blocked_entries = [entry for entry in entries if not entry.is_valid]
+    if blocked_entries:
         lines, tooltip_message = _build_entry_card_lines(entries)
+        waits_for_next_step = all(entry.waits_for_next_step for entry in blocked_entries)
         return _FeatureExtractionStatusCardSpec(
             title="Batch Incomplete",
             lines=lines,
-            kind="warning",
+            kind="info" if waits_for_next_step else "warning",
             tooltip_message=tooltip_message,
         )
 
@@ -150,7 +166,8 @@ def _build_table_blocker_card_spec(
     return _FeatureExtractionStatusCardSpec(
         title=title,
         lines=lines,
-        kind="warning",
+        # Choosing a table is the next step; the other blockers are problems.
+        kind="info" if table_blocker == "choose_table" else "warning",
         tooltip_message=tooltip_message,
     )
 
