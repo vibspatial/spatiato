@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from loguru import logger
-from qtpy.QtCore import QSignalBlocker, Qt
+from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -226,21 +226,17 @@ class ObjectClassificationWidget(QWidget):
         self.coordinate_system_input.setObjectName("object_classification_coordinate_system_input")
         self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
 
-        self.segmentation_combo = CompactComboBox()
-        self.segmentation_combo.setObjectName("segmentation_mask_combo")
-        self.segmentation_combo.setPlaceholderText("Choose a labels element")
-        self.segmentation_combo.currentIndexChanged.connect(self._on_segmentation_changed)
-        self.segmentation_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.segmentation_input = SearchableChoiceInput(placeholder_text="Choose a labels element")
+        self.segmentation_input.setObjectName("segmentation_mask_input")
+        self.segmentation_input.value_changed.connect(self._on_segmentation_changed)
 
-        self.table_combo = CompactComboBox()
-        self.table_combo.setObjectName("annotation_table_combo")
-        self.table_combo.currentIndexChanged.connect(self._on_table_changed)
-        self.table_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.table_input = SearchableChoiceInput()
+        self.table_input.setObjectName("annotation_table_input")
+        self.table_input.value_changed.connect(self._on_table_changed)
 
-        self.feature_matrix_combo = CompactComboBox()
-        self.feature_matrix_combo.setObjectName("feature_matrix_combo")
-        self.feature_matrix_combo.currentIndexChanged.connect(self._on_feature_matrix_changed)
-        self.feature_matrix_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.feature_matrix_input = SearchableChoiceInput()
+        self.feature_matrix_input.setObjectName("feature_matrix_input")
+        self.feature_matrix_input.value_changed.connect(self._on_feature_matrix_changed)
 
         self.register_feature_matrix_button = QPushButton("Register feature matrix")
         self.register_feature_matrix_button.setObjectName("register_feature_matrix_button")
@@ -380,9 +376,9 @@ class ObjectClassificationWidget(QWidget):
         self.classifier_preparation_status.hide()
 
         selector_layout.addRow(self._create_form_label("Coordinate system"), self.coordinate_system_input)
-        selector_layout.addRow(self._create_form_label("Labels element"), self.segmentation_combo)
-        selector_layout.addRow(self._create_form_label("Table"), self.table_combo)
-        selector_layout.addRow(self._create_form_label("Feature matrix"), self.feature_matrix_combo)
+        selector_layout.addRow(self._create_form_label("Labels element"), self.segmentation_input)
+        selector_layout.addRow(self._create_form_label("Table"), self.table_input)
+        selector_layout.addRow(self._create_form_label("Feature matrix"), self.feature_matrix_input)
         selector_layout.addRow(self._create_form_label("Feature metadata"), self.feature_matrix_registration_row)
         selector_layout.addRow(self._create_form_label("Training scope"), self.training_scope_combo)
         selector_layout.addRow(self._create_form_label("Prediction scope"), self.prediction_scope_combo)
@@ -657,25 +653,16 @@ class ObjectClassificationWidget(QWidget):
                 coordinate_system=self.selected_coordinate_system,
             )
 
-        with QSignalBlocker(self.segmentation_combo):
-            self.segmentation_combo.clear()
-            for option in self._label_options:
-                self.segmentation_combo.addItem(option.display_name)
-
-            has_options = bool(self._label_options)
-            self.segmentation_combo.setEnabled(has_options)
-
-            # If the previously selected label is still available after a refresh,
-            # keep it selected instead of resetting the user back to the first item.
-            # When nothing was selected yet, stay explicitly unbound so opening the
-            # widget does not auto-load or auto-bind the first segmentation.
-            next_index = self._find_label_option_index(previous_identity)
-            if has_options:
-                self.segmentation_combo.setCurrentIndex(-1 if next_index is None else next_index)
-            else:
-                self.segmentation_combo.setCurrentIndex(-1)
-
-        self._set_selected_label_option(self.segmentation_combo.currentIndex())
+        # If the previously selected label is still available after a refresh,
+        # keep it selected instead of resetting the user back to the first item.
+        # When nothing was selected yet, stay explicitly unbound so opening the
+        # widget does not auto-load or auto-bind the first segmentation.
+        self._selected_label_option = self._find_label_option(previous_identity)
+        self.segmentation_input.set_choices(
+            [option.display_name for option in self._label_options],
+            value=None if self._selected_label_option is None else self._selected_label_option.display_name,
+        )
+        self.segmentation_input.setEnabled(bool(self._label_options))
 
     def _clear_selection_inputs(self) -> None:
         self._coordinate_systems = []
@@ -692,20 +679,9 @@ class ObjectClassificationWidget(QWidget):
         self.coordinate_system_input.set_choices((), value=None)
         self.coordinate_system_input.setEnabled(False)
 
-        with QSignalBlocker(self.segmentation_combo):
-            self.segmentation_combo.clear()
-            self.segmentation_combo.setEnabled(False)
-            self.segmentation_combo.setCurrentIndex(-1)
-
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            self.table_combo.setEnabled(False)
-            self.table_combo.setCurrentIndex(-1)
-
-        with QSignalBlocker(self.feature_matrix_combo):
-            self.feature_matrix_combo.clear()
-            self.feature_matrix_combo.setEnabled(False)
-            self.feature_matrix_combo.setCurrentIndex(-1)
+        for choice_input in (self.segmentation_input, self.table_input, self.feature_matrix_input):
+            choice_input.set_choices((), value=None)
+            choice_input.setEnabled(False)
 
         self._apply_status_card_spec(self.classifier_preparation_status, None)
         self._set_annotation_feedback("")
@@ -771,10 +747,8 @@ class ObjectClassificationWidget(QWidget):
         return loaded_layer is not None
 
     def _clear_selected_segmentation(self) -> None:
-        with QSignalBlocker(self.segmentation_combo):
-            self.segmentation_combo.setCurrentIndex(-1)
-
-        self._set_selected_label_option(-1)
+        self.segmentation_input.set_value(None)
+        self._selected_label_option = None
         self._refresh_table_names()
 
     def _refresh_coordinate_systems(self) -> None:
@@ -801,25 +775,26 @@ class ObjectClassificationWidget(QWidget):
         if not changed:
             self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
-    def _on_segmentation_changed(self, index: int) -> None:
-        self._set_selected_label_option(index)
+    def _on_segmentation_changed(self, display_name: str) -> None:
+        self._selected_label_option = self._get_label_option(display_name)
         self._refresh_table_names()
         self._prepare_selected_labels_layer()
         self._bind_current_selection(classifier_dirty_reason="the labels element selection changed")
 
-    def _set_selected_label_option(self, index: int) -> None:
-        if index < 0 or index >= len(self._label_options):
-            self._selected_label_option = None
-        else:
-            self._selected_label_option = self._label_options[index]
+    def _get_label_option(self, display_name: str) -> SpatialDataLabelsOption:
+        for option in self._label_options:
+            if option.display_name == display_name:
+                return option
 
-    def _find_label_option_index(self, identity: tuple[int, str] | None) -> int | None:
+        raise ValueError(f"Labels element `{display_name}` is not one of the labels options.")
+
+    def _find_label_option(self, identity: tuple[int, str] | None) -> SpatialDataLabelsOption | None:
         if identity is None:
             return None
 
-        for index, option in enumerate(self._label_options):
+        for option in self._label_options:
             if option.identity == identity:
-                return index
+                return option
 
         return None
 
@@ -885,27 +860,22 @@ class ObjectClassificationWidget(QWidget):
         else:
             self._table_names = get_annotating_table_names(self.selected_spatialdata, self.selected_segmentation_name)
 
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            for table_name in self._table_names:
-                self.table_combo.addItem(table_name, table_name)
+        # Keep the previous table, else take the preferred one, else the first.
+        next_table_name = None
+        if previous_table_name in self._table_names:
+            next_table_name = previous_table_name
+        elif preferred_table_name in self._table_names:
+            next_table_name = preferred_table_name
+        elif self._table_names:
+            next_table_name = self._table_names[0]
 
-            has_tables = bool(self._table_names)
-            self.table_combo.setEnabled(has_tables)
-
-            next_index = -1 if previous_table_name is None else self.table_combo.findData(previous_table_name)
-            if next_index < 0 and preferred_table_name is not None:
-                next_index = self.table_combo.findData(preferred_table_name)
-            if has_tables:
-                self.table_combo.setCurrentIndex(0 if next_index < 0 else next_index)
-            else:
-                self.table_combo.setCurrentIndex(-1)
-
-        self._set_selected_table_name(self.table_combo.currentIndex())
+        self.table_input.set_choices(self._table_names, value=next_table_name)
+        self.table_input.setEnabled(bool(self._table_names))
+        self._selected_table_name = next_table_name
         self._refresh_feature_matrix_keys()
 
-    def _on_table_changed(self, index: int) -> None:
-        self._set_selected_table_name(index)
+    def _on_table_changed(self, table_name: str) -> None:
+        self._selected_table_name = table_name
         self._refresh_feature_matrix_keys()
         self._bind_current_selection(classifier_dirty_reason="the annotation table changed")
 
@@ -917,26 +887,19 @@ class ObjectClassificationWidget(QWidget):
         else:
             self._feature_matrix_keys = get_table_obsm_keys(self.selected_spatialdata, self.selected_table_name)
 
-        with QSignalBlocker(self.feature_matrix_combo):
-            self.feature_matrix_combo.clear()
-            for feature_key in self._feature_matrix_keys:
-                self.feature_matrix_combo.addItem(feature_key, feature_key)
+        # Keep the previous feature matrix, else take the first.
+        next_feature_key = None
+        if previous_feature_key in self._feature_matrix_keys:
+            next_feature_key = previous_feature_key
+        elif self._feature_matrix_keys:
+            next_feature_key = self._feature_matrix_keys[0]
 
-            has_feature_matrices = bool(self._feature_matrix_keys)
-            self.feature_matrix_combo.setEnabled(has_feature_matrices)
+        self.feature_matrix_input.set_choices(self._feature_matrix_keys, value=next_feature_key)
+        self.feature_matrix_input.setEnabled(bool(self._feature_matrix_keys))
+        self._selected_feature_key = next_feature_key
 
-            next_index = (
-                -1 if previous_feature_key is None else self.feature_matrix_combo.findData(previous_feature_key)
-            )
-            if has_feature_matrices:
-                self.feature_matrix_combo.setCurrentIndex(0 if next_index < 0 else next_index)
-            else:
-                self.feature_matrix_combo.setCurrentIndex(-1)
-
-        self._set_selected_feature_key(self.feature_matrix_combo.currentIndex())
-
-    def _on_feature_matrix_changed(self, index: int) -> None:
-        self._set_selected_feature_key(index)
+    def _on_feature_matrix_changed(self, feature_key: str) -> None:
+        self._selected_feature_key = feature_key
         effective_table_name = None if self._table_binding_error is not None else self.selected_table_name
         classifier_context_changed = self._classifier_controller.bind(
             self.selected_spatialdata,
@@ -971,18 +934,6 @@ class ObjectClassificationWidget(QWidget):
 
         self._viewer_styling_controller.set_color_by(color_by)
         self._refresh_layer_styling()
-
-    def _set_selected_table_name(self, index: int) -> None:
-        if index < 0 or index >= len(self._table_names):
-            self._selected_table_name = None
-        else:
-            self._selected_table_name = self._table_names[index]
-
-    def _set_selected_feature_key(self, index: int) -> None:
-        if index < 0 or index >= len(self._feature_matrix_keys):
-            self._selected_feature_key = None
-        else:
-            self._selected_feature_key = self._feature_matrix_keys[index]
 
     def _set_selected_training_scope(self, index: int) -> None:
         training_scope = self.training_scope_combo.itemData(index)
@@ -1200,7 +1151,7 @@ class ObjectClassificationWidget(QWidget):
         spec = build_object_classification_warning_status_card_spec(
             layer_styling_error=self._layer_styling_error,
             selected_table_name=self.selected_table_name,
-            feature_matrix_count=self.feature_matrix_combo.count(),
+            feature_matrix_count=len(self.feature_matrix_input.choices()),
             feature_metadata_warning_message=feature_metadata_warning_message,
         )
         self._apply_status_card_spec(self.warning_status, spec)
@@ -1209,7 +1160,7 @@ class ObjectClassificationWidget(QWidget):
         self,
         feature_matrix_metadata_state: FeatureMatrixMetadataState | None,
     ) -> None:
-        self.feature_matrix_combo.setEnabled(self._table_binding_error is None and bool(self._feature_matrix_keys))
+        self.feature_matrix_input.setEnabled(self._table_binding_error is None and bool(self._feature_matrix_keys))
         if self._table_binding_error is not None:
             self.register_feature_matrix_button.setEnabled(False)
             self._set_tooltip(self.register_feature_matrix_button, self._table_binding_error)
