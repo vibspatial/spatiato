@@ -57,9 +57,9 @@ from spatiato.widgets.common.root_style import apply_scroll_content_surface, app
 from spatiato.widgets.common.status_card import set_status_card
 from spatiato.widgets.common.stylesheets import (
     ACTION_BUTTON_STYLESHEET,
-    CALCULATE_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
+    MAIN_ACTION_BUTTON_STYLESHEET,
     SECONDARY_BUTTON_STYLESHEET,
     build_input_control_stylesheet,
 )
@@ -85,6 +85,7 @@ from spatiato.widgets.histogram.status_card import (
     build_histogram_calculated_card_spec,
     build_histogram_error_card_spec,
     build_histogram_incomplete_card_spec,
+    build_histogram_invalid_card_spec,
     build_histogram_ready_card_spec,
     build_histogram_running_card_spec,
 )
@@ -165,6 +166,26 @@ class _HistogramOverlayMatch:
             raise ValueError(
                 f"`state` must be one of: 'invalid', 'missing', 'unique', or 'ambiguous'; got {self.state!r}."
             )
+
+
+@dataclass(frozen=True)
+class _HistogramTargetResolution:
+    """Describe the image channel a card points at, or why it points at none.
+
+    ``message`` says why there is no target. ``message_is_next_step`` tells
+    whether that is the user's next choice, such as an image to choose, rather
+    than a problem with the input, such as a channel that cannot be used.
+    """
+
+    target: HistogramTarget | None
+    message: str | None = None
+    message_is_next_step: bool = False
+
+    def __post_init__(self) -> None:
+        if (self.target is None) == (self.message is None):
+            raise ValueError("A histogram target resolution needs either a target or a message.")
+        if self.message_is_next_step and self.message is None:
+            raise ValueError("Only a message can be a next step.")
 
 
 @dataclass
@@ -616,7 +637,7 @@ class HistogramWidget(QWidget):
         calculate_button = QPushButton("Show histogram")
         calculate_button.setObjectName(f"histogram_calculate_button_{card_id}")
         calculate_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        calculate_button.setStyleSheet(CALCULATE_BUTTON_STYLESHEET)
+        calculate_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
         calculate_button.setEnabled(False)
         calculate_button.clicked.connect(
             lambda _checked=False, current_card_id=card_id: self._calculate_histogram(current_card_id)
@@ -626,7 +647,7 @@ class HistogramWidget(QWidget):
         sync_percentiles_button = QPushButton("Sync contrast limits")
         sync_percentiles_button.setObjectName(f"histogram_sync_percentiles_button_{card_id}")
         sync_percentiles_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        sync_percentiles_button.setStyleSheet(CALCULATE_BUTTON_STYLESHEET)
+        sync_percentiles_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
         sync_percentiles_button.setEnabled(False)
         sync_percentiles_button.clicked.connect(
             lambda _checked=False, current_card_id=card_id: self._sync_percentiles_to_contrast_limits(current_card_id)
@@ -988,7 +1009,7 @@ class HistogramWidget(QWidget):
         return -1
 
     def _refresh_settings_summary(self, histogram_card: _HistogramCard) -> None:
-        histogram_card.settings_toggle.setText("Histogram Settings")
+        histogram_card.settings_toggle.setText("Histogram settings")
         histogram_card.settings_toggle.setToolTip(
             format_tooltip("\n".join(self._settings_tooltip_lines(histogram_card)))
         )
@@ -1050,7 +1071,10 @@ class HistogramWidget(QWidget):
 
     def _bind_card_state(self, card_id: str) -> None:
         histogram_card = self._get_card(card_id)
-        target, validation_error = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
+        next_step = resolution.message if resolution.message_is_next_step else None
+        validation_error = None if resolution.message_is_next_step else resolution.message
         settings = None
         if target is not None:
             try:
@@ -1058,14 +1082,15 @@ class HistogramWidget(QWidget):
             except ValueError as error:
                 validation_error = str(error)
 
-        # Bind invalid states too, so the controller clears stale calculable
-        # requests/results and owns the current warning message for the card.
+        # Bind incomplete and invalid states too, so the controller clears stale
+        # calculable requests/results and owns the current message for the card.
         self._histogram_controller.bind(
             card_id,
             self.selected_spatialdata,
             target,
             settings,
             validation_error=validation_error,
+            next_step=next_step,
         )
 
     def _refresh_card_after_controller_update(self, card_id: str) -> None:
@@ -1091,11 +1116,13 @@ class HistogramWidget(QWidget):
         if self._histogram_controller.is_running(card_id):
             spec = build_histogram_running_card_spec(message)
         elif kind == "warning":
-            spec = build_histogram_incomplete_card_spec(message)
+            spec = build_histogram_invalid_card_spec(message)
         elif kind == "error":
             spec = build_histogram_error_card_spec(message)
         elif kind == "success":
             spec = build_histogram_calculated_card_spec(message)
+        elif not self._histogram_controller.can_calculate(card_id):
+            spec = build_histogram_incomplete_card_spec(message)
         else:
             spec = build_histogram_ready_card_spec(message)
         extra_lines: list[str] = []
@@ -1147,11 +1174,12 @@ class HistogramWidget(QWidget):
 
     def _resolve_card_overlay_match(self, histogram_card: _HistogramCard) -> _HistogramOverlayMatch:
         sdata = self.selected_spatialdata
-        target, validation_message = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
         if sdata is None or target is None:
             return _HistogramOverlayMatch(
                 state="invalid",
-                message=validation_message or "Choose a valid image channel.",
+                message=resolution.message or "Choose a valid image channel.",
             )
 
         adapter = self._app_state.viewer_adapter
@@ -1278,7 +1306,7 @@ class HistogramWidget(QWidget):
     def _card_row_matches_current_target(self, histogram_card: _HistogramCard) -> bool:
         row = histogram_card.overlay_row
         sdata = self.selected_spatialdata
-        target, _message = self._resolve_card_target(histogram_card)
+        target = self._resolve_card_target(histogram_card).target
         if row is None or sdata is None or target is None:
             return False
 
@@ -1633,43 +1661,44 @@ class HistogramWidget(QWidget):
 
         return (low, high), None
 
-    def _resolve_card_target(self, histogram_card: _HistogramCard) -> tuple[HistogramTarget | None, str | None]:
+    def _resolve_card_target(self, histogram_card: _HistogramCard) -> _HistogramTargetResolution:
         if self.selected_spatialdata is None:
-            return None, "No SpatialData loaded."
+            return _HistogramTargetResolution(None, "No SpatialData loaded.", message_is_next_step=True)
 
         coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
         if coordinate_system is None:
-            return None, "Choose a coordinate system."
+            return _HistogramTargetResolution(None, "Choose a coordinate system.", message_is_next_step=True)
 
         image_name = self._current_text_data(histogram_card.image_combo)
         if image_name is None:
-            return None, "Choose an image."
+            return _HistogramTargetResolution(None, "Choose an image.", message_is_next_step=True)
 
         scale_error = self._card_scale_errors.get(histogram_card.card_id)
         if scale_error:
-            return None, scale_error
+            return _HistogramTargetResolution(None, scale_error)
 
         channel_error = self._card_channel_errors.get(histogram_card.card_id)
         if channel_error:
-            return None, channel_error
+            return _HistogramTargetResolution(None, channel_error)
 
         channel_name = histogram_card.accepted_channel_name
         if channel_name is None:
-            return None, "Choose a channel."
+            return _HistogramTargetResolution(None, "Choose a channel.", message_is_next_step=True)
 
         target = HistogramTarget(
             coordinate_system=coordinate_system,
             image_name=image_name,
             channel_name=channel_name,
         )
-        return target, None
+        return _HistogramTargetResolution(target)
 
     def _load_card_overlay(self, card_id: str) -> None:
         histogram_card = self._get_card(card_id)
-        target, validation_error = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
         if target is None or self.selected_spatialdata is None:
             histogram_card.viewer_action_message = (
-                validation_error or "Choose an image and channel before loading an overlay."
+                resolution.message or "Choose an image and channel before loading an overlay."
             )
             self._update_card_status(card_id)
             return

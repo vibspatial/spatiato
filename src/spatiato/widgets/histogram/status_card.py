@@ -17,8 +17,18 @@ class _HistogramStatusCardSpec:
 
 
 def build_histogram_incomplete_card_spec(message: str) -> _HistogramStatusCardSpec:
+    """Return the card of a histogram that waits for the user's next choice."""
     return _HistogramStatusCardSpec(
         title="Histogram Incomplete",
+        lines=(message,),
+        kind="info",
+    )
+
+
+def build_histogram_invalid_card_spec(message: str) -> _HistogramStatusCardSpec:
+    """Return the card of a histogram whose input cannot be used."""
+    return _HistogramStatusCardSpec(
+        title="Histogram Not Ready",
         lines=(message,),
         kind="warning",
     )
