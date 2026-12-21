@@ -265,6 +265,46 @@ def test_searchable_choice_input_lists_every_choice_on_a_click_on_the_chevron(qt
     assert choice_input.completer().completionCount() == 2
 
 
+_LONG_CHOICE = "cell_labels_global_single_scale_region_of_interest_1"
+
+
+def test_searchable_choice_input_shows_the_start_of_a_long_picked_choice(qtbot) -> None:
+    choice_input, emitted = _choice_input(qtbot, ("global", _LONG_CHOICE), value="global")
+    choice_input.resize(160, 32)
+
+    choice_input.completer().activated[str].emit(_LONG_CHOICE)
+    # Match Qt's write of the picked choice, with the cursor at its end, after the activated slots return.
+    choice_input.setText(_LONG_CHOICE)
+    choice_input._show_value_timer.timeout.emit()
+
+    assert emitted == [_LONG_CHOICE]
+    assert choice_input.text() == _LONG_CHOICE
+    assert choice_input.cursorPosition() == 0
+
+
+def test_searchable_choice_input_selects_its_text_from_the_start_on_entry(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, (_LONG_CHOICE,), value=_LONG_CHOICE)
+    choice_input.resize(160, 32)
+
+    choice_input._select_all_timer.timeout.emit()
+
+    assert choice_input.selectedText() == _LONG_CHOICE
+    assert choice_input.cursorPosition() == 0
+
+
+def test_searchable_choice_input_ends_a_choice_that_does_not_fit_in_an_ellipsis(qtbot) -> None:
+    choice_input, _emitted = _choice_input(qtbot, ("global", _LONG_CHOICE), value="global")
+    choice_input.resize(160, 32)
+
+    assert choice_input._elided_text() == "global"
+
+    choice_input.set_value(_LONG_CHOICE)
+    elided_text = choice_input._elided_text()
+
+    assert elided_text.endswith("…")
+    assert _LONG_CHOICE.startswith(elided_text.removesuffix("…"))
+
+
 def test_searchable_choice_input_shows_a_long_value_in_its_tooltip(qtbot) -> None:
     long_name = "coordinate_system_of_a_very_long_region_of_interest_name"
     choice_input, _emitted = _choice_input(qtbot, ("global", long_name), value="global")

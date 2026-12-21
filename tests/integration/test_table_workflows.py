@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
 from harpy.table.canonical_centers import CANONICAL_OBSM_KEY
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
@@ -74,8 +75,7 @@ def _select_spatial_query_labels(widget: SpatialQuery) -> None:
 
 
 def _select_object_classification_labels(widget: ObjectClassificationWidget) -> None:
-    assert widget.segmentation_combo.count() > 0
-    widget.segmentation_combo.setCurrentIndex(0)
+    choose(widget.segmentation_input, "blobs_labels")
     assert widget.selected_segmentation_name == "blobs_labels"
     assert widget.selected_table_name == "table"
 
