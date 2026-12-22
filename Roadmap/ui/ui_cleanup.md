@@ -236,6 +236,18 @@ system, and that list grows the same way.
   between them, while the fields below it are plain text fields. A step of one
   bin is of no use at 256 bins. The settings fields also had three widths
   (Scale 150, Bins 96, the others 112), so their right edges did not line up.
+- **Awkward zoom and pan.** The plot used pyqtgraph's defaults. The wheel
+  zoomed both axes around the cursor, so the bars lifted off their base, and a
+  drag also panned up and down. The plot caught every scroll, so the panel
+  stopped scrolling when the cursor passed over a plot. Nothing kept the view
+  on the data, and the only way back to the whole histogram was to click "Show
+  histogram" again.
+- **A plot that looked unfinished.** The plot sat in a square box of its own,
+  in a grey that matched nothing else in the widget. Its 256 see-through bars
+  showed seams between them. The
+  contrast limits were a green block over the bars, green being the colour of
+  success elsewhere. The axes had rotated titles, labels such as 1e6, a grid in
+  both directions, and a log count axis that ended at the decade above the data.
 - **Main action:** "Show histogram". "Sync contrast limits" stays secondary.
 
 ## Plan
@@ -269,6 +281,37 @@ renders on macOS.
      coordinate system field.
    - The bins box is a plain number field without − / + buttons, and every
      field in the settings form has the same width.
+   - Zoom and pan move the intensity axis only, and the count axis fits the
+     bins in view, from their base. Panning stays on the histogram, widened to
+     reach the contrast limits, and zooming in stops at 10 bins. The mouse does
+     nothing on an empty plot.
+   - A plain scroll scrolls the panel, and "Use ⌘ + scroll to zoom" shows over
+     the plot for a moment. ⌘-scroll or a trackpad pinch zooms; a drag, or a
+     sideways or Shift-scroll, pans.
+   - Double-clicking the plot, or the "Reset zoom" button that shows while
+     zoomed in, brings back the whole histogram.
+   - The histogram is one filled step curve in the channel's colour: the
+     loaded layer's colour, else the colour of the swatch next to "Load in
+     viewer". A gray colormap gives white; a colormap of many colours, such as
+     viridis, has no single colour and gets the default blue. Bright colours
+     get a lighter fill than dark ones, so that both look about as strong.
+   - The plot, with its caption and axes, is a dark rounded panel inset in the
+     card, so that the histogram stands apart from the controls around it. The
+     panel has the colour of the surface between the cards and the cards' border
+     and radius.
+   - The contrast limits are two thin lines, without handles: they thicken on
+     hover, under a sideways-arrow cursor. Outside them, where the image shows
+     intensities clipped, the curve fades into the panel; the background does
+     not change.
+   - A caption at the top of the panel names the count axis ("Count, log
+     scale"), in place of the rotated axis titles, and "Reset zoom" sits at the
+     right of that row. Tick labels are short (5k, 100k) and a little smaller
+     than the panel font. The intensity axis has one label at most every 40
+     pixels, at a step of 1, 2 or 5 times a power of ten: enough labels to read
+     (0, 2k, 4k … on a narrow dock), with room between even the widest ones. The
+     log count axis labels every decade for up to eight decades, and every
+     second or third decade beyond. The grid is horizontal only, and on a log
+     scale the count axis ends just above the highest visible count.
 
 ## Checking The Result
 
