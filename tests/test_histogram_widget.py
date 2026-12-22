@@ -1338,6 +1338,46 @@ def test_histogram_widget_syncs_contrast_limits_with_unique_overlay_layer(qtbot,
     np.testing.assert_allclose(card.plot_widget._contrast_region.getRegion(), (0.3, 0.6))
 
 
+def test_histogram_widget_does_not_drag_contrast_limits_past_the_histogram(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer(contrast_limits=(0.1, 0.8))
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+    region = card.plot_widget._contrast_region
+    assert region is not None
+    contrast_range_before = tuple(layer.contrast_limits_range)
+
+    region.lines[0].setValue(-0.5)
+    region.lines[1].setValue(1.5)
+
+    np.testing.assert_allclose(layer.contrast_limits, (0.0, 1.0))
+    np.testing.assert_allclose(region.getRegion(), (0.0, 1.0))
+    # napari widens the contrast range to limits outside it; limits on the histogram leave it as it was.
+    np.testing.assert_allclose(layer.contrast_limits_range, contrast_range_before)
+
+
+def test_histogram_widget_keeps_napari_contrast_limits_outside_the_histogram(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer(contrast_limits=(0.1, 0.8))
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+    region = card.plot_widget._contrast_region
+    assert region is not None
+
+    layer.contrast_limits = (-0.5, 0.8)
+
+    np.testing.assert_allclose(region.getRegion(), (-0.5, 0.8))
+
+    region.lines[0].setValue(0.2)
+
+    np.testing.assert_allclose(layer.contrast_limits, (0.2, 0.8))
+    np.testing.assert_allclose(region.getRegion(), (0.2, 0.8))
+
+
 def test_histogram_widget_syncs_percentiles_to_contrast_limits_without_recalculating(
     qtbot,
     sdata_blobs: SpatialData,

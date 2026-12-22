@@ -901,6 +901,79 @@ def test_histogram_plot_widget_clipped_shade_follows_a_dragged_contrast_limit(qt
     np.testing.assert_allclose(shade.limits, (0.1, 0.6))
 
 
+def test_histogram_plot_widget_stops_dragged_contrast_lines_at_the_histogram_ends(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    emitted_limits: list[tuple[float, float]] = []
+    plot_widget.contrast_limits_dragged.connect(lambda low, high: emitted_limits.append((low, high)))
+    plot_widget.set_histogram(make_wide_result())
+    plot_widget.set_contrast_limits((5.0, 30.0))
+    region = plot_widget._contrast_region
+    assert region is not None
+
+    region.lines[0].setValue(-20.0)
+    region.lines[1].setValue(100.0)
+
+    np.testing.assert_allclose(region.getRegion(), (0.0, 40.0))
+    np.testing.assert_allclose(emitted_limits[-1], (0.0, 40.0))
+    assert min(low for low, _high in emitted_limits) == 0.0
+    assert max(high for _low, high in emitted_limits) == 40.0
+    # Panning still stops at the histogram, as the lines do not go past it.
+    np.testing.assert_allclose(plot_widget._view_box.state["limits"]["xLimits"], (-0.8, 40.8))
+
+
+def test_histogram_plot_widget_keeps_contrast_limits_set_outside_the_histogram(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+
+    plot_widget.set_contrast_limits((-20.0, 30.0))
+    region = plot_widget._contrast_region
+    assert region is not None
+
+    np.testing.assert_allclose(region.getRegion(), (-20.0, 30.0))
+
+    region.lines[0].setValue(-30.0)
+
+    np.testing.assert_allclose(region.getRegion(), (-20.0, 30.0))
+
+    region.lines[0].setValue(-10.0)
+
+    np.testing.assert_allclose(region.getRegion(), (-10.0, 30.0))
+
+
+def test_histogram_plot_widget_moves_the_contrast_line_ends_with_a_new_histogram(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    emitted_limits: list[tuple[float, float]] = []
+    plot_widget.contrast_limits_dragged.connect(lambda low, high: emitted_limits.append((low, high)))
+    plot_widget.set_histogram(make_result())
+    plot_widget.set_contrast_limits((0.1, 0.9))
+    region = plot_widget._contrast_region
+    assert region is not None
+
+    plot_widget.set_histogram(make_wide_result())
+
+    np.testing.assert_allclose(region.getRegion(), (0.1, 0.9))
+    assert emitted_limits == []
+
+    region.lines[1].setValue(35.0)
+
+    np.testing.assert_allclose(region.getRegion(), (0.1, 35.0))
+
+
+def test_histogram_plot_widget_does_not_bound_contrast_lines_without_a_histogram(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_contrast_limits((0.1, 0.9))
+    region = plot_widget._contrast_region
+    assert region is not None
+
+    region.lines[0].setValue(-5.0)
+
+    np.testing.assert_allclose(region.getRegion(), (-5.0, 0.9))
+
+
 def test_histogram_plot_widget_clear_contrast_limits_keeps_histogram_curve(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
