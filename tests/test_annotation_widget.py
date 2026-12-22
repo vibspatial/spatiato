@@ -16,6 +16,7 @@ import spatiato.widgets.spatial_query.widget as spatial_query_widget_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.annotation.widget import AnnotationWidget
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 
 _SPACE_PAN_TIP_TEXT = (
@@ -92,6 +93,8 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     qtbot.addWidget(parent)
     widget = parent.shapes_annotation
 
+    # The page keeps one width whether or not it scrolls.
+    assert parent.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.app_state.sdata is None
     assert widget.selected_spatialdata is None
     assert widget.selected_coordinate_system is None

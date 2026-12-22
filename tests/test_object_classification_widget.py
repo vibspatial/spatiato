@@ -57,6 +57,7 @@ from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
 from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
@@ -401,6 +402,8 @@ def test_widget_can_be_instantiated(qtbot) -> None:
 
     scroll_area = widget.findChild(QScrollArea, "object_classification_scroll_area")
     assert scroll_area is not None
+    # The page keeps one width whether or not it scrolls.
+    assert scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert scroll_area.widgetResizable()
     assert widget is not None
     assert widget.findChild(QLabel, "object_classification_header_logo") is not None

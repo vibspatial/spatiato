@@ -17,6 +17,7 @@ import spatiato.widgets.histogram.widget as histogram_widget_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato.core.histogram import HistogramResult
 from spatiato.core.spatialdata import get_spatialdata_image_options_for_coordinate_system_from_sdata
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.histogram.controller import HistogramJob, HistogramJobResult
 from spatiato.widgets.histogram.styles import HISTOGRAM_DEFAULT_CURVE_COLOR
 from spatiato.widgets.histogram.widget import HistogramWidget
@@ -210,6 +211,8 @@ def test_histogram_widget_instantiates_without_viewer(qtbot) -> None:
     qtbot.addWidget(widget)
 
     assert widget.app_state.sdata is None
+    # The page keeps one width whether or not it scrolls.
+    assert widget.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.card_count == 0
     assert not widget.empty_state_label.isHidden()
     assert widget.add_button.text() == "Add histogram"

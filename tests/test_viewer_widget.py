@@ -47,6 +47,7 @@ from spatiato.viewer.shapes_styling import SHAPES_FACE_ALPHA
 from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.labels import _ElidedLabel
 from spatiato.widgets.common.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.segmented_control import SegmentedControl
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
@@ -326,6 +327,8 @@ def test_viewer_widget_can_be_instantiated(qtbot) -> None:
 
     assert widget is not None
     assert widget.findChild(QLabel, "viewer_widget_header_logo") is not None
+    # The page keeps one width whether or not it scrolls.
+    assert widget.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.app_state.sdata is None
     assert not widget.empty_state_label.isHidden()
     assert "No SpatialData Loaded" in _label_text(widget.summary_label)

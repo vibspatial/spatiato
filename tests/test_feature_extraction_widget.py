@@ -22,6 +22,7 @@ from spatiato.core.spatialdata import (
     SpatialDataImageOption,
     SpatialDataLabelsOption,
 )
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.feature_extraction.controller import (
@@ -1621,6 +1622,8 @@ def test_feature_extraction_widget_exposes_grouped_feature_checkboxes(qtbot) -> 
 
     scroll_area = widget.findChild(QScrollArea, "feature_extraction_scroll_area")
     assert scroll_area is not None
+    # The page keeps one width whether or not it scrolls.
+    assert scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert scroll_area.widgetResizable()
     assert widget.intensity_features_group.title() == "Intensity features"
     assert widget.morphology_features_group.title() == "Morphology features"

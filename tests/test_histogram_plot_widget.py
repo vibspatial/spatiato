@@ -742,8 +742,9 @@ def test_histogram_plot_widget_spaces_intensity_labels_by_the_axis_length(qtbot)
     qtbot.addWidget(plot_widget)
     axis = plot_widget._plot_item.getAxis("bottom")
 
-    # One step of labels only, at most one label per 50 pixels: no finer step of 1k between them.
+    # One step of labels only, at least 40 pixels apart: no finer step of 1k between them.
     assert axis.tickSpacing(0.0, 12_000.0, 340) == [(2000.0, 0.0)]
+    assert axis.tickSpacing(0.0, 11_200.0, 272) == [(2000.0, 0.0)]
     assert axis.tickSpacing(0.0, 12_000.0, 700) == [(1000.0, 0.0)]
     assert axis.tickSpacing(0.0, 12_000.0, 120) == [(5000.0, 0.0)]
     assert axis.tickSpacing(0.0, 1.0, 340) == [(0.2, 0.0)]
@@ -817,6 +818,21 @@ def test_histogram_plot_widget_log_y_uses_sparse_readable_tick_labels(qtbot) -> 
     assert axis.tickStrings(label_ticks, 1.0, 1.0) == ["2e-9", "5e-9", "1e-8", "2e-8"]
     assert len(tick_levels) == 2
     assert len(tick_levels[1][1]) > len(label_ticks)
+
+
+def test_histogram_plot_widget_log_y_labels_every_decade_up_to_eight_decades(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+
+    axis = plot_widget._plot_item.getAxis("left")
+    axis.setLogMode(True)
+
+    # Counts from 1 to a few million, as for a typical image: a label at every decade.
+    label_ticks = axis.tickValues(0.0, 6.45, 216)[0][1]
+    assert axis.tickStrings(label_ticks, 1.0, 1.0) == ["1", "10", "100", "1k", "10k", "100k", "1M"]
+    # More than eight decades: a label at every second decade.
+    label_ticks = axis.tickValues(0.0, 9.5, 216)[0][1]
+    assert axis.tickStrings(label_ticks, 1.0, 1.0) == ["1", "100", "10k", "1M", "100M"]
 
 
 def test_histogram_plot_widget_clear_does_not_render_plot_messages(qtbot) -> None:
