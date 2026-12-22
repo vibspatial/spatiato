@@ -420,6 +420,13 @@ class _HistogramPlotWidget(QWidget):
         )
         self._plot_item.addItem(self._curve_item)
         self._view_box.setMouseEnabled(x=True, y=False)
+        if self._contrast_region is not None and self._last_contrast_limits is not None:
+            # A histogram of another intensity range moves the ends the contrast lines stop at.
+            self._updating_contrast_region = True
+            try:
+                self._contrast_region.setBounds(_contrast_line_bounds(result, self._last_contrast_limits))
+            finally:
+                self._updating_contrast_region = False
         self._fit_histogram_view()
         self.set_percentile_markers(result.percentile_values)
 
@@ -495,6 +502,9 @@ class _HistogramPlotWidget(QWidget):
         region = self._ensure_contrast_region(normalized_limits)
         self._updating_contrast_region = True
         try:
+            # The bounds first, as a line is kept within them also when it is set here: limits
+            # set outside the histogram, in napari, widen them to stay where they are.
+            region.setBounds(_contrast_line_bounds(self._last_result, normalized_limits))
             region.setRegion(normalized_limits)
         finally:
             self._updating_contrast_region = False
@@ -558,6 +568,7 @@ class _HistogramPlotWidget(QWidget):
         for line in self._contrast_region.lines:
             # Keep the region body passive so drags between the lines pan the plot, while the
             # two lines remain draggable: they thicken on hover, under a sideways-arrow cursor.
+            # `set_contrast_limits` keeps them within the histogram (`_contrast_line_bounds`).
             line.setMovable(True)
             line.setCursor(Qt.CursorShape.SizeHorCursor)
         self._contrast_region.setZValue(10)
@@ -769,6 +780,24 @@ def _ordered_finite_contrast_limits(limits: tuple[float, float] | None) -> tuple
         return None
 
     return tuple(sorted((low, high)))
+
+
+def _contrast_line_bounds(
+    result: HistogramResult | None,
+    limits: tuple[float, float],
+) -> tuple[float | None, float | None]:
+    """Return how far the contrast lines can be dragged: over the histogram, and as far as `limits`.
+
+    A line dragged past the histogram would leave the plot, and napari would widen the
+    layer's contrast range to follow it, for example below zero for unsigned integer data.
+    Limits set outside the histogram, in napari, widen the bounds, so that their lines stay
+    where they are and can be dragged back in. Without a histogram, the lines are not bounded.
+    """
+    x_range = _histogram_x_range(result)
+    if x_range is None:
+        return None, None
+
+    return min(x_range[0], limits[0]), max(x_range[1], limits[1])
 
 
 def _histogram_x_span(result: HistogramResult | None) -> float | None:
