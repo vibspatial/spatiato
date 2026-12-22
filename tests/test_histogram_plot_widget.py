@@ -7,17 +7,21 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from qtpy.QtCore import QPoint, QPointF, Qt
-from qtpy.QtGui import QNativeGestureEvent, QPalette, QPointingDevice, QWheelEvent
+from qtpy.QtGui import QFont, QNativeGestureEvent, QPalette, QPointingDevice, QWheelEvent
 from qtpy.QtWidgets import QApplication, QLabel, QPushButton
 
 from spatiato.core.histogram import HistogramResult, HistogramSettings, HistogramTarget
 from spatiato.widgets.histogram import plot_widget as plot_widget_module
-from spatiato.widgets.histogram.plot_widget import _HistogramPlotWidget, _ScientificYAxisItem
+from spatiato.widgets.histogram.plot_widget import _CountAxisItem, _HistogramPlotWidget
 from spatiato.widgets.histogram.styles import (
-    HISTOGRAM_BAR_FILL_COLOR,
+    HISTOGRAM_CLIPPED_SHADE_ALPHA,
     HISTOGRAM_CONTRAST_LINE_COLOR,
-    HISTOGRAM_CONTRAST_REGION_ALPHA,
+    HISTOGRAM_CURVE_FILL_ALPHA_DARK,
+    HISTOGRAM_CURVE_FILL_ALPHA_LIGHT,
+    HISTOGRAM_DEFAULT_CURVE_COLOR,
     HISTOGRAM_PERCENTILE_LINE_COLOR,
+    HISTOGRAM_PLOT_PANEL_COLOR,
+    HISTOGRAM_PLOT_PANEL_PROPERTY,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -48,19 +52,92 @@ def _view_axis_lower_limits(plot_widget: _HistogramPlotWidget) -> tuple[float, f
     return float(limits["xLimits"][0]), float(limits["yLimits"][0])
 
 
-def test_histogram_plot_widget_renders_bars_from_bin_edges(qtbot) -> None:
+def _curve_pen_color(plot_widget: _HistogramPlotWidget) -> str:
+    assert plot_widget._curve_item is not None
+    return plot_widget._curve_item.opts["pen"].color().name().upper()
+
+
+def _curve_fill_color(plot_widget: _HistogramPlotWidget) -> tuple[str, int]:
+    assert plot_widget._curve_item is not None
+    color = plot_widget._curve_item.opts["brush"].color()
+    return color.name().upper(), color.alpha()
+
+
+def test_histogram_plot_widget_draws_a_filled_step_curve_over_the_bins(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
 
     plot_widget.set_histogram(make_result())
 
-    bar_item = plot_widget._bar_item
-    assert bar_item is not None
-    np.testing.assert_allclose(bar_item.opts["x"], np.array([0.125, 0.625]))
-    np.testing.assert_allclose(bar_item.opts["width"], np.array([0.25, 0.75]))
-    np.testing.assert_allclose(bar_item.opts["height"], np.array([2.0, 1.0]))
-    assert bar_item.opts["brush"].color().name().upper() == HISTOGRAM_BAR_FILL_COLOR.upper()
+    curve = plot_widget._curve_item
+    assert curve is not None
+    curve_x, curve_y = curve.getData()
+    np.testing.assert_allclose(curve_x, np.array([0.0, 0.25, 1.0]))
+    np.testing.assert_allclose(curve_y, np.array([2.0, 1.0]))
+    assert curve.opts["stepMode"] == "center"
+    assert curve.opts["fillLevel"] == 0.0
+    assert _curve_pen_color(plot_widget) == HISTOGRAM_DEFAULT_CURVE_COLOR.upper()
+    assert _curve_fill_color(plot_widget)[0] == HISTOGRAM_DEFAULT_CURVE_COLOR.upper()
     assert plot_widget.findChild(QLabel, "histogram_plot_state_label") is None
+
+
+def test_histogram_plot_widget_is_a_dark_panel_of_its_own(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    # The card renames each plot, so the panel style keys on a property, not on the object name.
+    plot_widget.setObjectName("histogram_plot_widget_card")
+    show_plot_widget(qtbot, plot_widget)
+
+    assert plot_widget.property(HISTOGRAM_PLOT_PANEL_PROPERTY) == "true"
+    assert plot_widget.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    # The middle of the panel, between the caption and the plot's axes, shows the panel color.
+    caption = plot_widget.findChild(QLabel, "histogram_plot_caption")
+    assert caption is not None
+    image = plot_widget.grab().toImage()
+    ratio = image.devicePixelRatio()
+    probe_x = int((caption.geometry().right() + 20) * ratio)
+    probe_y = int(caption.geometry().center().y() * ratio)
+    assert image.pixelColor(probe_x, probe_y).name().upper() == HISTOGRAM_PLOT_PANEL_COLOR.upper()
+
+
+def test_histogram_plot_widget_draws_the_curve_in_the_channel_color(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+
+    # A colour set before the histogram is drawn applies to it.
+    plot_widget.set_channel_color("#FF00FF")
+    plot_widget.set_histogram(make_result())
+    assert _curve_pen_color(plot_widget) == "#FF00FF"
+    assert _curve_fill_color(plot_widget)[0] == "#FF00FF"
+
+    # A colour set afterwards restyles the curve that is there.
+    curve = plot_widget._curve_item
+    plot_widget.set_channel_color("#00FFFF")
+    assert plot_widget._curve_item is curve
+    assert _curve_pen_color(plot_widget) == "#00FFFF"
+
+    # And it stays for the next histogram.
+    plot_widget.set_histogram(make_result(counts=np.array([4, 3])))
+    assert _curve_pen_color(plot_widget) == "#00FFFF"
+
+    plot_widget.set_channel_color(None)
+    assert _curve_pen_color(plot_widget) == HISTOGRAM_DEFAULT_CURVE_COLOR.upper()
+
+
+def test_histogram_plot_widget_fills_bright_channel_colors_more_lightly(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_result())
+
+    fill_alphas: dict[str, int] = {}
+    for color in ("#000000", "#1E90FF", "#00FFFF", "#FFFFFF"):
+        plot_widget.set_channel_color(color)
+        fill_alphas[color] = _curve_fill_color(plot_widget)[1]
+
+    assert fill_alphas["#000000"] == HISTOGRAM_CURVE_FILL_ALPHA_DARK
+    assert fill_alphas["#FFFFFF"] == HISTOGRAM_CURVE_FILL_ALPHA_LIGHT
+    assert HISTOGRAM_CURVE_FILL_ALPHA_DARK > fill_alphas["#1E90FF"] > fill_alphas["#00FFFF"]
+    assert fill_alphas["#00FFFF"] > HISTOGRAM_CURVE_FILL_ALPHA_LIGHT
 
 
 def make_wide_result(*, log_y: bool = False) -> HistogramResult:
@@ -196,11 +273,12 @@ def test_histogram_plot_widget_fits_log_counts_to_the_bars_in_view(qtbot) -> Non
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
     plot_widget.set_histogram(make_wide_result(log_y=True))
-    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, 4.0))
+    # The highest visible count leaves 0.15 decades free above it.
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, 4.15))
 
     plot_widget._view_box.setXRange(15.0, 35.0, padding=0.0)
 
-    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, 2.0))
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, np.log10(30.0) + 0.15))
     assert plot_widget._view_box.state["limits"]["yLimits"][0] == 1.0
 
 
@@ -372,20 +450,21 @@ def test_histogram_plot_widget_zooms_on_pinch(qtbot) -> None:
     assert low < 20.0 < high
 
 
-def test_histogram_plot_widget_replaces_previous_bars(qtbot) -> None:
+def test_histogram_plot_widget_replaces_previous_curve(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
     plot_widget.set_histogram(make_result())
-    first_bar_item = plot_widget._bar_item
+    first_curve_item = plot_widget._curve_item
 
     plot_widget.set_histogram(make_result(counts=np.array([4, 3, 2]), bin_edges=np.array([0.0, 1.0, 2.0, 4.0])))
 
-    assert first_bar_item is not plot_widget._bar_item
-    assert first_bar_item not in plot_widget._plot_item.items
-    assert sum(isinstance(item, pg.BarGraphItem) for item in plot_widget._plot_item.items) == 1
-    assert plot_widget._bar_item is not None
-    np.testing.assert_allclose(plot_widget._bar_item.opts["x"], np.array([0.5, 1.5, 3.0]))
-    np.testing.assert_allclose(plot_widget._bar_item.opts["width"], np.array([1.0, 1.0, 2.0]))
+    assert first_curve_item is not plot_widget._curve_item
+    assert first_curve_item not in plot_widget._plot_item.items
+    assert sum(isinstance(item, pg.PlotCurveItem) for item in plot_widget._plot_item.items) == 1
+    assert plot_widget._curve_item is not None
+    curve_x, curve_y = plot_widget._curve_item.getData()
+    np.testing.assert_allclose(curve_x, np.array([0.0, 1.0, 2.0, 4.0]))
+    np.testing.assert_allclose(curve_y, np.array([4.0, 3.0, 2.0]))
 
 
 def test_histogram_plot_widget_draws_unlabeled_percentile_markers(qtbot) -> None:
@@ -539,11 +618,17 @@ def test_histogram_plot_widget_shows_a_reset_zoom_button_while_zoomed_in(qtbot) 
     plot_widget.set_histogram(make_wide_result())
     assert button.isHidden()
 
+    plot_geometry = plot_widget._plot_widget.geometry()
     plot_widget._view_box.setXRange(20.0, 30.0, padding=0.0)
     assert not button.isHidden()
     assert button.text() == "Reset zoom"
-    assert button.geometry().right() < plot_widget.width()
-    assert button.geometry().top() > 0
+    # The button sits in the caption row, right of the caption and above the plot, which does not move.
+    caption = plot_widget.findChild(QLabel, "histogram_plot_caption")
+    assert caption is not None
+    assert button.geometry().left() > caption.geometry().right()
+    assert button.geometry().right() <= plot_widget.width()
+    assert button.geometry().bottom() < plot_widget._plot_widget.geometry().top()
+    assert plot_widget._plot_widget.geometry() == plot_geometry
 
     qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
 
@@ -555,18 +640,29 @@ def test_histogram_plot_widget_shows_a_reset_zoom_button_while_zoomed_in(qtbot) 
     assert button.isHidden()
 
 
-def test_histogram_plot_widget_applies_log_y_and_density_label(qtbot) -> None:
+def test_histogram_plot_widget_captions_the_count_axis(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
-    settings = HistogramSettings(scale="scale0", density=True, log_y=True)
+    caption = plot_widget.findChild(QLabel, "histogram_plot_caption")
+    assert caption is not None
+    assert caption.text() == "Count"
 
-    plot_widget.set_histogram(make_result(settings=settings))
+    plot_widget.set_histogram(make_result(settings=HistogramSettings(scale="scale0", density=True, log_y=True)))
 
     assert plot_widget._plot_item.ctrl.logYCheck.isChecked()
-    assert plot_widget._plot_item.getAxis("left").labelText == "Density"
+    assert caption.text() == "Density, log scale"
+    # The caption replaces the axis titles.
+    assert not plot_widget._plot_item.getAxis("left").label.isVisible()
+    assert not plot_widget._plot_item.getAxis("bottom").label.isVisible()
+
+    plot_widget.set_histogram(make_result(settings=HistogramSettings(scale="scale0", log_y=True)))
+    assert caption.text() == "Count, log scale"
+
+    plot_widget.clear_histogram()
+    assert caption.text() == "Count"
 
 
-def test_histogram_plot_widget_log_y_uses_positive_log_bar_coordinates(qtbot) -> None:
+def test_histogram_plot_widget_log_y_steps_at_log_counts_from_the_base(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
     settings = HistogramSettings(scale="scale0", log_y=True)
@@ -579,14 +675,14 @@ def test_histogram_plot_widget_log_y_uses_positive_log_bar_coordinates(qtbot) ->
         )
     )
 
-    bar_item = plot_widget._bar_item
-    assert bar_item is not None
-    np.testing.assert_allclose(bar_item.opts["x"], np.array([1.5, 2.5]))
-    np.testing.assert_allclose(bar_item.opts["width"], np.array([1.0, 1.0]))
-    np.testing.assert_allclose(bar_item.opts["y0"], np.array([1.0, 1.0]))
-    np.testing.assert_allclose(bar_item.opts["y1"], np.array([1.0, 5.0]))
-    assert bar_item.opts["height"] is None
-    np.testing.assert_allclose(plot_widget._plot_item.viewRange()[1], np.array([1.0, 5.0]))
+    curve = plot_widget._curve_item
+    assert curve is not None
+    curve_x, curve_y = curve.getData()
+    np.testing.assert_allclose(curve_x, np.array([0.0, 1.0, 2.0, 3.0]))
+    # The empty bin drops to the base: the decade of the smallest count.
+    np.testing.assert_allclose(curve_y, np.array([1.0, 1.0, 5.0]))
+    assert curve.opts["fillLevel"] == 1.0
+    np.testing.assert_allclose(plot_widget._plot_item.viewRange()[1], np.array([1.0, 5.15]))
 
 
 def test_histogram_plot_widget_log_y_switch_avoids_axis_overflow_warning(qtbot) -> None:
@@ -612,11 +708,11 @@ def test_histogram_plot_widget_log_y_switch_avoids_axis_overflow_warning(qtbot) 
     assert not any("overflow encountered in power" in str(warning.message) for warning in caught_warnings)
 
 
-def test_histogram_plot_widget_uses_scientific_y_axis_for_large_counts(qtbot) -> None:
+def test_histogram_plot_widget_labels_large_counts_with_suffixes(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
 
-    assert isinstance(plot_widget._plot_item.getAxis("left"), _ScientificYAxisItem)
+    assert isinstance(plot_widget._plot_item.getAxis("left"), _CountAxisItem)
 
     plot_widget.set_histogram(
         make_result(
@@ -626,7 +722,49 @@ def test_histogram_plot_widget_uses_scientific_y_axis_for_large_counts(qtbot) ->
     )
 
     axis = plot_widget._plot_item.getAxis("left")
-    assert axis.tickStrings([0, 100_000, 500_000], 1.0, 100_000) == ["0", "1e5", "5e5"]
+    assert axis.tickStrings([0, 100_000, 500_000], 1.0, 100_000) == ["0", "100k", "500k"]
+    assert axis.tickStrings([1_000_000, 2_500_000], 1.0, 1_500_000) == ["1M", "2.5M"]
+
+
+def test_histogram_plot_widget_labels_intensities_shortly(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    axis = plot_widget._plot_item.getAxis("bottom")
+
+    assert axis.autoSIPrefix is False
+    assert axis.tickStrings([0, 20_000, 40_000], 1.0, 20_000) == ["0", "20k", "40k"]
+    # Zero comes out of the tick spacing as a rounding error, and is still labelled zero.
+    assert axis.tickStrings([-0.1, 3 * 0.1 - 0.3, 0.1], 1.0, 0.1) == ["-0.1", "0", "0.1"]
+
+
+def test_histogram_plot_widget_spaces_intensity_labels_by_the_axis_length(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    axis = plot_widget._plot_item.getAxis("bottom")
+
+    # One step of labels only, at most one label per 50 pixels: no finer step of 1k between them.
+    assert axis.tickSpacing(0.0, 12_000.0, 340) == [(2000.0, 0.0)]
+    assert axis.tickSpacing(0.0, 12_000.0, 700) == [(1000.0, 0.0)]
+    assert axis.tickSpacing(0.0, 12_000.0, 120) == [(5000.0, 0.0)]
+    assert axis.tickSpacing(0.0, 1.0, 340) == [(0.2, 0.0)]
+    assert axis.tickSpacing(5.0, 5.0, 340) == []
+
+
+def test_histogram_plot_widget_draws_tick_labels_smaller_than_its_font(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    font = QFont(plot_widget.font())
+    font.setPointSizeF(14.0)
+
+    plot_widget.setFont(font)
+
+    for axis_name in ("bottom", "left"):
+        assert plot_widget._plot_item.getAxis(axis_name).style["tickFont"].pointSizeF() == 12.5
+
+    font.setPointSizeF(9.0)
+    plot_widget.setFont(font)
+
+    assert plot_widget._plot_item.getAxis("left").style["tickFont"].pointSizeF() == 8.0
 
 
 def test_histogram_plot_widget_uses_scientific_ticks_for_small_density_values(qtbot) -> None:
@@ -688,14 +826,14 @@ def test_histogram_plot_widget_clear_does_not_render_plot_messages(qtbot) -> Non
     plot_widget.set_histogram(make_result(settings=HistogramSettings(scale="scale0", log_y=True)))
     plot_widget.clear_histogram()
 
-    assert plot_widget._bar_item is None
+    assert plot_widget._curve_item is None
     assert not plot_widget._plot_item.ctrl.logYCheck.isChecked()
     assert plot_widget.findChild(QLabel, "histogram_plot_state_label") is None
 
     plot_widget.set_histogram(make_result(settings=HistogramSettings(scale="scale0", log_y=True)))
     plot_widget.clear_histogram()
 
-    assert plot_widget._bar_item is None
+    assert plot_widget._curve_item is None
     assert not plot_widget._plot_item.ctrl.logYCheck.isChecked()
     assert plot_widget.findChild(QLabel, "histogram_plot_state_label") is None
 
@@ -710,27 +848,58 @@ def test_histogram_plot_widget_set_contrast_limits_creates_and_updates_region(qt
     assert region is not None
     assert region in plot_widget._plot_item.items
     np.testing.assert_allclose(region.getRegion(), (0.2, 0.8))
-    assert region.brush.color().alpha() == HISTOGRAM_CONTRAST_REGION_ALPHA
-    assert region.lines[0].pen.color().name().upper() == HISTOGRAM_CONTRAST_LINE_COLOR.upper()
+    # The region is not filled: the histogram fades into the panel outside it instead.
+    assert region.brush.style() == Qt.BrushStyle.NoBrush
+    shade = plot_widget._clipped_shade
+    assert shade is not None
+    assert shade in plot_widget._plot_item.items
+    np.testing.assert_allclose(shade.limits, (0.2, 0.8))
+    shade_color = shade._brush.color()
+    assert shade_color.name().upper() == HISTOGRAM_PLOT_PANEL_COLOR.upper()
+    assert shade_color.alpha() == HISTOGRAM_CLIPPED_SHADE_ALPHA
+    for line in region.lines:
+        assert line.pen.color().name().upper() == HISTOGRAM_CONTRAST_LINE_COLOR.upper()
+        # Thin lines only, without handle markers.
+        assert line.markers == []
 
     plot_widget.set_contrast_limits((0.1, 0.9))
 
     assert plot_widget._contrast_region is region
+    assert plot_widget._clipped_shade is shade
     np.testing.assert_allclose(region.getRegion(), (0.1, 0.9))
+    np.testing.assert_allclose(shade.limits, (0.1, 0.9))
 
 
-def test_histogram_plot_widget_clear_contrast_limits_keeps_histogram_bars(qtbot) -> None:
+def test_histogram_plot_widget_clipped_shade_follows_a_dragged_contrast_limit(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
     plot_widget.set_histogram(make_result())
-    bar_item = plot_widget._bar_item
     plot_widget.set_contrast_limits((0.1, 0.9))
+    region = plot_widget._contrast_region
+    shade = plot_widget._clipped_shade
+    assert region is not None
+    assert shade is not None
+
+    region.lines[1].setValue(0.6)
+
+    np.testing.assert_allclose(shade.limits, (0.1, 0.6))
+
+
+def test_histogram_plot_widget_clear_contrast_limits_keeps_histogram_curve(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_result())
+    curve_item = plot_widget._curve_item
+    plot_widget.set_contrast_limits((0.1, 0.9))
+    shade = plot_widget._clipped_shade
 
     plot_widget.set_contrast_limits(None)
 
-    assert plot_widget._bar_item is bar_item
+    assert plot_widget._curve_item is curve_item
     assert plot_widget._contrast_region is None
-    assert bar_item in plot_widget._plot_item.items
+    assert plot_widget._clipped_shade is None
+    assert shade not in plot_widget._plot_item.items
+    assert curve_item in plot_widget._plot_item.items
 
 
 def test_histogram_plot_widget_programmatic_contrast_update_does_not_emit(qtbot) -> None:

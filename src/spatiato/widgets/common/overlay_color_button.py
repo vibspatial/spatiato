@@ -53,6 +53,8 @@ class OverlayColorButton(QPushButton):
     """Render an overlay colormap and emit accepted solid-color user intent."""
 
     color_selected = Signal(str)
+    # Emitted when the swatch shows another colour or colormap, whether the user or the code changed it.
+    displayed_color_changed = Signal()
 
     def __init__(self, color: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,12 +78,15 @@ class OverlayColorButton(QPushButton):
 
     def set_color(self, color: str) -> None:
         """Render one solid color without emitting user intent."""
+        displayed_before = (self._color, self._gradient_name)
         self._color = _normalize_hex_color(color)
         self._gradient_name = None
         label = _overlay_color_label(self._color)
         self.setAccessibleName(f"Channel color {label} {self._color}")
         self.setToolTip(format_tooltip(f"Click to choose channel color. Current color: {label} ({self._color})."))
         self._set_background_stylesheet(self._color)
+        if (self._color, self._gradient_name) != displayed_before:
+            self.displayed_color_changed.emit()
 
     def set_colormap_preview(self, name: str, colors: Sequence[str]) -> None:
         """Render a named gradient without changing the solid picker seed."""
@@ -92,10 +97,13 @@ class OverlayColorButton(QPushButton):
         sampled_colors = _sample_gradient_colors(normalized_colors)
         stop_count = len(sampled_colors)
         stops = ", ".join(f"stop: {index / (stop_count - 1):.4f} {color}" for index, color in enumerate(sampled_colors))
+        displayed_before = self._gradient_name
         self._gradient_name = name
         self.setAccessibleName(f"Channel colormap {name}")
         self.setToolTip(format_tooltip(f"Click to choose a solid channel color. Current colormap: {name}."))
         self._set_background_stylesheet(f"qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, {stops})")
+        if self._gradient_name != displayed_before:
+            self.displayed_color_changed.emit()
 
     def _set_background_stylesheet(self, background: str) -> None:
         # A style sheet's sizes are those of the box inside the border, and a style

@@ -18,6 +18,7 @@ from spatiato._app_state import get_or_create_app_state
 from spatiato.core.histogram import HistogramResult
 from spatiato.core.spatialdata import get_spatialdata_image_options_for_coordinate_system_from_sdata
 from spatiato.widgets.histogram.controller import HistogramJob, HistogramJobResult
+from spatiato.widgets.histogram.styles import HISTOGRAM_DEFAULT_CURVE_COLOR
 from spatiato.widgets.histogram.widget import HistogramWidget
 
 
@@ -310,10 +311,11 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     deferred_workers[0].emit_returned()
 
     assert "Histogram calculated." in card.status_label.text()
-    assert card.plot_widget._bar_item is not None
-    np.testing.assert_allclose(card.plot_widget._bar_item.opts["x"], np.array([0.25, 0.75]))
-    # Log counts by default: the bars end at log10 of the counts.
-    np.testing.assert_allclose(card.plot_widget._bar_item.opts["y1"], np.log10([2.0, 1.0]))
+    assert card.plot_widget._curve_item is not None
+    curve_x, curve_y = card.plot_widget._curve_item.getData()
+    np.testing.assert_allclose(curve_x, np.array([0.0, 0.5, 1.0]))
+    # Log counts by default: the curve steps at log10 of the counts.
+    np.testing.assert_allclose(curve_y, np.log10([2.0, 1.0]))
 
 
 def test_histogram_widget_channel_selector_uses_persistent_substring_completion(
@@ -537,8 +539,8 @@ def test_histogram_widget_reuses_current_result_and_resets_plot_on_repeated_show
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
     deferred_workers[0].emit_returned()
-    first_bar_item = card.plot_widget._bar_item
-    assert first_bar_item is not None
+    first_curve_item = card.plot_widget._curve_item
+    assert first_curve_item is not None
     card.plot_widget.reset_view = lambda: reset_view_calls.append(True)  # type: ignore[method-assign]
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
@@ -546,7 +548,7 @@ def test_histogram_widget_reuses_current_result_and_resets_plot_on_repeated_show
     assert len(deferred_workers) == 1
     assert reset_view_calls == [True]
     assert "Histogram calculated." in card.status_label.text()
-    assert card.plot_widget._bar_item is first_bar_item
+    assert card.plot_widget._curve_item is first_curve_item
 
 
 def test_histogram_widget_reset_settings_does_not_refit_current_histogram(
@@ -961,6 +963,56 @@ def test_histogram_widget_shared_row_syncs_visibility_and_colormap_bidirectional
     assert "qlineargradient" in row.color_button.styleSheet()
 
 
+def _card_curve_color(card) -> str:
+    curve = card.plot_widget._curve_item
+    assert curve is not None
+    return curve.opts["pen"].color().name().upper()
+
+
+def test_histogram_widget_draws_the_histogram_in_the_pending_channel_color(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = LayerListDummyViewer()
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+
+    # The channel is not loaded: the histogram takes the colour the channel would load in.
+    assert card.overlay_row is None
+    assert _card_curve_color(card) == card.overlay_color_button.current_color
+
+    # What the colour picker does once the user picks a colour.
+    card.overlay_color_button.set_color("#FF5050")
+
+    assert _card_curve_color(card) == "#FF5050"
+
+
+def test_histogram_widget_draws_the_histogram_in_the_loaded_layer_color(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer()
+    layer.colormap = "#ABCDEF"
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+
+    assert card.overlay_row is not None
+    assert _card_curve_color(card) == "#ABCDEF"
+
+    layer.colormap = "#123456"
+
+    assert _card_curve_color(card) == "#123456"
+
+    # A colormap of many colours has no single colour for the histogram to take.
+    layer.colormap = "viridis"
+
+    assert _card_curve_color(card) == HISTOGRAM_DEFAULT_CURVE_COLOR.upper()
+
+    # Once the layer is gone, the histogram takes the pending swatch's colour again.
+    viewer.layers.remove(layer)
+
+    assert card.overlay_row is None
+    assert _card_curve_color(card) == card.overlay_color_button.current_color
+
+
 def test_histogram_widget_shared_row_skips_equal_property_assignments(
     qtbot,
     sdata_blobs: SpatialData,
@@ -1262,7 +1314,7 @@ def test_histogram_widget_disables_contrast_sync_for_duplicate_overlay_layers(
     calculate_card(widget, qtbot, card)
 
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is not None
+    assert card.plot_widget._curve_item is not None
     assert "multiple matching overlay layers" in card.status_label.text()
 
 
@@ -1339,7 +1391,7 @@ def test_histogram_widget_layer_removal_clears_contrast_sync_without_clearing_hi
 
     assert card.contrast_sync_state is None
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is not None
+    assert card.plot_widget._curve_item is not None
     assert "open this image in overlay mode" in card.status_label.text()
 
 
@@ -1355,5 +1407,5 @@ def test_histogram_widget_settings_change_clears_contrast_sync(qtbot, sdata_blob
 
     assert card.contrast_sync_state is None
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is None
+    assert card.plot_widget._curve_item is None
     assert "Target or settings changed. Calculate again." in card.status_label.text()

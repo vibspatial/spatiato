@@ -446,6 +446,9 @@ class HistogramWidget(QWidget):
         overlay_color_button = OverlayColorButton(DEFAULT_OVERLAY_COLORS[0])
         overlay_color_button.setObjectName(f"histogram_overlay_color_button_{card_id}")
         overlay_color_button.setEnabled(False)
+        overlay_color_button.displayed_color_changed.connect(
+            lambda current_card_id=card_id: self._on_card_swatch_changed(current_card_id)
+        )
 
         load_overlay_button = QPushButton("Load in viewer")
         load_overlay_button.setObjectName(f"histogram_load_overlay_button_{card_id}")
@@ -686,6 +689,7 @@ class HistogramWidget(QWidget):
             reset_settings_button=reset_settings_button,
         )
         self._refresh_settings_summary(histogram_card)
+        self._refresh_card_plot_color(histogram_card)
         return histogram_card
 
     def _create_combo(self, object_name: str, *, placeholder: str) -> CompactComboBox:
@@ -1199,8 +1203,12 @@ class HistogramWidget(QWidget):
                         binding,
                     )
                 )
+                row.color_button.displayed_color_changed.connect(
+                    partial(self._on_card_swatch_changed, histogram_card.card_id)
+                )
                 histogram_card.overlay_row = row
                 histogram_card.viewer_controls_layout.addWidget(row)
+                self._refresh_card_plot_color(histogram_card)
 
             histogram_card.pending_overlay_controls.setVisible(False)
             histogram_card.overlay_state_label.setVisible(False)
@@ -1235,6 +1243,22 @@ class HistogramWidget(QWidget):
         row.dispose()
         histogram_card.viewer_controls_layout.removeWidget(row)
         row.deleteLater()
+        self._refresh_card_plot_color(histogram_card)
+
+    def _on_card_swatch_changed(self, card_id: str) -> None:
+        histogram_card = self._cards.get(card_id)
+        if histogram_card is None:
+            return
+
+        self._refresh_card_plot_color(histogram_card)
+
+    def _refresh_card_plot_color(self, histogram_card: _HistogramCard) -> None:
+        """Draw the histogram in its channel's colour: the loaded layer's, else the colour it would load in."""
+        row = histogram_card.overlay_row
+        swatch = histogram_card.overlay_color_button if row is None else row.color_button
+        # A layer shown with a multi-colour colormap, such as viridis, has no single colour.
+        color = None if swatch.gradient_name is not None else swatch.current_color
+        histogram_card.plot_widget.set_channel_color(color)
 
     def _card_row_matches_current_target(self, histogram_card: _HistogramCard) -> bool:
         row = histogram_card.overlay_row
