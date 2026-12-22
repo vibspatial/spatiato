@@ -65,7 +65,7 @@ These rules apply to every widget in the cleanup:
    (see Open Questions).
 5. **Forms fill the width.** A `QFormLayout` uses `AllNonFixedFieldsGrow`. On
    macOS, `FieldsStayAtSizeHint` centers the form and leaves the fields
-   narrow. The exception is the Histogram settings form: its fields have a
+   narrow. The exception is the Histogram settings form: its fields share one
    fixed width on purpose (`_set_compact_setting_control`), so it keeps
    `FieldsStayAtSizeHint`.
 6. **Long forms have sections**, with the Viewer's small muted section heading
@@ -231,6 +231,11 @@ system, and that list grows the same way.
   "Not in viewer … Load" row (`_LoadLayerRow` in `common/layer_row.py`).
 - **Repeated card text.** "Histogram calculated" is both the card title and
   its first line.
+- **A bins box unlike the fields around it.** The Bins spin box in the
+  settings form had − / + buttons at its ends, with the number centered
+  between them, while the fields below it are plain text fields. A step of one
+  bin is of no use at 256 bins. The settings fields also had three widths
+  (Scale 150, Bins 96, the others 112), so their right edges did not line up.
 - **Main action:** "Show histogram". "Sync contrast limits" stays secondary.
 
 ## Plan
@@ -257,9 +262,13 @@ renders on macOS.
    section headings; two-column feature grid with All / None; one place for
    the "choose an image" message; one card when the batch is ready; a filter
    field over the coordinate system checkboxes, for long lists.
-5. **Image Histogram.** Card title row; "Add histogram"; empty plot state; the
-   "Not in viewer … Load" row; one-line card text; the channel field becomes
-   a `SearchableChoiceInput`, as the coordinate system field.
+5. **Image Histogram.** Card title row; empty plot state; the "Not in viewer
+   … Load" row; one-line card text. Done so far:
+   - A full-width "Add histogram" button with a plus icon, above the cards.
+   - The image and channel fields are `SearchableChoiceInput`s, as the
+     coordinate system field.
+   - The bins box is a plain number field without − / + buttons, and every
+     field in the settings form has the same width.
 
 ## Checking The Result
 
