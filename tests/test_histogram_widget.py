@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Image
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QComboBox, QCompleter, QLabel, QWidget
+from qtpy.QtWidgets import QComboBox, QLabel, QWidget
 from spatialdata import SpatialData
 
 import spatiato.core.histogram as histogram_module
@@ -85,10 +86,6 @@ class _DeferredWorker(QObject):
         self.finished.emit()
 
 
-def combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
-
-
 def set_combo_data(combo: QComboBox, data: str) -> None:
     for index in range(combo.count()):
         if combo.itemData(index) == data:
@@ -98,9 +95,8 @@ def set_combo_data(combo: QComboBox, data: str) -> None:
 
 
 def accept_channel(card, channel_name: str) -> None:
-    card.channel_search_input.setText(channel_name)
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == channel_name
+    choose(card.channel_input, channel_name)
+    assert card.channel_input.value() == channel_name
 
 
 def tooltip_text(widget) -> str:
@@ -125,7 +121,7 @@ def make_widget_with_viewer_and_sdata(qtbot, viewer: object, sdata: SpatialData)
 def add_valid_histogram_card(widget: HistogramWidget) -> tuple[str, object]:
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     accept_channel(card, "0")
     return card_id, card
 
@@ -293,8 +289,8 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     widget._histogram_controller._create_histogram_worker = capture_worker  # type: ignore[method-assign]
 
     assert card.coordinate_system_input.value() == "global"
-    assert combo_texts(card.image_combo) == ["blobs_image", "blobs_multiscale_image"]
-    assert card.channel_names == ("0", "1", "2")
+    assert card.image_input.choices() == ("blobs_image", "blobs_multiscale_image")
+    assert card.channel_input.choices() == ("0", "1", "2")
     assert card.calculate_button.isEnabled()
     assert card.calculate_button.styleSheet() == histogram_widget_module.MAIN_ACTION_BUTTON_STYLESHEET
     assert not card.sync_percentiles_button.isEnabled()
@@ -334,29 +330,17 @@ def test_histogram_widget_channel_selector_uses_persistent_substring_completion(
     widget = make_widget_with_sdata(qtbot, sdata_blobs)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
 
-    completer = card.channel_search_input.completer()
-    assert completer is not None
-    assert completer.completionMode() == QCompleter.CompletionMode.PopupCompletion
-    assert completer.caseSensitivity() == Qt.CaseSensitivity.CaseInsensitive
-    assert completer.filterMode() == Qt.MatchFlag.MatchContains
-    assert completer.maxVisibleItems() == 10
-    assert card.channel_search_input._show_completion_popup_on_entry is True
-
+    completer = card.channel_input.completer()
     completer.setCompletionPrefix("ap")
     assert completer.completionCount() == 1
     assert completer.currentCompletion() == "DAPI"
 
-    monkeypatch.setattr(
-        card.channel_search_input,
-        "clear_after_accepted_completion",
-        lambda _text: pytest.fail("Histogram selections must remain visible."),
-    )
     completer.activated[str].emit("DAPI")
 
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
 
 def test_histogram_widget_channel_target_changes_only_after_valid_acceptance(
@@ -373,33 +357,33 @@ def test_histogram_widget_channel_target_changes_only_after_valid_acceptance(
     widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     accept_channel(card, "DAPI")
 
-    card.channel_search_input.setText("CD3")
+    card.channel_input.setText("CD3")
     resolution = widget._resolve_card_target(card)
 
     assert resolution.message is None
     assert resolution.target is not None
     assert resolution.target.channel_name == "DAPI"
 
-    card.channel_search_input.editingFinished.emit()
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.editingFinished.emit()
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("unknown")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.setText("unknown")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("DaPi")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.setText("DaPi")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("cd3")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "CD3"
-    assert card.channel_search_input.text() == "CD3"
+    card.channel_input.setText("cd3")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "CD3"
+    assert card.channel_input.text() == "CD3"
     assert list(viewer.layers) == []
 
 
@@ -412,7 +396,7 @@ def test_histogram_widget_passes_selected_multiscale_scale_to_controller_job(
     widget = make_widget_with_sdata(qtbot, sdata_blobs)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     accept_channel(card, "0")
     set_combo_data(card.scale_combo, "scale1")
 
@@ -443,7 +427,7 @@ def test_histogram_widget_selects_automatic_multiscale_default_and_passes_it_to_
     monkeypatch.setattr(histogram_module, "HISTOGRAM_AUTO_SCALE_MAX_SPATIAL_SAMPLES", 256 * 256)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
 
     assert card.scale_combo.currentData() == "scale1"
 
@@ -467,7 +451,7 @@ def test_histogram_widget_preserves_manual_scale_until_image_change_or_reset(
     monkeypatch.setattr(histogram_module, "HISTOGRAM_AUTO_SCALE_MAX_SPATIAL_SAMPLES", 256 * 256)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     assert card.scale_combo.currentData() == "scale1"
 
     set_combo_data(card.scale_combo, "scale2")
@@ -478,10 +462,10 @@ def test_histogram_widget_preserves_manual_scale_until_image_change_or_reset(
     assert card.scale_combo.currentData() == "scale1"
 
     set_combo_data(card.scale_combo, "scale2")
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     assert card.scale_combo.currentData() == "scale0"
 
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     assert card.scale_combo.currentData() == "scale1"
     assert widget._histogram_controller.result_for_card(card_id) is None
 
@@ -499,7 +483,7 @@ def test_histogram_widget_reports_automatic_scale_resolution_error(
     monkeypatch.setattr(histogram_widget_module, "resolve_default_histogram_scale", reject_image)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
 
     assert card.scale_combo.currentIndex() == -1
     assert not card.scale_combo.isEnabled()
@@ -598,9 +582,9 @@ def test_histogram_widget_refresh_preserves_valid_target_and_clears_invalid_down
 
     widget._on_sdata_changed(sdata_blobs)
 
-    assert card.image_combo.currentData() == "blobs_image"
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert card.image_input.value() == "blobs_image"
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
 
     monkeypatch.setattr(
         histogram_widget_module,
@@ -617,9 +601,9 @@ def test_histogram_widget_refresh_preserves_valid_target_and_clears_invalid_down
 
     widget._on_sdata_changed(sdata_blobs)
 
-    assert card.image_combo.currentIndex() == -1
-    assert card.accepted_channel_name is None
-    assert card.channel_search_input.text() == ""
+    assert card.image_input.value() is None
+    assert card.channel_input.value() is None
+    assert card.channel_input.text() == ""
     assert not card.calculate_button.isEnabled()
 
 
@@ -633,10 +617,10 @@ def test_histogram_widget_rejects_images_without_channel_names(
 
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
 
-    assert card.channel_names == ()
-    assert not card.channel_search_input.isEnabled()
+    assert card.channel_input.choices() == ()
+    assert not card.channel_input.isEnabled()
     assert not card.calculate_button.isEnabled()
     assert "does not expose channel names" in card.status_label.text()
 
@@ -1067,8 +1051,8 @@ def test_histogram_widget_shared_row_removes_only_its_overlay_and_returns_to_pen
     assert list(viewer.layers) == [sibling_layer]
     assert card.overlay_row is None
     assert not card.pending_overlay_controls.isHidden()
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
     assert "Overlay removed from viewer." in card.status_label.text()
 
@@ -1089,8 +1073,8 @@ def test_histogram_widget_napari_removal_returns_live_row_to_pending(
 
     assert card.overlay_row is None
     assert not card.pending_overlay_controls.isHidden()
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
 
 
