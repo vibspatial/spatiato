@@ -9,7 +9,7 @@ from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Image
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QComboBox, QLabel, QWidget
+from qtpy.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QSizePolicy, QWidget
 from spatialdata import SpatialData
 
 import spatiato.core.histogram as histogram_module
@@ -211,16 +211,13 @@ def test_histogram_widget_instantiates_without_viewer(qtbot) -> None:
     assert widget.app_state.sdata is None
     assert widget.card_count == 0
     assert not widget.empty_state_label.isHidden()
-    assert widget.add_button.text() == "Add"
+    assert widget.add_button.text() == "Add histogram"
+    assert not widget.add_button.icon().isNull()
+    assert widget.add_button.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
     assert widget.findChild(QLabel, "histogram_header_logo") is not None
     assert widget.findChild(QLabel, "histogram_title") is None
-    action_row = widget.findChild(QWidget, "histogram_add_action_row")
-    assert action_row is not None
-    assert action_row.layout().itemAt(0).widget() is widget.add_button
-    assert action_row.layout().itemAt(1).spacerItem() is not None
-    assert widget.scroll_content.layout().indexOf(action_row) < widget.scroll_content.layout().indexOf(
-        widget.cards_container
-    )
+    content_layout = widget.scroll_content.layout()
+    assert content_layout.indexOf(widget.add_button) < content_layout.indexOf(widget.cards_container)
 
 
 def test_histogram_widget_attaches_to_shared_app_state(qtbot) -> None:
@@ -699,9 +696,19 @@ def test_histogram_widget_settings_panel_stays_compact_at_dock_width(qtbot, sdat
     assert "min-height: 26px" in card.settings_toggle.styleSheet()
     assert "padding: 3px 10px" in card.settings_toggle.styleSheet()
     assert card.settings_panel.sizeHint().width() <= 340
-    assert card.scale_combo.maximumWidth() == 150
-    assert card.value_range_low_edit.maximumWidth() == 112
-    assert card.value_range_high_edit.maximumWidth() == 112
+
+    widget.show()
+    qtbot.waitExposed(widget)
+    for control in (
+        card.scale_combo,
+        card.bins_spin,
+        card.value_range_low_edit,
+        card.value_range_high_edit,
+        card.percentile_min_edit,
+        card.percentile_max_edit,
+    ):
+        assert control.width() == 112
+    assert card.bins_spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
 
 
 def test_histogram_widget_invalid_optional_settings_disable_calculate(qtbot, sdata_blobs: SpatialData) -> None:

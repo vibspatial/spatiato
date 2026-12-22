@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from qtpy.QtCore import QSignalBlocker, QSize, Qt
 from qtpy.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QFormLayout,
     QFrame,
@@ -41,7 +42,13 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS
-from spatiato.widgets.common.icons import DISCLOSURE_CHEVRON_SIZE, create_disclosure_chevron_icon, create_header_logo
+from spatiato.widgets.common.icons import (
+    DISCLOSURE_CHEVRON_SIZE,
+    PLUS_ICON_SIZE,
+    create_disclosure_chevron_icon,
+    create_header_logo,
+    create_plus_icon,
+)
 from spatiato.widgets.common.image_layer_row import (
     _binding_channel_index,
     _binding_channel_name,
@@ -130,9 +137,8 @@ _EMPTY_STATE_STYLESHEET = (
     "border-radius: 8px; "
     "padding: 12px;"
 )
-_SETTING_SCALE_CONTROL_WIDTH = 150
-_SETTING_NUMERIC_CONTROL_WIDTH = 112
-_SETTING_BINS_CONTROL_WIDTH = 96
+# One width for every field in the settings form, so that their right edges line up.
+_SETTING_CONTROL_WIDTH = 112
 _DEFAULT_SCALE = "scale0"
 _DEFAULT_SETTINGS = HistogramSettings()
 
@@ -300,18 +306,14 @@ class HistogramWidget(QWidget):
 
         header_logo = create_header_logo("histogram_header_logo")
 
-        action_row = QWidget()
-        action_row.setObjectName("histogram_add_action_row")
-        action_layout = QHBoxLayout(action_row)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.setSpacing(8)
-        self.add_button = QPushButton("Add")
+        self.add_button = QPushButton("Add histogram")
         self.add_button.setObjectName("histogram_add_button")
+        self.add_button.setIcon(create_plus_icon())
+        self.add_button.setIconSize(QSize(PLUS_ICON_SIZE, PLUS_ICON_SIZE))
         self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
+        self.add_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.add_button.clicked.connect(self.add_histogram_card)
-        action_layout.addWidget(self.add_button)
-        action_layout.addStretch(1)
 
         self.empty_state_label = QLabel("No histograms")
         self.empty_state_label.setObjectName("histogram_empty_state")
@@ -328,7 +330,7 @@ class HistogramWidget(QWidget):
         self.cards_layout.setSpacing(10)
 
         content_layout.addWidget(header_logo)
-        content_layout.addWidget(action_row)
+        content_layout.addWidget(self.add_button)
         content_layout.addWidget(self.empty_state_label)
         content_layout.addWidget(self.cards_container)
         content_layout.addStretch(1)
@@ -513,7 +515,7 @@ class HistogramWidget(QWidget):
         settings_layout.setVerticalSpacing(8)
 
         scale_combo = self._create_combo(f"histogram_scale_combo_{card_id}", placeholder=_DEFAULT_SCALE)
-        self._set_compact_setting_control(scale_combo, _SETTING_SCALE_CONTROL_WIDTH)
+        self._set_compact_setting_control(scale_combo, _SETTING_CONTROL_WIDTH)
         scale_combo.currentIndexChanged.connect(
             lambda _index, current_card_id=card_id: self._on_card_target_or_settings_changed(current_card_id)
         )
@@ -523,10 +525,20 @@ class HistogramWidget(QWidget):
         bins_spin.setRange(1, 1_000_000)
         bins_spin.setValue(_DEFAULT_SETTINGS.bins)
         bins_spin.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self._set_compact_setting_control(bins_spin, _SETTING_BINS_CONTROL_WIDTH)
+        # A plain number field, as the fields below it: steps of one bin are of no use, and the
+        # keyboard arrows and the scroll wheel still step the value.
+        bins_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         bins_spin.valueChanged.connect(
             lambda _value, current_card_id=card_id: self._on_card_target_or_settings_changed(current_card_id)
         )
+        # napari's style sheet gives spin boxes a minimum width, which Qt sets again each time the
+        # style is applied, over a fixed width. The box therefore fills a holder of the column's width.
+        bins_field = QWidget()
+        bins_field.setObjectName(f"histogram_bins_field_{card_id}")
+        self._set_compact_setting_control(bins_field, _SETTING_CONTROL_WIDTH)
+        bins_field_layout = QHBoxLayout(bins_field)
+        bins_field_layout.setContentsMargins(0, 0, 0, 0)
+        bins_field_layout.addWidget(bins_spin)
 
         value_range_low_edit = self._create_line_edit(f"histogram_value_range_low_edit_{card_id}", "auto")
         value_range_high_edit = self._create_line_edit(f"histogram_value_range_high_edit_{card_id}", "auto")
@@ -538,7 +550,7 @@ class HistogramWidget(QWidget):
             percentile_min_edit,
             percentile_max_edit,
         ):
-            self._set_compact_setting_control(numeric_edit, _SETTING_NUMERIC_CONTROL_WIDTH)
+            self._set_compact_setting_control(numeric_edit, _SETTING_CONTROL_WIDTH)
 
         density_checkbox = self._create_checkbox(f"histogram_density_checkbox_{card_id}", "Density")
         exclude_nan_checkbox = self._create_checkbox(f"histogram_exclude_nan_checkbox_{card_id}", "Exclude NaN")
@@ -580,7 +592,7 @@ class HistogramWidget(QWidget):
         )
 
         settings_layout.addRow(create_form_label("Scale"), scale_combo)
-        settings_layout.addRow(create_form_label("Bins"), bins_spin)
+        settings_layout.addRow(create_form_label("Bins"), bins_field)
         settings_layout.addRow(create_form_label("Range min"), value_range_low_edit)
         settings_layout.addRow(create_form_label("Range max"), value_range_high_edit)
         settings_layout.addRow(create_form_label("Percentile min"), percentile_min_edit)
@@ -689,8 +701,9 @@ class HistogramWidget(QWidget):
 
     @staticmethod
     def _set_compact_setting_control(widget: QWidget, width: int) -> None:
-        widget.setMinimumWidth(0)
-        widget.setMaximumWidth(width)
+        # An exact width, so that a field with a narrower size hint, such as the bins holder, still
+        # ends with the others.
+        widget.setFixedWidth(width)
         widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def _create_checkbox(self, object_name: str, text: str) -> QCheckBox:

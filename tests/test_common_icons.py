@@ -1,5 +1,22 @@
 from spatiato._resources import get_logo_path
-from spatiato.widgets.common.icons import HEADER_LOGO_WIDTH, LOGO_NAVY_COLOR, create_header_logo
+from spatiato.widgets.common.icons import (
+    HEADER_LOGO_WIDTH,
+    LOGO_NAVY_COLOR,
+    PLUS_ICON_SIZE,
+    create_header_logo,
+    create_plus_icon,
+)
+
+
+def test_create_plus_icon_paints_at_its_size(qtbot) -> None:
+    icon = create_plus_icon()
+
+    assert not icon.isNull()
+    pixmap = icon.pixmap(PLUS_ICON_SIZE, PLUS_ICON_SIZE)
+    image = pixmap.toImage()
+    middle = PLUS_ICON_SIZE // 2
+    assert image.pixelColor(middle, middle).alpha() > 0
+    assert image.pixelColor(0, 0).alpha() == 0
 
 
 def test_create_header_logo_shows_packaged_logo_at_header_width(qtbot) -> None:

@@ -11,6 +11,7 @@ from spatiato._resources import get_logo_path
 from spatiato.widgets.common.theme import WIDGET_SURFACE_COLOR, WIDGET_TEXT_COLOR, WIDGET_WARNING_TEXT_COLOR
 
 DISCLOSURE_CHEVRON_SIZE = 14
+PLUS_ICON_SIZE = 14
 VISIBILITY_EYE_ICON_SIZE = 16
 WARNING_ICON_SIZE = 16
 HEADER_LOGO_WIDTH = 220
@@ -36,6 +37,26 @@ def create_disclosure_chevron_icon(*, expanded: bool, color: str = WIDGET_TEXT_C
     else:
         painter.drawLine(QPointF(5.0, 3.5), QPointF(8.5, 7.0))
         painter.drawLine(QPointF(8.5, 7.0), QPointF(5.0, 10.5))
+
+    painter.end()
+    return QIcon(pixmap)
+
+
+def create_plus_icon(*, color: str = WIDGET_TEXT_COLOR) -> QIcon:
+    """Return a plus sign, for a button that adds an item."""
+    pixmap = QPixmap(PLUS_ICON_SIZE, PLUS_ICON_SIZE)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(2.0)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+
+    middle = PLUS_ICON_SIZE / 2
+    painter.drawLine(QPointF(middle, 2.5), QPointF(middle, PLUS_ICON_SIZE - 2.5))
+    painter.drawLine(QPointF(2.5, middle), QPointF(PLUS_ICON_SIZE - 2.5, middle))
 
     painter.end()
     return QIcon(pixmap)
