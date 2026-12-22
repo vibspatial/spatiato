@@ -303,6 +303,7 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     assert captured_jobs[0].settings.bins == 256
     assert captured_jobs[0].settings.scale == "scale0"
     assert captured_jobs[0].settings.percentiles == ()
+    assert captured_jobs[0].settings.log_y is True
     assert deferred_workers[0].started is True
     assert "Calculating histogram." in card.status_label.text()
 
@@ -311,7 +312,8 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     assert "Histogram calculated." in card.status_label.text()
     assert card.plot_widget._bar_item is not None
     np.testing.assert_allclose(card.plot_widget._bar_item.opts["x"], np.array([0.25, 0.75]))
-    np.testing.assert_allclose(card.plot_widget._bar_item.opts["height"], np.array([2.0, 1.0]))
+    # Log counts by default: the bars end at log10 of the counts.
+    np.testing.assert_allclose(card.plot_widget._bar_item.opts["y1"], np.log10([2.0, 1.0]))
 
 
 def test_histogram_widget_channel_selector_uses_persistent_substring_completion(
@@ -642,7 +644,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     first_card.percentile_max_edit.setText("99")
     first_card.density_checkbox.setChecked(True)
     first_card.exclude_zeros_checkbox.setChecked(True)
-    first_card.log_y_checkbox.setChecked(True)
+    first_card.log_y_checkbox.setChecked(False)
     second_card.bins_spin.setValue(128)
 
     first_settings = widget._build_settings(first_card)
@@ -653,16 +655,17 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     assert first_settings.percentiles == (1.0, 99.0)
     assert first_settings.density is True
     assert first_settings.exclude_zeros is True
-    assert first_settings.log_y is True
+    assert first_settings.log_y is False
     assert second_settings.bins == 128
     assert second_settings.value_range is None
     assert second_settings.percentiles == ()
+    assert second_settings.log_y is True
     first_settings_tooltip = tooltip_text(first_card.settings_toggle)
     assert first_card.settings_toggle.text() == "Histogram settings"
     assert "value_range: (0.1, 0.9)" in first_settings_tooltip
     assert "density: True" in first_settings_tooltip
     assert "exclude_zeros: True" in first_settings_tooltip
-    assert "log_y: True" in first_settings_tooltip
+    assert "log_y: False" in first_settings_tooltip
     assert "percentiles: 1, 99" in first_settings_tooltip
 
     first_card.reset_settings_button.click()
@@ -673,7 +676,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     assert reset_settings.percentiles == ()
     assert reset_settings.density is False
     assert reset_settings.exclude_zeros is False
-    assert reset_settings.log_y is False
+    assert reset_settings.log_y is True
     assert reset_settings.scale == "scale0"
     second_settings = widget._build_settings(second_card)
     assert second_settings.bins == 128

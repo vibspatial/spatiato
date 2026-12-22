@@ -140,7 +140,9 @@ _EMPTY_STATE_STYLESHEET = (
 # One width for every field in the settings form, so that their right edges line up.
 _SETTING_CONTROL_WIDTH = 112
 _DEFAULT_SCALE = "scale0"
-_DEFAULT_SETTINGS = HistogramSettings()
+# Log counts by default: the background peak of an image dominates a linear count axis and hides
+# the bright tail, where the upper contrast limit goes.
+_DEFAULT_SETTINGS = HistogramSettings(log_y=True)
 
 
 @dataclass
@@ -557,6 +559,7 @@ class HistogramWidget(QWidget):
         exclude_nan_checkbox.setChecked(_DEFAULT_SETTINGS.exclude_nan)
         exclude_zeros_checkbox = self._create_checkbox(f"histogram_exclude_zeros_checkbox_{card_id}", "Exclude zeros")
         log_y_checkbox = self._create_checkbox(f"histogram_log_y_checkbox_{card_id}", "Log scale")
+        log_y_checkbox.setChecked(_DEFAULT_SETTINGS.log_y)
         checkbox_panel = QWidget()
         checkbox_panel.setObjectName(f"histogram_filter_panel_{card_id}")
         checkbox_panel.setStyleSheet(_SETTINGS_PANEL_STYLESHEET)
