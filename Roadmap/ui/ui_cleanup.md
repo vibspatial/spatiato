@@ -291,8 +291,8 @@ renders on macOS.
    - Double-clicking the plot, or the "Reset zoom" button that shows while
      zoomed in, brings back the whole histogram.
    - The histogram is one filled step curve in the channel's colour: the
-     loaded layer's colour, else the colour of the swatch next to "Load in
-     viewer". A gray colormap gives white; a colormap of many colours, such as
+     loaded layer's colour, else the colour of the swatch in the "Not in viewer"
+     row. A gray colormap gives white; a colormap of many colours, such as
      viridis, has no single colour and gets the default blue. Bright colours
      get a lighter fill than dark ones, so that both look about as strong.
    - The plot, with its caption and axes, is a dark rounded panel inset in the
@@ -312,6 +312,12 @@ renders on macOS.
      log count axis labels every decade for up to eight decades, and every
      second or third decade beyond. The grid is horizontal only, and on a log
      scale the count axis ends just above the highest visible count.
+   - A channel that is not loaded shows the Viewer's "Not in viewer … Load"
+     row (`_LoadLayerRow`), with the colour it will load in just before "Load",
+     in place of a "Load in viewer" button. Once loaded, its layer row takes the
+     row's place, with the channel name where "Not in viewer" was. As in the
+     Viewer, a click on that row makes the layer napari's active layer, and the
+     row of the active layer is highlighted.
 
 ## Checking The Result
 
