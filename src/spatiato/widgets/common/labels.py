@@ -32,6 +32,9 @@ class _ElidedLabel(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._update_elided_text()
 
+    def full_text(self) -> str:
+        return self._full_text
+
     def set_full_text(self, text: str) -> None:
         self._full_text = text
         self._update_elided_text()

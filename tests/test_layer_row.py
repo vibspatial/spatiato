@@ -55,12 +55,12 @@ def _make_row(binding: BaseLayerBinding) -> _LayerRow:
     return _LayerRow(binding, display_label="cells", accessibility_label="layer cells")
 
 
-def _layout_widgets(row: _LayerRow) -> list[object]:
+def _layout_widgets(row: QWidget) -> list[object]:
     layout = row.layout()
     return [layout.itemAt(index).widget() for index in range(layout.count())]
 
 
-def _tab_order(row: _LayerRow, widgets: list[QWidget]) -> list[QWidget]:
+def _tab_order(row: QWidget, widgets: list[QWidget]) -> list[QWidget]:
     """Return `widgets` in the order the Tab key reaches them, following the row's focus chain."""
     order = []
     widget = row.nextInFocusChain()
@@ -364,7 +364,8 @@ def test_load_layer_row_asks_to_load_the_layer_it_names(qtbot) -> None:
     row.load_button.click()
 
     assert requests == ["load"]
-    assert row.status_label.text() == "Not in viewer"
+    assert row.status_label.full_text() == "Not in viewer"
+    assert row.status_label.accessibleName() == "Not in viewer"
     assert row.load_button.text() == "Load"
     assert row.load_button.accessibleName() == "Load labels layer cells in viewer"
     assert "Load labels layer cells in viewer" in row.load_button.toolTip()
@@ -381,3 +382,29 @@ def test_load_layer_row_has_the_height_and_label_position_of_a_layer_row(qtbot) 
 
     assert load_row.sizeHint().height() == layer_row.sizeHint().height()
     assert load_row.status_label.x() == layer_row.layer_label.x()
+
+
+def test_load_layer_row_without_eye_slot_starts_its_text_at_its_left_margin(qtbot) -> None:
+    row = _LoadLayerRow(accessibility_label="channel 0", reserve_eye_slot=False)
+    qtbot.addWidget(row)
+    row.show()
+    qtbot.waitExposed(row)
+
+    assert row.status_label.x() == row.layout().contentsMargins().left()
+
+
+def test_load_layer_row_puts_its_controls_between_its_text_and_load(qtbot) -> None:
+    color_control = QCheckBox("Color")
+    other_control = QCheckBox("Other")
+    row = _LoadLayerRow(accessibility_label="channel 0", controls=(color_control, other_control))
+    qtbot.addWidget(row)
+    row.show()
+    qtbot.waitExposed(row)
+
+    widgets = [row.status_label, color_control, other_control, row.load_button]
+    left_edges = [widget.mapTo(row, QPoint(0, 0)).x() for widget in widgets]
+    assert left_edges == sorted(left_edges)
+    assert len(set(left_edges)) == len(left_edges)
+    # The Tab key goes through the controls in the order given, then to "Load".
+    focusable_widgets = [color_control, other_control, row.load_button]
+    assert _tab_order(row, focusable_widgets) == focusable_widgets

@@ -2057,7 +2057,7 @@ def test_viewer_widget_image_mode_segments_are_mutually_exclusive(qtbot, sdata_b
     assert not image_card.channel_panel.isHidden()
     assert image_card.channel_section_label.text() == "Channels"
     assert image_card.stack_load_button.text() == "Load"
-    assert image_card.stack_load_row.status_label.text() == "Stack not in viewer"
+    assert image_card.stack_load_row.status_label.full_text() == "Stack not in viewer"
     assert not image_card.stack_load_row.isVisibleTo(image_card)
     assert not hasattr(image_card, "add_update_button")
     assert not hasattr(image_card, "add_update_requested")

@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
+from napari.components import ViewerModel
 from napari.layers import Image
+from napari.utils._proxies import PublicOnlyProxy
 from qtpy.QtCore import QObject, Qt, Signal
 from qtpy.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QSizePolicy, QWidget
 from spatialdata import SpatialData
@@ -17,7 +19,9 @@ import spatiato.widgets.histogram.widget as histogram_widget_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato.core.histogram import HistogramResult
 from spatiato.core.spatialdata import get_spatialdata_image_options_for_coordinate_system_from_sdata
+from spatiato.widgets.common.layer_row import _LoadLayerRow
 from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.histogram.controller import HistogramJob, HistogramJobResult
 from spatiato.widgets.histogram.styles import HISTOGRAM_DEFAULT_CURVE_COLOR
 from spatiato.widgets.histogram.widget import HistogramWidget
@@ -258,7 +262,18 @@ def test_histogram_cards_can_be_added_and_removed_without_mutating_sdata(qtbot, 
     assert widget.findChild(QWidget, f"histogram_viewer_controls_{card_id}").styleSheet() == (
         histogram_widget_module._CARD_SUBCONTAINER_STYLESHEET
     )
-    assert card.load_overlay_button.text() == "Load in viewer"
+    # As in the Viewer, a channel that is not loaded shows a row in the shape of its
+    # layer row: "Not in viewer", the colour it will load in, and "Load".
+    assert isinstance(card.overlay_load_row, _LoadLayerRow)
+    assert card.overlay_load_row.status_label.full_text() == "Not in viewer"
+    assert card.load_overlay_button is card.overlay_load_row.load_button
+    assert card.load_overlay_button.text() == "Load"
+    assert card.overlay_load_row.isAncestorOf(card.overlay_color_button)
+    # The Tab key reaches the colour before "Load".
+    next_focusable = card.overlay_color_button.nextInFocusChain()
+    while next_focusable.focusPolicy() == Qt.FocusPolicy.NoFocus:
+        next_focusable = next_focusable.nextInFocusChain()
+    assert next_focusable is card.load_overlay_button
     assert card.calculate_button.text() == "Show histogram"
     assert card.sync_percentiles_button.text() == "Sync contrast limits"
     assert card.sync_percentiles_button.styleSheet() == histogram_widget_module.ACTION_BUTTON_STYLESHEET
@@ -269,6 +284,33 @@ def test_histogram_cards_can_be_added_and_removed_without_mutating_sdata(qtbot, 
     assert widget.card_count == 0
     assert not widget.empty_state_label.isHidden()
     assert tuple(sdata_blobs.images) == image_names_before
+
+
+def test_histogram_widget_card_fits_the_minimum_dock_width(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = LayerListDummyViewer()
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    widget.resize(WIDGET_MIN_WIDTH, 1200)
+    widget.show()
+    qtbot.waitExposed(widget)
+    content = widget.scroll_area.widget()
+
+    def content_fits() -> bool:
+        return content.minimumSizeHint().width() <= widget.scroll_area.viewport().width()
+
+    # The channel is not loaded: the card shows its "Not in viewer … Load" row, whose
+    # text starts at the row's left margin, without an empty slot for the eye button.
+    assert not card.overlay_load_row.isHidden()
+    load_row = card.overlay_load_row
+    assert load_row.status_label.x() == load_row.layout().contentsMargins().left()
+    assert content_fits()
+    card.settings_toggle.setChecked(True)
+    assert content_fits()
+
+    qtbot.mouseClick(card.load_overlay_button, Qt.MouseButton.LeftButton)
+
+    assert card.overlay_row is not None
+    assert content_fits()
 
 
 def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
@@ -779,7 +821,7 @@ def test_histogram_widget_load_overlay_binds_contrast_sync_after_calculation(qtb
     assert viewer.layers.selection.active is layer
     assert card.overlay_row is not None
     assert card.overlay_row.binding.layer is layer
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
     assert card.plot_widget._contrast_region is not None
     assert "Overlay loaded in viewer." in card.status_label.text()
     assert "Contrast synced to napari overlay layer." not in card.status_label.text()
@@ -800,7 +842,7 @@ def test_histogram_widget_syncs_viewer_color_from_matching_overlay_before_calcul
     assert card.overlay_row is not None
     assert card.overlay_row.binding.layer is layer
     assert card.overlay_row.color_button.current_color == "#ABCDEF"
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
 
     layer.colormap = "#123456"
 
@@ -820,7 +862,7 @@ def test_histogram_widget_ignores_registered_overlay_that_is_not_loaded(
     _card_id, card = add_valid_histogram_card(widget)
 
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert card.load_overlay_button.isEnabled()
 
 
@@ -839,7 +881,7 @@ def test_histogram_widget_keeps_viewer_color_for_duplicate_matching_overlay_laye
     _card_id, card = add_valid_histogram_card(widget)
 
     assert card.overlay_row is None
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
     assert not card.overlay_state_label.isHidden()
     assert "Multiple matching overlay layers" in card.overlay_state_label.text()
     assert card.overlay_color_button.current_color == "#00FFFF"
@@ -878,7 +920,7 @@ def test_histogram_widget_shared_row_disconnects_when_target_changes(qtbot, sdat
 
     assert list(viewer.layers) == [layer]
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert stale_row.color_button.current_color == "#ABCDEF"
     assert card.overlay_color_button.current_color == "#FF00FF"
 
@@ -905,11 +947,13 @@ def test_histogram_widget_stale_row_intent_cannot_mutate_new_target(
 
     stale_row.visibility_change_requested.emit(False)
     stale_row.color_change_requested.emit("#123456")
+    stale_row.activation_requested.emit()
 
     assert first_layer.visible is True
     assert second_layer.visible is True
     assert first_layer.colormap.name != "#123456"
     assert second_layer.colormap.name != "#123456"
+    assert viewer.layers.selection.active is None
 
 
 def test_histogram_widget_card_removal_disconnects_shared_row_callbacks(
@@ -1115,7 +1159,7 @@ def test_histogram_widget_shared_row_removes_only_its_overlay_and_returns_to_pen
 
     assert list(viewer.layers) == [sibling_layer]
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert card.channel_input.value() == "0"
     assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
@@ -1137,7 +1181,7 @@ def test_histogram_widget_napari_removal_returns_live_row_to_pending(
     viewer.layers.remove(layer)
 
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert card.channel_input.value() == "0"
     assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
@@ -1167,6 +1211,101 @@ def test_histogram_widget_two_shared_rows_observe_one_layer_independently(
     assert not second_row.visibility_button.isChecked()
     assert first_row.color_button.current_color == "#123456"
     assert second_row.color_button.current_color == "#123456"
+
+
+def test_histogram_widget_row_click_activates_its_layer_and_highlights_the_active_row(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    layer = make_overlay_layer()
+    sibling_layer = make_overlay_layer(name="blobs_image[1]")
+    viewer = LayerListDummyViewer([layer, sibling_layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    register_overlay_layer(widget, sibling_layer, sdata_blobs, channel_name="1")
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    accept_channel(second_card, "1")
+    first_row = first_card.overlay_row
+    second_row = second_card.overlay_row
+    assert first_row is not None
+    assert second_row is not None
+    assert not first_row.is_active
+    assert not second_row.is_active
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is layer
+    assert first_row.is_active
+    assert not second_row.is_active
+    # A click changes nothing else.
+    assert list(viewer.layers) == [layer, sibling_layer]
+    assert layer.visible
+    assert sibling_layer.visible
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(sibling_layer)
+
+    assert not first_row.is_active
+    assert second_row.is_active
+
+
+def test_histogram_widget_highlights_every_row_of_the_active_layer(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    layer = make_overlay_layer()
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    first_row = first_card.overlay_row
+    assert first_row is not None
+
+    first_row.activation_requested.emit()
+    # The row of a card added while its layer is active is highlighted from the start.
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    second_row = second_card.overlay_row
+
+    assert second_row is not None
+    assert first_row.is_active
+    assert second_row.is_active
+
+    viewer.layers.selection.active = None
+
+    assert not first_row.is_active
+    assert not second_row.is_active
+
+
+def test_histogram_widget_highlights_the_active_row_behind_napari_plugin_proxy(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = ViewerModel()
+    # napari hands a plugin widget its viewer wrapped in a `PublicOnlyProxy`,
+    # which wraps every napari object read through it, such as an image layer.
+    widget = make_widget_with_viewer_and_sdata(qtbot, PublicOnlyProxy(viewer), sdata_blobs)
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    accept_channel(second_card, "1")
+
+    qtbot.mouseClick(first_card.load_overlay_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(second_card.load_overlay_button, Qt.MouseButton.LeftButton)
+    first_row = first_card.overlay_row
+    second_row = second_card.overlay_row
+    assert first_row is not None
+    assert second_row is not None
+
+    # The channel loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is second_row.binding.layer
+    assert not first_row.is_active
+    assert second_row.is_active
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_row.binding.layer
+    assert first_row.is_active
+    assert not second_row.is_active
 
 
 def test_histogram_widget_syncs_contrast_limits_with_unique_overlay_layer(qtbot, sdata_blobs: SpatialData) -> None:

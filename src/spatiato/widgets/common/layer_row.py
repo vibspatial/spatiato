@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, ClassVar
 
 from qtpy.QtCore import QSignalBlocker, QSize, Qt, Signal
@@ -328,9 +328,19 @@ class _LoadLayerRow(QWidget):
     text where a layer row shows the layer's label. So when the layer loads
     and the owner shows a `_LayerRow` in its place, the text stays where it
     was, and the height changes only if the layer row has a taller control.
+    As a layer row's label, the text ends in "…" where the row is too narrow
+    for all of it, so the row never makes its card wider than the dock.
+
+    With ``reserve_eye_slot=False`` the row leaves the slot out, and its text
+    starts at the row's left margin. That suits a row in the narrow field
+    column of a form, where an empty slot looks like a gap and takes room the
+    text needs; the text then moves right when the layer loads.
 
     The row only asks: a click on "Load" emits ``load_requested``, and the
-    owner, which connects it, loads the layer.
+    owner, which connects it, loads the layer. Between the text and "Load" it
+    can hold extra `controls`, such as the colour the layer will load in. They
+    are laid out, and reached with the Tab key, in the order given, and the
+    owner connects their signals.
     """
 
     load_requested = Signal()
@@ -340,6 +350,8 @@ class _LoadLayerRow(QWidget):
         *,
         accessibility_label: str,
         text: str = "Not in viewer",
+        controls: Sequence[QWidget] = (),
+        reserve_eye_slot: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -347,11 +359,24 @@ class _LoadLayerRow(QWidget):
         layout.setContentsMargins(*_ROW_MARGINS)
         layout.setSpacing(_ROW_SPACING)
 
-        eye_slot = QWidget(self)
-        eye_slot.setFixedSize(_ROW_BUTTON_SIZE)
+        if reserve_eye_slot:
+            eye_slot = QWidget(self)
+            eye_slot.setFixedSize(_ROW_BUTTON_SIZE)
+            layout.addWidget(eye_slot)
 
-        self.status_label = QLabel(text, self)
+        self.status_label = _ElidedLabel(text, self)
         self.status_label.setStyleSheet(_NOT_LOADED_LABEL_STYLESHEET)
+        # Assistive technology reads the whole text, also when the row shows it shortened.
+        self.status_label.setAccessibleName(text)
+
+        layout.addWidget(self.status_label, 1)
+        # Qt orders Tab focus by when a widget became a child, so the controls become
+        # children before "Load" is made. The row takes them only here: a control added
+        # later would come after "Load", and `QWidget.setTabOrder` cannot be relied on
+        # to move it, as it changes nothing while the row is not yet in a window with
+        # other widgets that take focus.
+        for control in controls:
+            layout.addWidget(control)
 
         self.load_button = QPushButton("Load", self)
         self.load_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -362,6 +387,4 @@ class _LoadLayerRow(QWidget):
         self.load_button.setToolTip(format_tooltip(load_message))
         self.load_button.clicked.connect(lambda _checked=False: self.load_requested.emit())
 
-        layout.addWidget(eye_slot)
-        layout.addWidget(self.status_label, 1)
         layout.addWidget(self.load_button)

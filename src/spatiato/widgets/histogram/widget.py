@@ -58,6 +58,7 @@ from spatiato.widgets.common.image_layer_row import (
 )
 from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.layer_row import _LoadLayerRow
 from spatiato.widgets.common.overlay_color_button import OverlayColorButton
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
@@ -202,13 +203,13 @@ class _HistogramCard:
     The card's Viewer section is reconciled from
     ``_HistogramOverlayMatch.state``:
 
-    - ``missing`` shows ``pending_overlay_controls``, containing the initial
-      color picker and `Load in viewer` button;
-    - ``unique`` replaces the pending controls with ``overlay_row``, which
-      presents visibility, channel name, colormap, and removal controls;
-    - ``ambiguous`` replaces the editing controls with
-      ``overlay_state_label``;
-    - ``invalid`` shows the pending controls in a disabled state.
+    - ``missing`` shows ``overlay_load_row``, the "Not in viewer" row with the
+      color the layer will load in and its "Load" button;
+    - ``unique`` replaces the load row with ``overlay_row``, which presents
+      visibility, channel name, colormap, and removal controls, in the same
+      places;
+    - ``ambiguous`` replaces both rows with ``overlay_state_label``;
+    - ``invalid`` shows the load row with its color and "Load" disabled.
 
     ``viewer_controls`` and ``viewer_controls_layout`` provide the stable
     container into which the live overlay row is inserted. ``overlay_row``
@@ -232,7 +233,7 @@ class _HistogramCard:
     channel_input: SearchableChoiceInput
     viewer_controls: QWidget
     viewer_controls_layout: QVBoxLayout
-    pending_overlay_controls: QWidget
+    overlay_load_row: _LoadLayerRow
     overlay_state_label: QLabel
     overlay_color_button: OverlayColorButton
     load_overlay_button: QPushButton
@@ -269,9 +270,10 @@ class HistogramWidget(QWidget):
     ``_ImageLayerRow`` listens directly to its
     bound layer's visibility and colormap events. User intent signals are handled
     by ``HistogramWidget``, which validates the current live binding before
-    changing its visibility or colormap, or requesting its removal through
-    ``ViewerAdapter``. Histogram cards never exchange presentation events with
-    Viewer cards.
+    changing its visibility or colormap, or asking ``ViewerAdapter`` to make it
+    napari's active layer or to remove it. Adapter ``active_layer_changed``
+    events highlight the row of napari's active layer in every card. Histogram
+    cards never exchange presentation events with Viewer cards.
     """
 
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
@@ -342,6 +344,7 @@ class HistogramWidget(QWidget):
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.coordinate_system_changed.connect(self._on_coordinate_system_changed)
         self._app_state.viewer_adapter.image_layers_changed.connect(self._on_image_layers_changed)
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
         self._update_empty_state()
 
     @property
@@ -445,24 +448,6 @@ class HistogramWidget(QWidget):
             lambda _channel_name, current_card_id=card_id: self._on_card_channel_changed(current_card_id)
         )
 
-        overlay_color_button = OverlayColorButton(DEFAULT_OVERLAY_COLORS[0])
-        overlay_color_button.setObjectName(f"histogram_overlay_color_button_{card_id}")
-        overlay_color_button.setEnabled(False)
-        overlay_color_button.displayed_color_changed.connect(
-            lambda current_card_id=card_id: self._on_card_swatch_changed(current_card_id)
-        )
-
-        load_overlay_button = QPushButton("Load in viewer")
-        load_overlay_button.setObjectName(f"histogram_load_overlay_button_{card_id}")
-        load_overlay_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        load_overlay_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
-        load_overlay_button.setToolTip(format_tooltip("Load selected channel as a napari overlay layer"))
-        load_overlay_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        load_overlay_button.setEnabled(False)
-        load_overlay_button.clicked.connect(
-            lambda _checked=False, current_card_id=card_id: self._load_card_overlay(current_card_id)
-        )
-
         viewer_controls = QWidget()
         viewer_controls.setObjectName(f"histogram_viewer_controls_{card_id}")
         viewer_controls.setStyleSheet(_CARD_SUBCONTAINER_STYLESHEET)
@@ -471,13 +456,29 @@ class HistogramWidget(QWidget):
         viewer_controls_layout.setContentsMargins(0, 0, 0, 0)
         viewer_controls_layout.setSpacing(8)
 
-        pending_overlay_controls = QWidget(viewer_controls)
-        pending_overlay_controls.setObjectName(f"histogram_pending_overlay_controls_{card_id}")
-        pending_overlay_controls_layout = QHBoxLayout(pending_overlay_controls)
-        pending_overlay_controls_layout.setContentsMargins(0, 0, 0, 0)
-        pending_overlay_controls_layout.setSpacing(8)
-        pending_overlay_controls_layout.addWidget(load_overlay_button, 1)
-        pending_overlay_controls_layout.addWidget(overlay_color_button)
+        overlay_color_button = OverlayColorButton(DEFAULT_OVERLAY_COLORS[0])
+        overlay_color_button.setObjectName(f"histogram_overlay_color_button_{card_id}")
+        overlay_color_button.setEnabled(False)
+        overlay_color_button.displayed_color_changed.connect(
+            lambda current_card_id=card_id: self._on_card_swatch_changed(current_card_id)
+        )
+
+        # While the channel is not loaded, the Viewer's "Not in viewer … Load" row stands in
+        # for its layer row. Without the empty slot for the eye button, which in this narrow
+        # field would look like a gap and leave too little room for the text.
+        overlay_load_row = _LoadLayerRow(
+            accessibility_label="selected channel",
+            controls=(overlay_color_button,),
+            reserve_eye_slot=False,
+            parent=viewer_controls,
+        )
+        overlay_load_row.setObjectName(f"histogram_overlay_load_row_{card_id}")
+        overlay_load_row.load_requested.connect(
+            lambda current_card_id=card_id: self._load_card_overlay(current_card_id)
+        )
+        load_overlay_button = overlay_load_row.load_button
+        load_overlay_button.setObjectName(f"histogram_load_overlay_button_{card_id}")
+        load_overlay_button.setEnabled(False)
 
         overlay_state_label = QLabel(viewer_controls)
         overlay_state_label.setObjectName(f"histogram_overlay_state_label_{card_id}")
@@ -491,7 +492,7 @@ class HistogramWidget(QWidget):
         )
         overlay_state_label.setVisible(False)
 
-        viewer_controls_layout.addWidget(pending_overlay_controls)
+        viewer_controls_layout.addWidget(overlay_load_row)
         viewer_controls_layout.addWidget(overlay_state_label)
 
         form.addRow(create_form_label("Coordinate system"), coordinate_system_input)
@@ -667,7 +668,7 @@ class HistogramWidget(QWidget):
             channel_input=channel_input,
             viewer_controls=viewer_controls,
             viewer_controls_layout=viewer_controls_layout,
-            pending_overlay_controls=pending_overlay_controls,
+            overlay_load_row=overlay_load_row,
             overlay_state_label=overlay_state_label,
             overlay_color_button=overlay_color_button,
             load_overlay_button=load_overlay_button,
@@ -1208,26 +1209,37 @@ class HistogramWidget(QWidget):
                 row.color_button.displayed_color_changed.connect(
                     partial(self._on_card_swatch_changed, histogram_card.card_id)
                 )
+                row.activation_requested.connect(
+                    partial(
+                        self._activate_card_overlay_layer,
+                        histogram_card.card_id,
+                        binding,
+                    )
+                )
                 histogram_card.overlay_row = row
                 histogram_card.viewer_controls_layout.addWidget(row)
+                self._apply_active_layer_to_card_row(
+                    histogram_card,
+                    self._app_state.viewer_adapter.get_active_layer(),
+                )
                 self._refresh_card_plot_color(histogram_card)
 
-            histogram_card.pending_overlay_controls.setVisible(False)
+            histogram_card.overlay_load_row.setVisible(False)
             histogram_card.overlay_state_label.setVisible(False)
             return
 
         cache_color = match.state in {"missing", "ambiguous"} and self._card_row_matches_current_target(histogram_card)
         self._dispose_card_overlay_row(histogram_card, cache_color=cache_color)
         if match.state == "ambiguous":
-            histogram_card.pending_overlay_controls.setVisible(False)
+            histogram_card.overlay_load_row.setVisible(False)
             histogram_card.overlay_state_label.setText(match.message or "Multiple matching overlay layers.")
             histogram_card.overlay_state_label.setVisible(True)
             return
 
-        # Both "missing" and "invalid" use the pending presentation. Its
-        # controls are enabled only for "missing".
+        # Both "missing" and "invalid" show the load row. Its colour and
+        # "Load" are enabled only for "missing".
         histogram_card.overlay_state_label.setVisible(False)
-        histogram_card.pending_overlay_controls.setVisible(True)
+        histogram_card.overlay_load_row.setVisible(True)
 
     def _dispose_card_overlay_row(
         self,
@@ -1391,6 +1403,44 @@ class HistogramWidget(QWidget):
 
         histogram_card.viewer_action_message = None
         self._update_card_status(card_id)
+
+    def _activate_card_overlay_layer(
+        self,
+        card_id: str,
+        expected_binding: ImageLayerBinding,
+    ) -> None:
+        """Make the layer of a clicked row napari's active layer.
+
+        napari's active-layer event then highlights the row, through
+        `_on_active_layer_changed`.
+        """
+        histogram_card = self._cards.get(card_id)
+        if histogram_card is None:
+            return
+
+        binding = self._resolve_exact_card_overlay_binding(
+            histogram_card,
+            expected_binding,
+        )
+        if binding is None:
+            self._update_card_status(card_id)
+            return
+
+        self._app_state.viewer_adapter.activate_layer(binding.layer)
+
+    def _on_active_layer_changed(self, active_layer: napari.layers.Layer | None) -> None:
+        """Highlight the row of napari's new active layer in every card."""
+        for histogram_card in self._cards.values():
+            self._apply_active_layer_to_card_row(histogram_card, active_layer)
+
+    @staticmethod
+    def _apply_active_layer_to_card_row(
+        histogram_card: _HistogramCard,
+        active_layer: napari.layers.Layer | None,
+    ) -> None:
+        row = histogram_card.overlay_row
+        if row is not None:
+            row.set_active(active_layer is not None and row.binding.layer is active_layer)
 
     def _remove_card_overlay_channel(
         self,

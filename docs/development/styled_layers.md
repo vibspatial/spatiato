@@ -395,7 +395,10 @@ one labels or shapes element. Both follow the image card's pattern:
   its buttons and controls, makes the row's layer napari's active layer, as a
   click in napari's layer list does, and changes nothing else. The row of the
   active layer is highlighted, whatever made the layer active: a row click, a
-  load, or napari's layer list. The image card's rows do the same. A click on
+  load, or napari's layer list. The image card's rows do the same, and so
+  does the channel row of a Histogram card: the Histogram widget checks the
+  row's binding, activates its layer through the adapter, and follows
+  `active_layer_changed` to highlight the row in every card. A click on
   a primary shapes row is a selection like any other, so Shapes Annotation
   reacts as it does to one in napari's layer list: it opens the layer for
   editing, and asks first when its current session has unsaved edits.
@@ -718,6 +721,11 @@ search, for the changed table only.
   `_refresh_cards_linked_tables` and `_get_linked_tables_after_table_change`;
   the active layer, `_activate_card_layer` and `_on_active_layer_changed`;
   in [`src/spatiato/widgets/viewer/widget.py`](../../src/spatiato/widgets/viewer/widget.py).
+- Histogram widget, the active layer of a card's channel row:
+  `_activate_card_overlay_layer`, which checks the row's binding with
+  `_resolve_exact_card_overlay_binding`, `_on_active_layer_changed` and
+  `_apply_active_layer_to_card_row`, in
+  [`src/spatiato/widgets/histogram/widget.py`](../../src/spatiato/widgets/histogram/widget.py).
 - The status card for styled shapes layers removed after a failed rebuild:
   `build_styled_shapes_removed_card_spec` in
   [`src/spatiato/widgets/viewer/status_card.py`](../../src/spatiato/widgets/viewer/status_card.py).
@@ -750,7 +758,9 @@ search, for the changed table only.
   [`tests/test_shapes_styling.py`](../../tests/test_shapes_styling.py),
   [`tests/test_styled_layer_list.py`](../../tests/test_styled_layer_list.py),
   [`tests/test_layer_row.py`](../../tests/test_layer_row.py),
-  [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py) and, for
+  [`tests/test_viewer_widget.py`](../../tests/test_viewer_widget.py),
+  [`tests/test_histogram_widget.py`](../../tests/test_histogram_widget.py) for
+  the channel row of a Histogram card, and, for
   the Viewer widget together with Shapes Annotation,
   [`tests/integration/test_viewer_and_shapes_annotation.py`](../../tests/integration/test_viewer_and_shapes_annotation.py).
   The removal participant is tested in
