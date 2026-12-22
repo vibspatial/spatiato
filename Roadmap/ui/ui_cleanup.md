@@ -314,10 +314,16 @@ renders on macOS.
      scale the count axis ends just above the highest visible count.
    - A channel that is not loaded shows the Viewer's "Not in viewer … Load"
      row (`_LoadLayerRow`), with the colour it will load in just before "Load",
-     in place of a "Load in viewer" button. Once loaded, its layer row takes the
-     row's place, with the channel name where "Not in viewer" was. As in the
-     Viewer, a click on that row makes the layer napari's active layer, and the
-     row of the active layer is highlighted.
+     in place of a "Load in viewer" button. Unlike the Viewer's, this row has no
+     empty slot for the eye button: in the narrow field column of the form the
+     slot looked like a gap, and left so little room that the text was cut to
+     "Not in …". Without it, "Not in viewer" starts at the left edge of the
+     field and fits in full at the minimum dock width. Where the row is still
+     too narrow, at a large font size, the text ends in "…" rather than making
+     the card wider than the dock. Once loaded, its layer row takes the row's
+     place, with the channel name after the eye button. As in the Viewer, a
+     click on that row makes the layer napari's active layer, and the row of
+     the active layer is highlighted.
 
 ## Checking The Result
 
