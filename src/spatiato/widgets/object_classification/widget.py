@@ -63,6 +63,7 @@ from spatiato.widgets.common.icons import create_header_logo
 from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
 from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET as _ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET
@@ -203,6 +204,7 @@ class ObjectClassificationWidget(QWidget):
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("object_classification_scroll_content")

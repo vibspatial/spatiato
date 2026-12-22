@@ -50,6 +50,7 @@ from spatiato.widgets.common.icons import create_header_logo
 from spatiato.widgets.common.inputs import CompactComboBox
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
 from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET
 from spatiato.widgets.common.stylesheets import (
@@ -467,6 +468,7 @@ class FeatureExtractionWidget(QWidget):
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("feature_extraction_scroll_content")

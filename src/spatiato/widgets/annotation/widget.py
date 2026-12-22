@@ -26,6 +26,7 @@ from spatiato.widgets.common.icons import create_header_logo
 from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 from spatiato.widgets.spatial_query.widget import SpatialQuery
@@ -132,6 +133,7 @@ class AnnotationWidget(QWidget):
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("annotation_scroll_content")

@@ -52,9 +52,9 @@ _GRID_ALPHA = 0.14
 _TICK_FONT_SIZE_REDUCTION = 1.5
 _MIN_TICK_FONT_SIZE = 8.0
 _TICK_TEXT_OFFSET = 6
-# The intensity axis has at most one label per this many pixels, so that short labels such as 2k
-# do not crowd a wide plot.
-_PIXELS_PER_INTENSITY_LABEL = 50
+# Intensity labels are at least this many pixels apart, which still leaves room between the widest
+# labels, such as 120k.
+_PIXELS_PER_INTENSITY_LABEL = 40
 _MIN_INTENSITY_LABEL_INTERVALS = 2
 _INTENSITY_LABEL_MANTISSAS = (1, 2, 5)
 # The whole histogram is shown with this fraction of its intensity span free on either side.
@@ -82,11 +82,11 @@ _SCIENTIFIC_TICK_MAX_DECIMALS = 2
 _LOG_Y_SINGLE_DECADE_PADDING = 0.5
 # On a log count axis, the highest visible count leaves this many decades free above it.
 _LOG_Y_HEADROOM = 0.15
-# Log labels are intentionally range-dependent: narrow views label 1/2/5 per decade,
-# while wider views fall back to sparse decade labels to avoid crowded y-axis text.
+# Log labels are intentionally range-dependent: narrow views label 1/2/5 per decade, wider views
+# label every decade, and views of more decades than the maximum label every second or third one.
 _LOG_LABEL_MANTISSAS = (1, 2, 5)
 _LOG_MINOR_MANTISSAS = tuple(range(1, 10))
-_LOG_MAX_DECADE_LABELS = 6
+_LOG_MAX_DECADE_LABELS = 8
 # Match napari's float32 contrast safety margin: keep at least 256 distinguishable intensity steps.
 _CONTRAST_MINIMUM_SHADES = 256
 _CONTRAST_LINE_WIDTH = 1.5
