@@ -150,6 +150,15 @@ Object Classification and each Histogram card, which then opens a long list
 that cannot be searched. Feature Extraction shows one checkbox per coordinate
 system, and that list grows the same way.
 
+### A page that narrows when it scrolls
+
+Each widget, the Viewer too, is a page in a scroll area whose vertical scroll
+bar shows only when the page is taller than the dock. With napari's style
+sheet, that scroll bar takes room beside the page, so the page became narrower
+the moment the scroll bar appeared, and every card, button and plot reflowed.
+In the Histogram, opening "Histogram settings" made the page scroll, and the
+plot looked narrower and taller, with fewer intensity labels.
+
 ## Findings Per Widget
 
 ### Annotation
@@ -248,6 +257,11 @@ system, and that list grows the same way.
   contrast limits were a green block over the bars, green being the colour of
   success elsewhere. The axes had rotated titles, labels such as 1e6, a grid in
   both directions, and a log count axis that ended at the decade above the data.
+- **Contrast lines that left the plot.** A contrast line could be dragged past
+  the ends of the histogram. Dragged past the left edge of the plot, the lower
+  limit went below zero, also for unsigned integer data: the line left the
+  view, napari widened the layer's contrast range to follow it, and resetting
+  the zoom did not bring the line back.
 - **Main action:** "Show histogram". "Sync contrast limits" stays secondary.
 
 ## Plan
@@ -265,6 +279,12 @@ renders on macOS.
      widget.
    - The coordinate system is a `SearchableChoiceInput` (rule 10) in the
      Viewer, Annotation, Object Classification and each Histogram card.
+   - Each page keeps one width whether or not it scrolls:
+     `reserve_scroll_bar_space` (in `common/scroll_area.py`) keeps the scroll
+     bar's width free beside the page while the scroll bar is hidden, in the
+     four widgets and the Viewer. A scroll bar that floats over the page, as
+     on macOS without napari's style sheet, takes no room, and nothing is kept
+     free.
 2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
    text.
 3. **Object Classification.** One status card; the user-class row without
@@ -303,6 +323,11 @@ renders on macOS.
      hover, under a sideways-arrow cursor. Outside them, where the image shows
      intensities clipped, the curve fades into the panel; the background does
      not change.
+   - The contrast lines stop at the ends of the histogram, so a drag sets no
+     limits outside the intensities the histogram covers. Limits set outside
+     the histogram in napari stay where they are, with their lines, and can be
+     dragged back in. A new histogram of another intensity range moves where
+     the lines stop.
    - A caption at the top of the panel names the count axis ("Count, log
      scale"), in place of the rotated axis titles, and "Reset zoom" sits at the
      right of that row. Tick labels are short (5k, 100k) and a little smaller
