@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from html import escape
 
 import numpy as np
 import pyqtgraph as pg
-from qtpy.QtCore import Qt, Signal
-from qtpy.QtGui import QColor, QPalette
-from qtpy.QtWidgets import QGridLayout, QSizePolicy, QToolTip, QWidget
+from qtpy.QtCore import QEvent, QObject, QPropertyAnimation, Qt, QTimer, Signal
+from qtpy.QtGui import QColor, QPalette, QResizeEvent
+from qtpy.QtWidgets import (
+    QGraphicsOpacityEffect,
+    QGridLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QToolTip,
+    QWidget,
+)
 
 from spatiato.core.histogram import HistogramResult
 from spatiato.widgets.histogram.styles import (
@@ -20,10 +29,30 @@ from spatiato.widgets.histogram.styles import (
     HISTOGRAM_CONTRAST_REGION_ALPHA,
     HISTOGRAM_PERCENTILE_LINE_COLOR,
     HISTOGRAM_PLOT_BACKGROUND_COLOR,
+    HISTOGRAM_RESET_ZOOM_BUTTON_STYLESHEET,
+    HISTOGRAM_ZOOM_HINT_STYLESHEET,
 )
 
 _PLOT_MIN_HEIGHT = 200
 _PLOT_MAX_HEIGHT = 240
+# The whole histogram is shown with this fraction of its intensity span free on either side.
+_VIEW_X_PADDING = 0.02
+# Zooming in stops once this many bins fill the plot.
+_MIN_VISIBLE_BINS = 10
+# On a linear count axis, the highest visible bar leaves this fraction of the plot free above it.
+_LINEAR_Y_HEADROOM = 0.05
+# The zoom step of pyqtgraph's own wheel zoom: 2% per eighth of a degree of wheel rotation.
+_WHEEL_ZOOM_BASE = 1.02
+_WHEEL_ZOOM_DELTA_SCALE = 1 / 8
+# Qt reports one notch of a mouse wheel as 120. A notch pans the plot by this many pixels.
+_WHEEL_NOTCH_DELTA = 120
+_WHEEL_PAN_PIXELS_PER_NOTCH = 40
+_RESET_ZOOM_BUTTON_MARGIN = 8
+# Qt reports the ⌘ key on macOS, and the Ctrl key elsewhere, as Control.
+_ZOOM_HINT_TEXT = "Use ⌘ + scroll to zoom" if sys.platform == "darwin" else "Use Ctrl + scroll to zoom"
+# The hint stays this long after the last plain scroll, then fades out.
+_ZOOM_HINT_DURATION_MS = 1500
+_ZOOM_HINT_FADE_MS = 250
 _SCIENTIFIC_TICK_HIGH_ABS = 10_000
 _SCIENTIFIC_TICK_LOW_ABS = 0.001
 _SCIENTIFIC_TICK_MAX_DECIMALS = 2
@@ -41,7 +70,85 @@ _PERCENTILE_LINE_WIDTH = 1
 _PERCENTILE_HOVER_LINE_WIDTH = 4
 
 
-class _ScientificYAxisItem(pg.AxisItem):
+class _HistogramViewBox(pg.ViewBox):
+    """View box that zooms and pans along intensity only.
+
+    The count axis is not under the mouse: the plot fits it to the bars in view. A plain
+    vertical scroll is left to the panel that holds the plot, so that the panel keeps
+    scrolling when the cursor passes over a plot, and asks for a hint on how to zoom.
+    ⌘-scroll (Ctrl-scroll outside macOS) zooms around the cursor, and a sideways or
+    Shift-scroll pans. The mouse does nothing until the plot shows a histogram.
+    """
+
+    # Emitted on a double-click, which asks for the whole histogram.
+    reset_requested = Signal()
+    # Emitted on a plain scroll, which goes to the panel instead of zooming.
+    zoom_hint_requested = Signal()
+
+    def __init__(self) -> None:
+        super().__init__(enableMenu=False)
+        self.setMouseEnabled(x=False, y=False)
+
+    def zoom_x(self, factor: float, center: float) -> None:
+        """Scale the visible intensity span by ``factor`` around ``center``; below 1 zooms in."""
+        low, high = self.viewRange()[0]
+        center = min(max(center, low), high)
+        self.setXRange(center + (low - center) * factor, center + (high - center) * factor, padding=0.0)
+
+    def pan_x(self, pixels: float) -> None:
+        """Move the visible intensity range by ``pixels`` of the plot's width; positive moves it up."""
+        width = self.width()
+        if width <= 0:
+            return
+        low, high = self.viewRange()[0]
+        shift = pixels * (high - low) / width
+        self.setXRange(low + shift, high + shift, padding=0.0)
+
+    def wheelEvent(self, ev, axis=None) -> None:
+        if not self.state["mouseEnabled"][0]:
+            ev.ignore()
+            return
+
+        modifiers = ev.modifiers()
+        # Qt reports the ⌘ key as Control on macOS.
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            center = self.mapSceneToView(ev.scenePos()).x()
+            self.zoom_x(_WHEEL_ZOOM_BASE ** (-ev.delta() * _WHEEL_ZOOM_DELTA_SCALE), center)
+            ev.accept()
+            return
+        if ev.orientation() == Qt.Orientation.Horizontal or modifiers & Qt.KeyboardModifier.ShiftModifier:
+            # Scrolling left or up shows lower intensities.
+            self.pan_x(-_wheel_scroll_pixels(ev))
+            ev.accept()
+            return
+        # A flick of the panel that coasts on over the plot is not an attempt to zoom.
+        if ev.phase() != Qt.ScrollPhase.ScrollMomentum:
+            self.zoom_hint_requested.emit()
+        ev.ignore()
+
+    def mouseClickEvent(self, ev) -> None:
+        if ev.double() and ev.button() == Qt.MouseButton.LeftButton:
+            ev.accept()
+            self.reset_requested.emit()
+            return
+        super().mouseClickEvent(ev)
+
+
+class _HistogramAxisItem(pg.AxisItem):
+    """Axis item that leaves the scroll wheel to the plot's view box."""
+
+    def wheelEvent(self, event) -> None:
+        # pyqtgraph's axis zooms its own axis and accepts every wheel event, which would stop
+        # the panel from scrolling over the axis. The view box applies the plot's rules instead.
+        view_box = self.linkedView()
+        if view_box is None or view_box.sceneBoundingRect().contains(event.scenePos()):
+            # Over the plot area, where the axis draws its grid, the view box gets the event itself.
+            event.ignore()
+            return
+        view_box.wheelEvent(event)
+
+
+class _ScientificYAxisItem(_HistogramAxisItem):
     """Axis item that keeps large histogram counts compact."""
 
     def logTickValues(
@@ -115,10 +222,22 @@ class _HistogramPlotWidget(QWidget):
         self.setMinimumHeight(_PLOT_MIN_HEIGHT)
         self.setMaximumHeight(_PLOT_MAX_HEIGHT)
 
-        self._plot_widget = pg.PlotWidget(axisItems={"left": _ScientificYAxisItem(orientation="left")})
+        self._view_box = _HistogramViewBox()
+        self._view_box.reset_requested.connect(self.reset_view)
+        self._view_box.sigXRangeChanged.connect(self._on_view_x_range_changed)
+        self._plot_widget = pg.PlotWidget(
+            viewBox=self._view_box,
+            axisItems={
+                "bottom": _HistogramAxisItem(orientation="bottom"),
+                "left": _ScientificYAxisItem(orientation="left"),
+            },
+        )
         self._plot_widget.setObjectName("histogram_pyqtgraph_plot")
         self._plot_widget.setBackground(HISTOGRAM_PLOT_BACKGROUND_COLOR)
         self._plot_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # macOS delivers a trackpad pinch to the plot's viewport as a native gesture, which
+        # pyqtgraph ignores.
+        self._plot_widget.viewport().installEventFilter(self)
 
         self._plot_item = self._plot_widget.getPlotItem()
         self._set_view_y_lower_limit()
@@ -139,6 +258,35 @@ class _HistogramPlotWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._plot_widget, 0, 0)
+
+        # Outside the layout: it floats over the plot's top-right corner while the plot is zoomed in.
+        self._reset_zoom_button = QPushButton("Reset zoom", self)
+        self._reset_zoom_button.setObjectName("histogram_reset_zoom_button")
+        self._reset_zoom_button.setStyleSheet(HISTOGRAM_RESET_ZOOM_BUTTON_STYLESHEET)
+        self._reset_zoom_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_zoom_button.setToolTip("Show the whole histogram. Double-clicking the plot does the same.")
+        self._reset_zoom_button.clicked.connect(self.reset_view)
+        self._reset_zoom_button.hide()
+
+        # Shown for a moment over the plot after a plain scroll, which scrolls the panel instead.
+        self._zoom_hint = QLabel(_ZOOM_HINT_TEXT, self)
+        self._zoom_hint.setObjectName("histogram_zoom_hint")
+        self._zoom_hint.setStyleSheet(HISTOGRAM_ZOOM_HINT_STYLESHEET)
+        # The mouse and the wheel reach the plot through the hint, so that ⌘-scroll zooms while it shows.
+        self._zoom_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._zoom_hint_opacity = QGraphicsOpacityEffect(self._zoom_hint)
+        self._zoom_hint.setGraphicsEffect(self._zoom_hint_opacity)
+        self._zoom_hint.hide()
+        self._zoom_hint_timer = QTimer(self)
+        self._zoom_hint_timer.setSingleShot(True)
+        self._zoom_hint_timer.setInterval(_ZOOM_HINT_DURATION_MS)
+        self._zoom_hint_fade = QPropertyAnimation(self._zoom_hint_opacity, b"opacity", self)
+        self._zoom_hint_fade.setDuration(_ZOOM_HINT_FADE_MS)
+        self._zoom_hint_fade.setStartValue(1.0)
+        self._zoom_hint_fade.setEndValue(0.0)
+        self._zoom_hint_timer.timeout.connect(self._zoom_hint_fade.start)
+        self._zoom_hint_fade.finished.connect(self._zoom_hint.hide)
+        self._view_box.zoom_hint_requested.connect(self._show_zoom_hint)
 
         self._bar_item: pg.BarGraphItem | None = None
         self._contrast_region: pg.LinearRegionItem | None = None
@@ -178,7 +326,8 @@ class _HistogramPlotWidget(QWidget):
             pen=pen,
         )
         self._plot_item.addItem(self._bar_item)
-        self._fit_histogram_view(bin_edges, counts, log_y=result.settings.log_y)
+        self._view_box.setMouseEnabled(x=True, y=False)
+        self._fit_histogram_view()
         self.set_percentile_markers(result.percentile_values)
 
     def is_showing_result(self, result: HistogramResult) -> bool:
@@ -192,21 +341,34 @@ class _HistogramPlotWidget(QWidget):
         self._clear_bar_item()
         self._clear_percentile_markers()
         self.set_contrast_limits(None)
+        self._view_box.setMouseEnabled(x=False, y=False)
+        self._update_x_limits()
+        self._update_reset_zoom_button()
+        self._hide_zoom_hint()
         self.set_log_y(False)
         self._plot_item.setLabel("left", "Count", color=HISTOGRAM_AXIS_TEXT_COLOR)
 
-    def reset_view(self, result: HistogramResult) -> None:
-        """Reset pan/zoom to the fitted view for a calculated histogram.
-
-        In the normal widget flow, `result` is the controller's cached result
-        and matches the histogram already rendered as `_last_result`.
-        """
-        counts = np.asarray(result.counts, dtype=float)
-        bin_edges = np.asarray(result.bin_edges, dtype=float)
-        if counts.ndim != 1 or bin_edges.ndim != 1 or len(bin_edges) != len(counts) + 1:
+    def reset_view(self) -> None:
+        """Show the whole rendered histogram again, after panning or zooming."""
+        if self._last_result is None:
             return
 
-        self._fit_histogram_view(bin_edges, counts, log_y=result.settings.log_y)
+        self._fit_histogram_view()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.NativeGesture
+            and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture
+            and self._last_result is not None
+        ):
+            self._zoom_on_pinch(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._place_reset_zoom_button()
+        self._place_zoom_hint()
 
     def set_log_y(self, enabled: bool) -> None:
         if not enabled:
@@ -223,6 +385,7 @@ class _HistogramPlotWidget(QWidget):
             if limits is None:
                 self._last_contrast_limits = None
                 self._clear_contrast_region()
+                self._update_x_limits()
             return
 
         normalized_limits = self._with_minimum_contrast_width(normalized_limits)
@@ -233,6 +396,7 @@ class _HistogramPlotWidget(QWidget):
         finally:
             self._updating_contrast_region = False
         self._last_contrast_limits = normalized_limits
+        self._update_x_limits()
 
     def set_percentile_markers(self, markers: Mapping[float, float]) -> None:
         """Draw non-interactive percentile guide lines for in-range values."""
@@ -326,6 +490,7 @@ class _HistogramPlotWidget(QWidget):
                 self._updating_contrast_region = False
 
         self._last_contrast_limits = limits
+        self._update_x_limits()
         self.contrast_limits_dragged.emit(*limits)
 
     def _with_minimum_contrast_width(self, limits: tuple[float, float]) -> tuple[float, float]:
@@ -363,35 +528,108 @@ class _HistogramPlotWidget(QWidget):
             self._plot_item.removeItem(line)
         self._percentile_marker_lines.clear()
 
-    def _fit_histogram_view(self, bin_edges: np.ndarray, counts: np.ndarray, *, log_y: bool) -> None:
-        if len(bin_edges) >= 2 and np.all(np.isfinite(bin_edges[[0, -1]])):
-            self._plot_item.setXRange(float(bin_edges[0]), float(bin_edges[-1]), padding=0.02)
+    def _fit_histogram_view(self) -> None:
+        """Show the whole rendered histogram."""
+        result = self._last_result
+        if result is None:
+            raise RuntimeError("There is no rendered histogram to fit the view to.")
 
-        finite_counts = counts[np.isfinite(counts)]
-        if finite_counts.size == 0:
-            self._set_view_y_lower_limit()
-            self._plot_item.setYRange(0.0, 1.0, padding=0.0)
+        counts = np.asarray(result.counts, dtype=float)
+        self._set_view_y_lower_limit(y_min=_count_axis_base(counts, log_y=result.settings.log_y))
+        self._update_x_limits()
+        fitted_x_range = _fitted_x_range(result)
+        if fitted_x_range is not None:
+            self._view_box.setXRange(*fitted_x_range, padding=0.0)
+        # The count axis also changes when only the counts or the log scale changed.
+        self._fit_y_to_visible_bins()
+        self._update_reset_zoom_button()
+
+    def _on_view_x_range_changed(self, *_args: object) -> None:
+        self._fit_y_to_visible_bins()
+        self._update_reset_zoom_button()
+
+    def _fit_y_to_visible_bins(self) -> None:
+        """Fit the count axis to the bars in the visible intensity range, from their base."""
+        result = self._last_result
+        if result is None:
             return
 
-        if log_y:
-            positive_counts = _positive_values(finite_counts)
-            if positive_counts.size == 0:
-                self._set_view_y_lower_limit()
-                self._plot_item.setYRange(0.0, 1.0, padding=0.0)
-                return
+        counts = np.asarray(result.counts, dtype=float)
+        bin_edges = np.asarray(result.bin_edges, dtype=float)
+        x_low, x_high = self._view_box.viewRange()[0]
+        visible = (bin_edges[1:] > x_low) & (bin_edges[:-1] < x_high)
+        y_low, y_high = _count_axis_range(counts, counts[visible], log_y=result.settings.log_y)
+        self._view_box.setYRange(y_low, y_high, padding=0.0)
 
-            low, high = _log_y_range(positive_counts)
-            self._set_view_y_lower_limit(y_min=low)
-            self._plot_item.setYRange(low, high, padding=0.0)
+    def _update_x_limits(self) -> None:
+        """Keep panning and zooming on the histogram, widened to reach the contrast limits."""
+        x_range = _histogram_x_range(self._last_result)
+        if self._last_result is None or x_range is None:
+            self._view_box.setLimits(xMin=None, xMax=None, minXRange=None)
             return
 
-        self._set_view_y_lower_limit()
-        maximum = float(np.max(finite_counts))
-        self._plot_item.setYRange(0.0, maximum * 1.05 if maximum > 0 else 1.0, padding=0.0)
+        low, high = x_range
+        if self._last_contrast_limits is not None:
+            low = min(low, self._last_contrast_limits[0])
+            high = max(high, self._last_contrast_limits[1])
+        x_min, x_max = _padded_x_range(low, high)
+        self._view_box.setLimits(
+            xMin=x_min,
+            xMax=x_max,
+            minXRange=_minimum_view_x_span(self._last_result, x_range),
+        )
+
+    def _update_reset_zoom_button(self) -> None:
+        fitted_x_range = _fitted_x_range(self._last_result)
+        zoomed = fitted_x_range is not None and not _same_range(self._view_box.viewRange()[0], fitted_x_range)
+        if zoomed == self._reset_zoom_button.isVisibleTo(self):
+            return
+
+        self._reset_zoom_button.setVisible(zoomed)
+        if zoomed:
+            self._place_reset_zoom_button()
+
+    def _place_reset_zoom_button(self) -> None:
+        button = self._reset_zoom_button
+        button.adjustSize()
+        button.move(self.width() - button.width() - _RESET_ZOOM_BUTTON_MARGIN, _RESET_ZOOM_BUTTON_MARGIN)
+        button.raise_()
+
+    def _show_zoom_hint(self) -> None:
+        # A plain scroll during the fade brings the hint back at full strength.
+        self._zoom_hint_fade.stop()
+        self._zoom_hint_opacity.setOpacity(1.0)
+        if self._zoom_hint.isHidden():
+            self._zoom_hint.adjustSize()
+            self._place_zoom_hint()
+            self._zoom_hint.show()
+            self._zoom_hint.raise_()
+        self._zoom_hint_timer.start()
+
+    def _hide_zoom_hint(self) -> None:
+        self._zoom_hint_timer.stop()
+        self._zoom_hint_fade.stop()
+        self._zoom_hint.hide()
+
+    def _place_zoom_hint(self) -> None:
+        """Centre the hint over the plot area, between the axes."""
+        hint = self._zoom_hint
+        view_rect = self._plot_widget.mapFromScene(self._view_box.sceneBoundingRect()).boundingRect()
+        center = self._plot_widget.mapTo(self, view_rect.center())
+        hint.move(center.x() - hint.width() // 2, center.y() - hint.height() // 2)
+
+    def _zoom_on_pinch(self, event: QEvent) -> None:
+        scale = 1.0 + event.value()
+        if scale <= 0:
+            return
+
+        scene_position = self._plot_widget.mapToScene(event.position().toPoint())
+        center = self._view_box.mapSceneToView(scene_position).x()
+        self._view_box.zoom_x(1.0 / scale, center)
 
     def _set_view_y_lower_limit(self, *, y_min: float = 0.0) -> None:
-        """Prevent y panning/zooming below zero, or below the fitted log-y floor."""
-        self._plot_item.getViewBox().setLimits(yMin=float(y_min))
+        """Keep the count axis from going below zero, or below the base of the log bars."""
+        self._view_box.setLimits(yMin=float(y_min))
 
 
 def _qcolor(color: str, alpha: int | None = None) -> QColor:
@@ -434,6 +672,61 @@ def _histogram_x_range(result: HistogramResult | None) -> tuple[float, float] | 
         return None
 
     return tuple(sorted((first, last)))
+
+
+def _fitted_x_range(result: HistogramResult | None) -> tuple[float, float] | None:
+    """Return the intensity range that shows the whole histogram."""
+    x_range = _histogram_x_range(result)
+    if x_range is None:
+        return None
+
+    return _padded_x_range(*x_range)
+
+
+def _padded_x_range(low: float, high: float) -> tuple[float, float]:
+    padding = (high - low) * _VIEW_X_PADDING
+    return low - padding, high + padding
+
+
+def _minimum_view_x_span(result: HistogramResult, x_range: tuple[float, float]) -> float:
+    """Return the narrowest view: a few bins, or the whole histogram when it has fewer bins."""
+    fitted_low, fitted_high = _padded_x_range(*x_range)
+    bin_width = float(np.median(np.abs(np.diff(np.asarray(result.bin_edges, dtype=float)))))
+    return min(bin_width * _MIN_VISIBLE_BINS, fitted_high - fitted_low)
+
+
+def _same_range(first: tuple[float, float], second: tuple[float, float]) -> bool:
+    tolerance = abs(second[1] - second[0]) * 1e-6
+    return abs(first[0] - second[0]) <= tolerance and abs(first[1] - second[1]) <= tolerance
+
+
+def _count_axis_base(counts: np.ndarray, *, log_y: bool) -> float:
+    """Return where the bars start: zero, or on a log axis the decade below the smallest count."""
+    return _log_y_range(counts)[0] if log_y else 0.0
+
+
+def _count_axis_range(counts: np.ndarray, visible_counts: np.ndarray, *, log_y: bool) -> tuple[float, float]:
+    """Return the count axis range that shows the visible bars whole, from their base."""
+    base = _count_axis_base(counts, log_y=log_y)
+    if log_y:
+        visible_positive_counts = _positive_values(visible_counts)
+        if visible_positive_counts.size == 0:
+            return base, base + 1.0
+        # The top is rounded up to a decade, so that it does not move with every step of a pan.
+        return base, _log_y_range(visible_positive_counts)[1]
+
+    finite_counts = visible_counts[np.isfinite(visible_counts)]
+    maximum = float(np.max(finite_counts)) if finite_counts.size else 0.0
+    return base, (maximum * (1 + _LINEAR_Y_HEADROOM) if maximum > 0 else 1.0)
+
+
+def _wheel_scroll_pixels(ev) -> float:
+    """Return how far a wheel event scrolls, in pixels: a trackpad reports pixels, a mouse wheel notches."""
+    pixel_delta = ev.pixelDelta()
+    pixels = pixel_delta.x() if ev.orientation() == Qt.Orientation.Horizontal else pixel_delta.y()
+    if pixels != 0:
+        return float(pixels)
+    return ev.delta() / _WHEEL_NOTCH_DELTA * _WHEEL_PAN_PIXELS_PER_NOTCH
 
 
 def _fallback_span(limits: tuple[float, float]) -> float:

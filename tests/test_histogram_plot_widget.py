@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import sys
 import warnings
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from qtpy.QtCore import QPoint, Qt
-from qtpy.QtGui import QPalette
-from qtpy.QtWidgets import QLabel
+from qtpy.QtCore import QPoint, QPointF, Qt
+from qtpy.QtGui import QNativeGestureEvent, QPalette, QPointingDevice, QWheelEvent
+from qtpy.QtWidgets import QApplication, QLabel, QPushButton
 
 from spatiato.core.histogram import HistogramResult, HistogramSettings, HistogramTarget
 from spatiato.widgets.histogram import plot_widget as plot_widget_module
@@ -62,26 +63,313 @@ def test_histogram_plot_widget_renders_bars_from_bin_edges(qtbot) -> None:
     assert plot_widget.findChild(QLabel, "histogram_plot_state_label") is None
 
 
-def test_histogram_plot_widget_view_limits_allow_negative_x_and_prevent_negative_linear_y(qtbot) -> None:
+def make_wide_result(*, log_y: bool = False) -> HistogramResult:
+    """Return 40 bins of width 1 on [0, 40]: a peak of 10 bins, then a long low tail."""
+    return make_result(
+        counts=np.concatenate([np.full(10, 10_000.0), np.full(30, 30.0)]),
+        bin_edges=np.linspace(0.0, 40.0, 41),
+        settings=HistogramSettings(scale="scale0", log_y=log_y),
+    )
+
+
+def show_plot_widget(qtbot, plot_widget: _HistogramPlotWidget) -> None:
+    plot_widget.resize(400, 240)
+    plot_widget.show()
+    qtbot.waitExposed(plot_widget)
+
+
+class FakeWheelEvent:
+    def __init__(
+        self,
+        *,
+        delta: int,
+        scene_pos: QPointF,
+        orientation: Qt.Orientation = Qt.Orientation.Vertical,
+        modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+        pixel_delta: QPoint | None = None,
+        phase: Qt.ScrollPhase = Qt.ScrollPhase.NoScrollPhase,
+    ) -> None:
+        self._delta = delta
+        self._scene_pos = scene_pos
+        self._orientation = orientation
+        self._modifiers = modifiers
+        self._pixel_delta = QPoint(0, 0) if pixel_delta is None else pixel_delta
+        self._phase = phase
+        self.accepted: bool | None = None
+
+    def phase(self) -> Qt.ScrollPhase:
+        return self._phase
+
+    def delta(self) -> int:
+        return self._delta
+
+    def scenePos(self) -> QPointF:
+        return self._scene_pos
+
+    def orientation(self) -> Qt.Orientation:
+        return self._orientation
+
+    def modifiers(self) -> Qt.KeyboardModifier:
+        return self._modifiers
+
+    def pixelDelta(self) -> QPoint:
+        return self._pixel_delta
+
+    def accept(self) -> None:
+        self.accepted = True
+
+    def ignore(self) -> None:
+        self.accepted = False
+
+
+def _view_x_range(plot_widget: _HistogramPlotWidget) -> np.ndarray:
+    return np.asarray(plot_widget._view_box.viewRange()[0])
+
+
+def _scene_position_at(plot_widget: _HistogramPlotWidget, x: float) -> QPointF:
+    view_box = plot_widget._view_box
+    y = float(np.mean(view_box.viewRange()[1]))
+    return view_box.mapViewToScene(QPointF(x, y))
+
+
+def test_histogram_plot_widget_limits_panning_and_zooming_to_the_histogram(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
 
-    plot_widget.set_histogram(make_result())
+    plot_widget.set_histogram(make_wide_result())
 
-    x_lower_limit, y_lower_limit = _view_axis_lower_limits(plot_widget)
-    assert x_lower_limit < 0.0
-    assert y_lower_limit == 0.0
+    limits = plot_widget._view_box.state["limits"]
+    np.testing.assert_allclose(limits["xLimits"], (-0.8, 40.8))
+    assert limits["xRange"][0] == 10.0
+    assert limits["yLimits"][0] == 0.0
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
 
-    plot_widget.set_contrast_limits((-0.25, 0.8))
-    assert plot_widget._contrast_region is not None
-    np.testing.assert_allclose(plot_widget._contrast_region.getRegion(), (-0.25, 0.8))
+    plot_widget._view_box.setXRange(-100.0, 10.0, padding=0.0)
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
 
-    plot_widget._plot_item.setXRange(-10.0, 0.5, padding=0.0)
-    plot_widget._plot_item.setYRange(-5.0, 0.5, padding=0.0)
+    # A range narrower than 10 bins widens around its centre.
+    plot_widget._view_box.setXRange(10.0, 11.0, padding=0.0)
+    np.testing.assert_allclose(_view_x_range(plot_widget), (5.5, 15.5))
 
-    x_range, y_range = plot_widget._plot_item.viewRange()
-    assert x_range[0] < 0.0
-    assert y_range[0] >= 0.0
+
+def test_histogram_plot_widget_widens_panning_to_reach_the_contrast_limits(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+
+    plot_widget.set_contrast_limits((-20.0, 30.0))
+
+    np.testing.assert_allclose(plot_widget._view_box.state["limits"]["xLimits"], (-21.2, 41.2))
+    # The whole histogram is still what the plot shows.
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
+
+    plot_widget.set_contrast_limits(None)
+
+    np.testing.assert_allclose(plot_widget._view_box.state["limits"]["xLimits"], (-0.8, 40.8))
+
+
+def test_histogram_plot_widget_moves_intensity_only_and_only_with_a_histogram(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    assert plot_widget._view_box.state["mouseEnabled"] == [False, False]
+
+    plot_widget.set_histogram(make_wide_result())
+    assert plot_widget._view_box.state["mouseEnabled"] == [True, False]
+
+    plot_widget.clear_histogram()
+    assert plot_widget._view_box.state["mouseEnabled"] == [False, False]
+    assert plot_widget._view_box.state["limits"]["xLimits"] == [None, None]
+
+
+def test_histogram_plot_widget_fits_linear_counts_to_the_bars_in_view(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (0.0, 10_500.0))
+
+    plot_widget._view_box.setXRange(15.0, 35.0, padding=0.0)
+
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (0.0, 31.5))
+
+
+def test_histogram_plot_widget_fits_log_counts_to_the_bars_in_view(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_wide_result(log_y=True))
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, 4.0))
+
+    plot_widget._view_box.setXRange(15.0, 35.0, padding=0.0)
+
+    np.testing.assert_allclose(plot_widget._view_box.viewRange()[1], (1.0, 2.0))
+    assert plot_widget._view_box.state["limits"]["yLimits"][0] == 1.0
+
+
+def test_histogram_plot_widget_zooms_on_command_scroll_and_pans_on_sideways_scroll(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    view_box = plot_widget._view_box
+
+    plain_scroll = FakeWheelEvent(delta=120, scene_pos=_scene_position_at(plot_widget, 20.0))
+    view_box.wheelEvent(plain_scroll)
+    assert plain_scroll.accepted is False
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
+
+    zoom_scroll = FakeWheelEvent(
+        delta=120,
+        scene_pos=_scene_position_at(plot_widget, 20.0),
+        modifiers=Qt.KeyboardModifier.ControlModifier,
+    )
+    view_box.wheelEvent(zoom_scroll)
+    assert zoom_scroll.accepted is True
+    factor = 1.02 ** (-120 / 8)
+    np.testing.assert_allclose(_view_x_range(plot_widget), (20.0 - 20.8 * factor, 20.0 + 20.8 * factor), atol=0.05)
+
+    view_box.setXRange(10.0, 20.0, padding=0.0)
+    units_per_pixel = 10.0 / view_box.width()
+    sideways_scroll = FakeWheelEvent(
+        delta=40,
+        scene_pos=_scene_position_at(plot_widget, 15.0),
+        orientation=Qt.Orientation.Horizontal,
+        pixel_delta=QPoint(40, 0),
+    )
+    view_box.wheelEvent(sideways_scroll)
+    assert sideways_scroll.accepted is True
+    np.testing.assert_allclose(_view_x_range(plot_widget), (10.0 - 40 * units_per_pixel, 20.0 - 40 * units_per_pixel))
+
+    view_box.setXRange(10.0, 20.0, padding=0.0)
+    shift_scroll = FakeWheelEvent(
+        delta=-120,
+        scene_pos=_scene_position_at(plot_widget, 15.0),
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    view_box.wheelEvent(shift_scroll)
+    assert shift_scroll.accepted is True
+    np.testing.assert_allclose(_view_x_range(plot_widget), (10.0 + 40 * units_per_pixel, 20.0 + 40 * units_per_pixel))
+
+
+def test_histogram_plot_widget_leaves_a_plain_scroll_to_the_panel_around_it(qtbot) -> None:
+    # Qt passes a wheel event that the plot leaves unaccepted on to the panel that holds the
+    # plot. It never passes on an event sent from code, so this test checks the acceptance.
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    view_box = plot_widget._view_box
+    graphics_view = plot_widget._plot_widget
+    viewport = graphics_view.viewport()
+
+    def send_wheel(scene_position: QPointF, *, modifiers: Qt.KeyboardModifier) -> bool:
+        position = QPointF(graphics_view.mapFromScene(scene_position))
+        event = QWheelEvent(
+            position,
+            QPointF(viewport.mapToGlobal(position.toPoint())),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            modifiers,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(viewport, event)
+        return event.isAccepted()
+
+    over_plot = view_box.sceneBoundingRect().center()
+    over_axis = QPointF(over_plot.x(), view_box.sceneBoundingRect().bottom() + 12)
+    for scene_position in (over_plot, over_axis):
+        assert send_wheel(scene_position, modifiers=Qt.KeyboardModifier.NoModifier) is False
+        np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
+
+    view_box.setXRange(10.0, 30.0, padding=0.0)
+    assert send_wheel(over_axis, modifiers=Qt.KeyboardModifier.ControlModifier) is True
+
+    low, high = _view_x_range(plot_widget)
+    assert high - low > 20.0
+
+
+def test_histogram_plot_widget_says_how_to_zoom_after_a_plain_scroll(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    hint = plot_widget.findChild(QLabel, "histogram_zoom_hint")
+    assert hint is not None
+    view_box = plot_widget._view_box
+    scene_position = view_box.sceneBoundingRect().center()
+
+    # Without a histogram, the plot leaves the wheel alone.
+    view_box.wheelEvent(FakeWheelEvent(delta=-120, scene_pos=scene_position))
+    assert hint.isHidden()
+
+    plot_widget.set_histogram(make_wide_result())
+    other_scrolls = (
+        FakeWheelEvent(delta=-120, scene_pos=scene_position, modifiers=Qt.KeyboardModifier.ControlModifier),
+        FakeWheelEvent(delta=-120, scene_pos=scene_position, modifiers=Qt.KeyboardModifier.ShiftModifier),
+        FakeWheelEvent(delta=-40, scene_pos=scene_position, orientation=Qt.Orientation.Horizontal),
+        FakeWheelEvent(delta=-120, scene_pos=scene_position, phase=Qt.ScrollPhase.ScrollMomentum),
+    )
+    for scroll in other_scrolls:
+        view_box.wheelEvent(scroll)
+        assert hint.isHidden()
+
+    plain_scroll = FakeWheelEvent(delta=-120, scene_pos=scene_position)
+    view_box.wheelEvent(plain_scroll)
+
+    assert plain_scroll.accepted is False
+    assert not hint.isHidden()
+    expected_text = "Use ⌘ + scroll to zoom" if sys.platform == "darwin" else "Use Ctrl + scroll to zoom"
+    assert hint.text() == expected_text
+    assert hint.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    graphics_view = plot_widget._plot_widget
+    plot_area_center = graphics_view.mapTo(plot_widget, graphics_view.mapFromScene(scene_position))
+    assert abs(hint.geometry().center().x() - plot_area_center.x()) <= 1
+    assert abs(hint.geometry().center().y() - plot_area_center.y()) <= 1
+
+
+def test_histogram_plot_widget_zoom_hint_fades_out_until_the_next_plain_scroll(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    plot_widget._zoom_hint_timer.setInterval(10)
+    hint = plot_widget._zoom_hint
+    scene_position = plot_widget._view_box.sceneBoundingRect().center()
+
+    plot_widget._view_box.wheelEvent(FakeWheelEvent(delta=-120, scene_pos=scene_position))
+    assert not hint.isHidden()
+    qtbot.waitUntil(hint.isHidden, timeout=2000)
+
+    plot_widget._view_box.wheelEvent(FakeWheelEvent(delta=-120, scene_pos=scene_position))
+    assert not hint.isHidden()
+    assert plot_widget._zoom_hint_opacity.opacity() == 1.0
+
+    plot_widget.clear_histogram()
+    assert hint.isHidden()
+
+
+def test_histogram_plot_widget_zooms_on_pinch(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    graphics_view = plot_widget._plot_widget
+    position = QPointF(graphics_view.mapFromScene(_scene_position_at(plot_widget, 20.0)))
+
+    pinch = QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture,
+        QPointingDevice.primaryPointingDevice(),
+        2,
+        position,
+        position,
+        QPointF(graphics_view.viewport().mapToGlobal(position.toPoint())),
+        0.25,
+        QPointF(0.0, 0.0),
+    )
+    QApplication.sendEvent(graphics_view.viewport(), pinch)
+
+    low, high = _view_x_range(plot_widget)
+    np.testing.assert_allclose(high - low, 41.6 / 1.25, rtol=1e-6)
+    assert low < 20.0 < high
 
 
 def test_histogram_plot_widget_replaces_previous_bars(qtbot) -> None:
@@ -204,17 +492,67 @@ def test_histogram_plot_widget_clears_percentile_markers(qtbot) -> None:
 def test_histogram_plot_widget_reset_view_restores_fitted_range(qtbot) -> None:
     plot_widget = _HistogramPlotWidget()
     qtbot.addWidget(plot_widget)
-    result = make_result()
-    plot_widget.set_histogram(result)
+    plot_widget.set_histogram(make_wide_result())
     fitted_range = plot_widget._plot_item.viewRange()
 
-    plot_widget._plot_item.setXRange(0.2, 0.4, padding=0.0)
-    plot_widget._plot_item.setYRange(0.0, 0.5, padding=0.0)
-    plot_widget.reset_view(result)
+    plot_widget._plot_item.setXRange(20.0, 30.0, padding=0.0)
+    plot_widget.reset_view()
 
     reset_range = plot_widget._plot_item.viewRange()
     np.testing.assert_allclose(reset_range[0], fitted_range[0])
     np.testing.assert_allclose(reset_range[1], fitted_range[1])
+
+
+def test_histogram_plot_widget_double_click_shows_the_whole_histogram(qtbot) -> None:
+    class FakeClickEvent:
+        accepted = False
+
+        def double(self) -> bool:
+            return True
+
+        def button(self) -> Qt.MouseButton:
+            return Qt.MouseButton.LeftButton
+
+        def accept(self) -> None:
+            self.accepted = True
+
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    plot_widget.set_histogram(make_wide_result())
+    plot_widget._view_box.setXRange(20.0, 30.0, padding=0.0)
+    click = FakeClickEvent()
+
+    plot_widget._view_box.mouseClickEvent(click)
+
+    assert click.accepted
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
+
+
+def test_histogram_plot_widget_shows_a_reset_zoom_button_while_zoomed_in(qtbot) -> None:
+    plot_widget = _HistogramPlotWidget()
+    qtbot.addWidget(plot_widget)
+    show_plot_widget(qtbot, plot_widget)
+    button = plot_widget.findChild(QPushButton, "histogram_reset_zoom_button")
+    assert button is not None
+    assert button.isHidden()
+
+    plot_widget.set_histogram(make_wide_result())
+    assert button.isHidden()
+
+    plot_widget._view_box.setXRange(20.0, 30.0, padding=0.0)
+    assert not button.isHidden()
+    assert button.text() == "Reset zoom"
+    assert button.geometry().right() < plot_widget.width()
+    assert button.geometry().top() > 0
+
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+
+    assert button.isHidden()
+    np.testing.assert_allclose(_view_x_range(plot_widget), (-0.8, 40.8))
+
+    plot_widget._view_box.setXRange(20.0, 30.0, padding=0.0)
+    plot_widget.clear_histogram()
+    assert button.isHidden()
 
 
 def test_histogram_plot_widget_applies_log_y_and_density_label(qtbot) -> None:

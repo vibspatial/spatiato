@@ -1664,7 +1664,7 @@ class HistogramWidget(QWidget):
         cached_result = self._histogram_controller.result_for_card(card_id)
         if cached_result is not None and not self._histogram_controller.is_running(card_id):
             histogram_card = self._get_card(card_id)
-            histogram_card.plot_widget.reset_view(cached_result)
+            histogram_card.plot_widget.reset_view()
             self._refresh_card_contrast_sync(histogram_card, cached_result)
             self._update_card_status(card_id)
             return

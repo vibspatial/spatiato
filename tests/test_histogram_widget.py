@@ -539,7 +539,7 @@ def test_histogram_widget_reuses_current_result_and_resets_plot_on_repeated_show
     deferred_workers[0].emit_returned()
     first_bar_item = card.plot_widget._bar_item
     assert first_bar_item is not None
-    card.plot_widget.reset_view = lambda _result: reset_view_calls.append(True)  # type: ignore[method-assign]
+    card.plot_widget.reset_view = lambda: reset_view_calls.append(True)  # type: ignore[method-assign]
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
 
