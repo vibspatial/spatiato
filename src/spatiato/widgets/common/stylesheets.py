@@ -1,4 +1,4 @@
-"""The style sheets that Spatiato's widgets share: buttons, checkboxes, input fields, popups and form labels."""
+"""The style sheets that Spatiato's widgets share: buttons, checkboxes, input fields, popups, form labels and headings."""
 
 from spatiato._resources import get_combo_arrow_path
 from spatiato.widgets.common.theme import (
@@ -30,6 +30,14 @@ from spatiato.widgets.common.theme import (
 # muted color, not its weight, sets it apart from the value in its field.
 FORM_LABEL_STYLESHEET = (
     f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 400; padding-top: 6px; background: transparent;"
+)
+# The heading of a section of a form, such as Annotation's "Spatial query": a
+# semibold title in the text color, at the size of the form labels, on a line
+# across the form. It stands above the muted form labels, and the line marks
+# where the section starts, also on a page without cards.
+SECTION_HEADING_STYLESHEET = (
+    f"color: {WIDGET_TEXT_COLOR}; font-weight: 600; background: transparent; "
+    f"margin-top: 8px; border-top: 1px solid {WIDGET_BORDER_COLOR}; padding-top: 12px;"
 )
 ACTION_BUTTON_STYLESHEET = (
     "QPushButton {"
