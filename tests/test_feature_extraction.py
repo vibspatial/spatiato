@@ -1516,14 +1516,14 @@ def test_feature_extraction_controller_refuses_to_launch_while_another_job_keeps
     controller._create_feature_extraction_worker = (  # type: ignore[method-assign]
         lambda job: pytest.fail("A busy table must not start a feature-extraction job.")
     )
-    app_state.mark_table_busy(sdata_blobs, "table", reason="Spatial Query is still writing canonical centers.")
+    app_state.mark_table_busy(sdata_blobs, "table", reason="Annotation is still writing canonical centers.")
 
     assert controller.calculate() is False
     assert controller.has_job_in_flight is False
     assert controller.status_kind == "warning"
-    assert controller.status_message == 'Table "table" is busy: Spatial Query is still writing canonical centers.'
+    assert controller.status_message == 'Table "table" is busy: Annotation is still writing canonical centers.'
     # Only the other job's mark keeps the table busy.
-    assert app_state.table_busy_reasons(sdata_blobs, "table") == ("Spatial Query is still writing canonical centers.",)
+    assert app_state.table_busy_reasons(sdata_blobs, "table") == ("Annotation is still writing canonical centers.",)
 
 
 class _FailingStartWorker(_DeferredWorker):

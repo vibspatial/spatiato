@@ -30,7 +30,7 @@ from napari.layers.shapes._shapes_constants import Mode
 from napari.utils.key_bindings import KeymapHandler, coerce_keybinding
 from napari_builtins.io import csv_to_layer_data, napari_write_shapes
 from shapely.geometry import Polygon
-from spatialdata import SpatialData, read_zarr
+from spatialdata import SpatialData, deepcopy, read_zarr
 from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity, set_transformation
 
@@ -68,6 +68,7 @@ from spatiato.viewer.shapes_styling import (
 )
 from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.annotation.widget import AnnotationWidget
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 
 _SPACE_PAN_TIP_TEXT = (
@@ -4038,7 +4039,14 @@ def test_shapes_annotation_widget_validates_empty_invalid_and_duplicate_names(
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    assert "Shapes element name must not be empty" in _status_text(widget)
+    assert widget.name_edit.text() == "new_shapes"
+    assert widget.create_layer_button.isEnabled() is True
+
+    # An emptied name is the user's next step, not a problem.
+    widget.name_edit.clear()
+    assert widget.create_layer_button.isEnabled() is False
+    assert "Enter Shapes Name" in _status_text(widget)
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
 
     widget.name_edit.setText("bad/name")
     assert widget.create_layer_button.isEnabled() is False
@@ -6094,8 +6102,56 @@ def test_shapes_annotation_widget_save_writes_real_shapes_element(
 
     choose(widget._test_parent.shapes_input, "Create shapes...")
 
+    # The typed name was consumed by the saved element, so a free name comes back.
     assert widget.name_edit.isHidden() is False
+    assert widget.name_edit.text() == "new_shapes"
+
+
+def test_shapes_annotation_widget_suggests_the_next_free_name_after_saving_the_suggested_one(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = NonActivatingDummyViewer()
+    get_or_create_app_state(viewer).set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    assert widget.name_edit.text() == "new_shapes"
+    widget.create_layer_button.click()
+    _add_polygon(viewer.layers[0])
+    widget.save_shapes_button.click()
+    assert "new_shapes" in sdata_blobs.shapes
+
+    choose(widget._test_parent.shapes_input, "Create shapes...")
+
+    assert widget.name_edit.text() == "new_shapes_1"
+    assert widget.create_layer_button.isEnabled() is True
+
+
+def test_shapes_annotation_widget_keeps_a_typed_name_and_renews_a_suggested_one_for_new_spatialdata(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = NonActivatingDummyViewer()
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    taken_sdata = SpatialData(shapes={"New_Shapes": deepcopy(sdata_blobs.shapes["blobs_polygons"])})
+
+    # Element names are compared without case, as SpatialData does.
+    app_state.set_sdata(taken_sdata, discard_current=True)
+
+    assert widget.name_edit.text() == "new_shapes_1"
+
+    widget.name_edit.setText("tumor_regions")
+    app_state.set_sdata(sdata_blobs, discard_current=True)
+
+    assert widget.name_edit.text() == "tumor_regions"
+
+    # A name the user cleared stays empty too.
+    widget.name_edit.clear()
+    app_state.set_sdata(taken_sdata, discard_current=True)
+
     assert widget.name_edit.text() == ""
+    assert "Enter Shapes Name" in _status_text(widget)
 
 
 def test_shapes_annotation_widget_save_syncs_binding_without_primary_registration_event(

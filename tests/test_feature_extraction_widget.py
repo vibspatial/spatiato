@@ -2012,11 +2012,11 @@ def test_feature_extraction_widget_disables_calculate_while_another_job_keeps_th
     other_job = app_state.mark_table_busy(
         sdata_blobs,
         "table",
-        reason="Spatial Query is still writing canonical centers.",
+        reason="Annotation is still writing canonical centers.",
     )
 
     assert widget.calculate_button.isEnabled() is False
-    assert 'Table "table" is busy: Spatial Query is still writing canonical centers.' in _tooltip_text(
+    assert 'Table "table" is busy: Annotation is still writing canonical centers.' in _tooltip_text(
         widget.calculate_button
     )
 

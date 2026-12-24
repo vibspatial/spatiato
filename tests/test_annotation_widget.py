@@ -6,7 +6,8 @@ import numpy as np
 from _choice_input import choose
 from _napari_fakes import NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
 from napari.layers import Shapes
-from qtpy.QtWidgets import QLabel
+from qtpy.QtCore import QPoint
+from qtpy.QtWidgets import QLabel, QWidget
 from spatialdata import SpatialData
 
 import spatiato._app_state as app_state_module
@@ -17,6 +18,7 @@ from spatiato._app_state import get_or_create_app_state
 from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.annotation.widget import AnnotationWidget
 from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 
 _SPACE_PAN_TIP_TEXT = (
@@ -109,6 +111,8 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert parent.shapes_input.choices() == ()
     assert parent.shapes_input.isEnabled() is False
     assert parent.content_layout.indexOf(parent.shapes_annotation) < parent.content_layout.indexOf(parent.spatial_query)
+    assert parent.shapes_section_heading.text() == "Draw shapes"
+    assert parent.spatial_query_section_heading.text() == "Annotate objects in shapes"
     assert parent.spatial_query.annotation_context is parent.annotation_context
     assert parent.spatial_query.run_button.isEnabled() is False
     assert widget.create_layer_button.isEnabled() is False
@@ -120,6 +124,69 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert "Shift-click polygons to add them to the selection" in create_holes_tooltip
     assert "Save the current annotation layer back" in _clean_tooltip_text(widget.save_shapes_button.toolTip())
     assert "No SpatialData Loaded" in _status_text(widget)
+
+
+def _tops(parent: AnnotationWidget, *widgets: QWidget) -> list[int]:
+    return [widget.mapTo(parent.scroll_content, QPoint(0, 0)).y() for widget in widgets]
+
+
+def _field_x(parent: AnnotationWidget) -> set[int]:
+    spatial_query = parent.spatial_query
+    fields = [
+        parent.coordinate_system_input,
+        parent.shapes_input,
+        parent.shapes_annotation.name_edit,
+        spatial_query.labels_input,
+        spatial_query.table_input,
+        spatial_query.column_mode_combo,
+        spatial_query.existing_column_input,
+        spatial_query.new_column_edit,
+        spatial_query.annotation_action_combo,
+    ]
+    return {field.mapTo(parent.scroll_content, QPoint(0, 0)).x() for field in fields if field.isVisible()}
+
+
+def test_annotation_widget_has_a_section_per_tool_below_the_coordinate_system(qtbot) -> None:
+    parent = AnnotationWidget()
+    qtbot.addWidget(parent)
+    parent.resize(WIDGET_MIN_WIDTH, 1600)
+    parent.show()
+    qtbot.waitExposed(parent)
+
+    tops = _tops(
+        parent,
+        parent.coordinate_system_input,
+        parent.shapes_section_heading,
+        parent.shapes_input,
+        parent.shapes_annotation,
+        parent.spatial_query_section_heading,
+        parent.spatial_query,
+    )
+
+    assert tops == sorted(tops)
+    assert len(set(tops)) == len(tops)
+
+
+def test_annotation_widget_starts_the_fields_of_its_three_forms_at_one_x(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = NonActivatingDummyViewer()
+    get_or_create_app_state(viewer).set_sdata(sdata_blobs)
+    parent = AnnotationWidget(viewer)
+    qtbot.addWidget(parent)
+    parent.resize(WIDGET_MIN_WIDTH, 1600)
+    parent.show()
+    qtbot.waitExposed(parent)
+    spatial_query = parent.spatial_query
+    choose(spatial_query.labels_input, "blobs_labels")
+    assert spatial_query.selected_column_mode == "new"
+
+    qtbot.waitUntil(lambda: len(_field_x(parent)) == 1)
+    (field_x,) = _field_x(parent)
+
+    # "Existing column" replaces "New column name", a longer label: the fields stay where they are.
+    spatial_query.column_mode_combo.setCurrentIndex(spatial_query.column_mode_combo.findData("existing"))
+
+    qtbot.waitUntil(lambda: spatial_query.existing_column_input.isVisible())
+    assert _field_x(parent) == {field_x}
 
 
 def test_annotation_widget_destruction_unregisters_its_participants(qtbot) -> None:
@@ -155,9 +222,11 @@ def test_annotation_widget_refreshes_when_shared_sdata_changes(
     assert widget.selected_coordinate_system == "global"
     assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert widget.name_edit.isEnabled() is True
-    assert widget.create_layer_button.isEnabled() is False
+    # A free name is filled in, so the new shapes are ready to create.
+    assert widget.name_edit.text() == "new_shapes"
+    assert widget.create_layer_button.isEnabled() is True
     assert widget.save_shapes_button.isEnabled() is False
-    assert "Shapes element name must not be empty" in _status_text(widget)
+    assert 'Create shapes layer "new_shapes"' in _status_text(widget)
     assert widget._test_parent.spatial_query.selected_spatialdata is sdata_blobs
     assert widget._test_parent.spatial_query.selected_coordinate_system == "global"
 

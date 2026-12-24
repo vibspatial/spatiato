@@ -322,7 +322,7 @@ def test_cancel_detaches_the_centers_job_which_still_publishes_its_change_and_re
     assert controller.is_running is False
     assert controller.has_job_in_flight is True
     assert app_state.is_table_busy(sdata_blobs, "table") is True
-    assert controller.status_message == "Spatial query cancelled; the canonical centers are still being written."
+    assert controller.status_message == "Annotation cancelled; the canonical centers are still being written."
     # One centers job at a time, attached or detached.
     assert not _start(controller, sdata_blobs)
 
@@ -406,7 +406,7 @@ def test_cancel_during_the_query_phase_quits_the_query_worker(
     assert controller.cancel_active_operation()
 
     assert query_worker.quit_called is True
-    assert controller.status_message == "Spatial query containment query cancelled."
+    assert controller.status_message == "Annotation cancelled."
     query_worker.emit_returned(_query_result(sdata_blobs, count=1))
     assert accepted_queries == []
 

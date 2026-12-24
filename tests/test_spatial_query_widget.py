@@ -115,6 +115,7 @@ def test_spatial_query_shell_starts_inactive_without_parent_context(qtbot) -> No
     assert widget.labels_input.placeholderText() == "Choose a labels element"
     assert widget.labels_input.isEnabled() is False
     assert widget.table_input.isEnabled() is False
+    assert widget.table_input.placeholderText() == "Choose labels first"
     assert widget.run_button.isEnabled() is False
     assert widget.status_label.objectName() == "spatial_query_status_label"
     assert widget.run_button.text() == "Apply annotation"
@@ -122,6 +123,22 @@ def test_spatial_query_shell_starts_inactive_without_parent_context(qtbot) -> No
     assert not hasattr(widget, "cache_status_label")
     assert not hasattr(widget, "readiness_status_label")
     assert "No SpatialData Loaded" in _status_text(widget.status_label)
+
+
+def test_spatial_query_shell_table_field_says_why_it_is_empty(qtbot, sdata_blobs: SpatialData) -> None:
+    del sdata_blobs["table"]
+    widget = SpatialQuery(_Viewer())
+    qtbot.addWidget(widget)
+    widget.apply_annotation_context(_context(sdata_blobs))
+
+    assert widget.table_input.value() is None
+    assert widget.table_input.placeholderText() == "Choose labels first"
+
+    _select_labels(widget)
+
+    assert widget.selected_labels_name == "blobs_labels"
+    assert widget.table_input.value() is None
+    assert widget.table_input.placeholderText() == "No table annotates these labels"
 
 
 def test_spatial_query_persistence_controls_bind_to_selected_labels_table(
@@ -358,7 +375,7 @@ def test_spatial_query_adopts_reloaded_columns_centers_status_and_neutral_stylin
     assert np.allclose(viewer.layers[0].colormap.map(1), neutral_rgba)
 
 
-def test_spatial_query_shell_requires_an_explicit_new_column_name_and_captures_run_inputs(
+def test_spatial_query_shell_suggests_a_new_column_name_and_captures_run_inputs(
     qtbot,
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
@@ -391,18 +408,26 @@ def test_spatial_query_shell_requires_an_explicit_new_column_name_and_captures_r
     assert widget.selected_labels_name == "blobs_labels"
     assert widget.selected_table_name == "table"
     assert widget.selected_column_mode == "new"
-    assert widget.new_column_edit.text() == ""
-    assert widget.new_column_edit.placeholderText() == "spatial_annotation"
-    assert widget.selected_column_name is None
+    # The conventional name is filled in; the column is created only by an Apply.
+    assert widget.new_column_edit.text() == "spatial_annotation"
+    assert widget.selected_column_name == "spatial_annotation"
+    assert "spatial_annotation" not in sdata_blobs.tables["table"].obs.columns
     assert widget.centers_status is not None
     assert widget.run_button.isEnabled() is False
-    assert "Enter a new annotation column name" in _status_text(widget.status_label)
+    assert "Enter a non-empty annotation value" in _status_text(widget.status_label)
     assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
     assert inspection_calls == 1
     assert len(viewer.layers) == 1  # Explicit labels selection may claim primary-label styling.
     neutral_rgba = np.asarray(to_rgba(MISSING_CATEGORICAL_COLOR), dtype=np.float32)
     assert np.allclose(viewer.layers[0].colormap.map(1), neutral_rgba)
     assert np.allclose(viewer.layers[0].colormap.map(10_000), neutral_rgba)
+
+    # An emptied name is the user's next step, not a problem.
+    widget.new_column_edit.clear()
+    assert widget.new_column_edit.placeholderText() == "Enter a column name"
+    assert widget.selected_column_name is None
+    assert "Enter a new annotation column name" in _status_text(widget.status_label)
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
 
     widget.new_column_edit.setText("reviewed_annotation")
     assert widget.selected_column_name == "reviewed_annotation"
@@ -461,15 +486,15 @@ def test_spatial_query_shell_uses_compatible_default_and_styles_only_after_expli
     assert viewer.layers.selection.active is viewer.layers[0]
     assert viewer.layers[0].name == "blobs_labels"
     assert np.allclose(viewer.layers[0].colormap.map(1), np.asarray(to_rgba("#ff0000"), dtype=np.float32))
-    assert widget.new_column_edit.text() == ""
-    assert widget.new_column_edit.placeholderText() == "spatial_annotation"
+    # The conventional column exists, so the new column name is the next free one.
+    assert widget.new_column_edit.text() == "spatial_annotation_1"
 
     widget.column_mode_combo.setCurrentIndex(widget.column_mode_combo.findData("new"))
 
-    assert widget.new_column_edit.text() == ""
-    assert widget.selected_column_name is None
+    assert widget.new_column_edit.text() == "spatial_annotation_1"
+    assert widget.selected_column_name == "spatial_annotation_1"
     assert widget.run_button.isEnabled() is False
-    assert "Enter a new annotation column name" in _status_text(widget.status_label)
+    assert "Enter a non-empty annotation value" in _status_text(widget.status_label)
     assert np.allclose(
         viewer.layers[0].colormap.map(1),
         np.asarray(to_rgba(MISSING_CATEGORICAL_COLOR), dtype=np.float32),
@@ -617,7 +642,7 @@ def test_spatial_query_shell_uses_named_default_when_preferred_existing_column_d
     assert np.allclose(viewer.layers[0].colormap.map(1), np.asarray(to_rgba("#ff0000"), dtype=np.float32))
 
 
-def test_spatial_query_shell_explains_incompatible_preferred_column_with_empty_new_draft(
+def test_spatial_query_shell_explains_incompatible_preferred_column_once_the_new_draft_is_cleared(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -634,14 +659,18 @@ def test_spatial_query_shell_explains_incompatible_preferred_column_with_empty_n
     widget.apply_annotation_context(_context(sdata_blobs))
     _select_labels(widget)
 
+    # The incompatible column is not offered, and the suggested new name avoids it.
     assert widget.selected_column_mode == "new"
-    assert widget.new_column_edit.text() == ""
-    assert widget.new_column_edit.placeholderText() == "spatial_annotation"
+    assert widget.new_column_edit.text() == "spatial_annotation_1"
+    assert widget.selected_column_name == "spatial_annotation_1"
+
+    widget.new_column_edit.clear()
+
     assert widget.selected_column_name is None
     assert widget.run_button.isEnabled() is False
     status_text = _status_text(widget.status_label)
     assert 'Existing annotation column "spatial_annotation" cannot be used' in status_text
-    assert "categorical column containing only strings or positive integers" in status_text
+    assert "must be categorical, with only strings or positive integers" in status_text
     assert "different New-column name" in status_text
     # An incompatible column is a problem with the table, not a next step.
     assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.status_label.styleSheet()
@@ -658,7 +687,7 @@ def test_spatial_query_shell_explains_incompatible_preferred_column_with_empty_n
     assert widget.run_button.isEnabled() is True
 
 
-def test_spatial_query_shell_clears_new_column_draft_when_table_changes(
+def test_spatial_query_shell_replaces_new_column_draft_when_table_changes(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -676,12 +705,11 @@ def test_spatial_query_shell_clears_new_column_draft_when_table_changes(
     next_table = "table" if widget.selected_table_name == "second_table" else "second_table"
     choose(widget.table_input, next_table)
 
+    # A draft belongs to its table: the other table gets the suggested name.
     assert widget.selected_table_name == next_table
     assert widget.selected_column_mode == "new"
-    assert widget.new_column_edit.text() == ""
-    assert widget.new_column_edit.placeholderText() == "spatial_annotation"
-    assert widget.selected_column_name is None
-    assert widget.run_button.isEnabled() is False
+    assert widget.new_column_edit.text() == "spatial_annotation"
+    assert widget.selected_column_name == "spatial_annotation"
 
 
 def test_spatial_query_shell_keeps_invalid_centers_ready_for_recalculation(
@@ -704,7 +732,7 @@ def test_spatial_query_shell_keeps_invalid_centers_ready_for_recalculation(
     assert centers_status.state == "invalid"
     assert widget.run_button.isEnabled() is True
     status_text = _status_text(widget.status_label)
-    assert "Spatial Query Ready" in status_text
+    assert "Ready to Annotate" in status_text
     assert 'Centers for every labels element of table "table" will be recalculated' in status_text
     # harpy's reason is the tooltip, not the visible text.
     assert centers_status.reason not in status_text
@@ -957,7 +985,7 @@ def test_spatial_query_waits_for_a_detached_centers_job_before_a_new_run(
     assert widget.centers_status is not None
     assert widget.centers_status.state == "valid"
     assert widget.run_button.isEnabled() is True
-    assert "Spatial Query Ready" in _status_text(widget.status_label)
+    assert "Ready to Annotate" in _status_text(widget.status_label)
 
 
 def test_spatial_query_waits_while_another_job_keeps_the_selected_table_busy(
@@ -986,7 +1014,7 @@ def test_spatial_query_waits_while_another_job_keeps_the_selected_table_busy(
 
     assert widget.run_button.isEnabled() is True
     assert widget.centers_status.state == "valid"
-    assert "Spatial Query Ready" in _status_text(widget.status_label)
+    assert "Ready to Annotate" in _status_text(widget.status_label)
 
 
 def test_spatial_query_child_applies_new_annotation_and_publishes_exact_paths(
@@ -1028,7 +1056,8 @@ def test_spatial_query_child_applies_new_annotation_and_publishes_exact_paths(
     )
     assert widget.selected_column_mode == "existing"
     assert widget.selected_column_name == "spatial_annotation"
-    assert widget.new_column_edit.text() == ""
+    # The applied name is taken now, so a new column would get the next free one.
+    assert widget.new_column_edit.text() == "spatial_annotation_1"
     assert "Annotation Applied" in _status_text(widget.status_label)
     assert "Overwritten: 0" in _status_text(widget.status_label)
     assert widget.app_state.snapshot_table_dirty_state(sdata_blobs, "table").paths == event.paths
