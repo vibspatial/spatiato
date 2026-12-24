@@ -31,7 +31,7 @@ from spatiato.widgets.common.theme import (
 FORM_LABEL_STYLESHEET = (
     f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 400; padding-top: 6px; background: transparent;"
 )
-# The heading of a section of a form, such as Annotation's "Spatial query": a
+# The heading of a section of a form, such as Annotation's "Draw shapes": a
 # semibold title in the text color, at the size of the form labels, on a line
 # across the form. It stands above the muted form labels, and the line marks
 # where the section starts, also on a page without cards.

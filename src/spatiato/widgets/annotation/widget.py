@@ -24,7 +24,7 @@ from spatiato.core.spatialdata import (
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
 from spatiato.widgets.common.icons import create_header_logo
 from spatiato.widgets.common.inputs import SearchableChoiceInput
-from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.labels import align_form_label_widths, create_form_label, create_section_heading
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
@@ -159,15 +159,28 @@ class AnnotationWidget(QWidget):
         self.shapes_input.setObjectName("annotation_shapes_input")
         self.shapes_input.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
+        # The coordinate system serves both tools, so the first section starts
+        # below it, with the Shapes element that the shapes tool edits.
+        self.shapes_section_heading = create_section_heading("Draw shapes")
+        self.shapes_section_heading.setObjectName("annotation_shapes_section_heading")
         selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_input)
+        selector_layout.addRow(self.shapes_section_heading)
         selector_layout.addRow(create_form_label("Shapes"), self.shapes_input)
         self.content_layout.addLayout(selector_layout)
 
         self.shapes_annotation = ShapesAnnotation(napari_viewer)
         self.content_layout.addWidget(self.shapes_annotation)
+        self.spatial_query_section_heading = create_section_heading("Annotate objects in shapes")
+        self.spatial_query_section_heading.setObjectName("annotation_spatial_query_section_heading")
+        self.content_layout.addWidget(self.spatial_query_section_heading)
         self.spatial_query = SpatialQuery(napari_viewer)
         self.content_layout.addWidget(self.spatial_query)
         self.content_layout.addStretch(1)
+        # Three forms, in one column: their fields start at one x.
+        align_form_label_widths(
+            self,
+            (selector_layout, self.shapes_annotation.form_layout, self.spatial_query.form_layout),
+        )
 
         self.scroll_area.setWidget(self.scroll_content)
         root_layout.addWidget(self.scroll_area)
