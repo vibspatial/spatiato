@@ -78,6 +78,7 @@ from spatiato.widgets.spatial_query.viewer_styling import (
 
 if TYPE_CHECKING:
     import napari
+    from anndata import AnnData
     from spatialdata import SpatialData
 
 type _TargetColumnMode = Literal["existing", "new"]
@@ -274,6 +275,9 @@ class SpatialQuery(QWidget):
         self._layer_styling_error: str | None = None
         self._active_run_intent: _SpatialQueryRunIntent | None = None
         self._status_card_spec: _SpatialQueryStatusCardSpec | None = None
+        # Whether the new column name is one the widget suggested, which it may
+        # replace, or one the user typed or cleared, which it keeps as a draft.
+        self._new_column_name_is_suggested = True
         self._controller = SpatialQueryController(
             table_busy_marker=self._app_state,
             on_state_changed=self._on_controller_state_changed,
@@ -285,12 +289,13 @@ class SpatialQuery(QWidget):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(10)
 
-        form_layout = QFormLayout()
-        form_layout.setContentsMargins(0, 0, 0, 0)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form_layout.setHorizontalSpacing(12)
-        form_layout.setVerticalSpacing(10)
+        # The Annotation parent aligns the labels of this form with its own.
+        self.form_layout = QFormLayout()
+        self.form_layout.setContentsMargins(0, 0, 0, 0)
+        self.form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.form_layout.setHorizontalSpacing(12)
+        self.form_layout.setVerticalSpacing(10)
 
         self.labels_input = self._create_choice_input(
             "spatial_query_labels_input",
@@ -316,9 +321,9 @@ class SpatialQuery(QWidget):
         self.new_column_edit = QLineEdit()
         self.new_column_edit.setObjectName("spatial_query_new_column_edit")
         self.new_column_edit.setAccessibleName("New annotation column name")
-        # Suggest the conventional name without turning it into an implicit
-        # schema target; only text entered by the user is validated or applied.
-        self.new_column_edit.setPlaceholderText(_PREFERRED_ANNOTATION_COLUMN_NAME)
+        # The field holds a free name, which the user may change; see
+        # `_refresh_columns`. The placeholder only shows once it is cleared.
+        self.new_column_edit.setPlaceholderText("Enter a column name")
         self.new_column_edit.setMinimumWidth(_FIELD_MIN_WIDTH)
         self.new_column_edit.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.new_column_edit.setToolTip(
@@ -363,14 +368,14 @@ class SpatialQuery(QWidget):
         self.existing_column_label = create_form_label("Existing column")
         self.new_column_label = create_form_label("New column name")
         self.annotation_value_label = create_form_label("Annotation value")
-        form_layout.addRow(create_form_label("Labels"), self.labels_input)
-        form_layout.addRow(create_form_label("Table"), self.table_input)
-        form_layout.addRow(create_form_label("Target mode"), self.column_mode_combo)
-        form_layout.addRow(self.existing_column_label, self.existing_column_input)
-        form_layout.addRow(self.new_column_label, self.new_column_edit)
-        form_layout.addRow(create_form_label("Action"), self.annotation_action_combo)
-        form_layout.addRow(self.annotation_value_label, self.annotation_value_stack)
-        root_layout.addLayout(form_layout)
+        self.form_layout.addRow(create_form_label("Labels"), self.labels_input)
+        self.form_layout.addRow(create_form_label("Table"), self.table_input)
+        self.form_layout.addRow(create_form_label("Target mode"), self.column_mode_combo)
+        self.form_layout.addRow(self.existing_column_label, self.existing_column_input)
+        self.form_layout.addRow(self.new_column_label, self.new_column_edit)
+        self.form_layout.addRow(create_form_label("Action"), self.annotation_action_combo)
+        self.form_layout.addRow(self.annotation_value_label, self.annotation_value_stack)
+        root_layout.addLayout(self.form_layout)
 
         self.status_label = QLabel()
         self.status_label.setObjectName("spatial_query_status_label")
@@ -688,6 +693,11 @@ class SpatialQuery(QWidget):
             next_table = table_names[0]
         self.table_input.set_choices(table_names, value=next_table)
         self.table_input.setEnabled(bool(table_names))
+        # The empty field says why it is empty.
+        if labels_name is None:
+            self.table_input.setPlaceholderText("Choose labels first")
+        else:
+            self.table_input.setPlaceholderText("No table annotates these labels")
 
     def _refresh_columns(
         self,
@@ -717,11 +727,21 @@ class SpatialQuery(QWidget):
             next_mode = "new"
             next_existing_column = None
 
+        # A draft the user typed is kept when the caller keeps it; otherwise the
+        # field holds the first free name, which follows the table.
+        if self._new_column_name_is_suggested or not preferred_new_column:
+            self._new_column_name_is_suggested = True
+            new_column = _free_annotation_column_name(
+                None if sdata is None or table_name is None else sdata.tables[table_name]
+            )
+        else:
+            new_column = preferred_new_column
+
         with QSignalBlocker(self.column_mode_combo):
             self.column_mode_combo.setCurrentIndex(self.column_mode_combo.findData(next_mode))
         self.existing_column_input.set_choices(column_names, value=next_existing_column)
         with QSignalBlocker(self.new_column_edit):
-            self.new_column_edit.setText(preferred_new_column)
+            self.new_column_edit.setText(new_column)
 
         self.column_mode_combo.setEnabled(table_name is not None)
         self.existing_column_input.setEnabled(bool(column_names))
@@ -810,6 +830,8 @@ class SpatialQuery(QWidget):
 
     def _on_new_column_changed(self, text: str) -> None:
         del text
+        # The widget sets the name with the signal blocked, so this is the user's name.
+        self._new_column_name_is_suggested = False
         self._invalidate_run()
         self._refresh_controls_and_status()
 
@@ -881,7 +903,7 @@ class SpatialQuery(QWidget):
             annotation_value=mutation_resolution.value,
         )
         self._status_card_spec = build_spatial_query_controller_status_card_spec(
-            message="Starting spatial query.",
+            message="Starting annotation.",
             kind="info",
             is_running=True,
         )
@@ -1178,7 +1200,7 @@ class SpatialQuery(QWidget):
         table = sdata.tables[table_name]
         new_column_draft = self.new_column_edit.text()
         if not new_column_draft.strip():
-            # Placeholder text is not a target value. Still explain when the
+            # The user cleared the suggested name. Still explain when the
             # conventional column exists but was excluded as incompatible.
             if _PREFERRED_ANNOTATION_COLUMN_NAME in table.obs.columns:
                 try:
@@ -1192,8 +1214,8 @@ class SpatialQuery(QWidget):
                         column_name=None,
                         error=(
                             f'Existing annotation column "{_PREFERRED_ANNOTATION_COLUMN_NAME}" cannot be used because '
-                            "Spatial Query requires a categorical column containing only strings or positive "
-                            "integers. Choose another compatible Existing column or enter a different New-column name."
+                            "an annotation column must be categorical, with only strings or positive integers. "
+                            "Choose another compatible Existing column or enter a different New-column name."
                         ),
                     )
             return _AnnotationColumnResolution(
@@ -1227,8 +1249,8 @@ class SpatialQuery(QWidget):
                 mode=None,
                 column_name=None,
                 error=(
-                    f'New annotation column "{column_name}" is reserved for Object Classification and cannot be '
-                    "created by Spatial Query."
+                    f'New annotation column "{column_name}" is reserved for Object Classification. '
+                    "Enter a different New-column name."
                 ),
             )
         if column_name in table.obs.columns:
@@ -1239,8 +1261,8 @@ class SpatialQuery(QWidget):
                     mode=None,
                     column_name=None,
                     error=(
-                        f'Annotation column "{column_name}" already exists but cannot be used because Spatial Query '
-                        "requires a categorical column containing only strings or positive integers. Choose another "
+                        f'Annotation column "{column_name}" already exists but cannot be used because an annotation '
+                        "column must be categorical, with only strings or positive integers. Choose another "
                         "compatible Existing column or enter a different New-column name."
                     ),
                 )
@@ -1415,3 +1437,19 @@ class SpatialQuery(QWidget):
             kind=spec.kind,
             tooltip_message=spec.tooltip_message,
         )
+
+
+def _free_annotation_column_name(table: AnnData | None) -> str:
+    """Return the conventional annotation column name, or else with the first number suffix that `table` lacks.
+
+    Without a table, the conventional name itself.
+    """
+    column_name = _PREFERRED_ANNOTATION_COLUMN_NAME
+    if table is None:
+        return column_name
+
+    suffix = 1
+    while column_name in table.obs.columns:
+        column_name = f"{_PREFERRED_ANNOTATION_COLUMN_NAME}_{suffix}"
+        suffix += 1
+    return column_name
