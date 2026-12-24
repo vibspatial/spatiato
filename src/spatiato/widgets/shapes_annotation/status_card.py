@@ -103,6 +103,14 @@ def build_annotation_existing_target_ready_card_spec(
     )
 
 
+def build_annotation_shapes_name_missing_card_spec() -> _ShapesAnnotationStatusCardSpec:
+    return _ShapesAnnotationStatusCardSpec(
+        title="Enter Shapes Name",
+        lines=("Enter a name for the new shapes element.",),
+        kind="info",
+    )
+
+
 def build_annotation_invalid_shapes_name_card_spec(message: str) -> _ShapesAnnotationStatusCardSpec:
     return _ShapesAnnotationStatusCardSpec(
         title="Invalid Shapes Name",

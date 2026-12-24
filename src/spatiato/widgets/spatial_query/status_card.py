@@ -41,11 +41,12 @@ def build_spatial_query_controller_status_card_spec(
     if not isinstance(message, str) or not message:
         raise ValueError("Spatial Query execution status requires a non-empty message.")
     if is_running:
-        title = "Spatial Query Running"
+        title = "Annotating Objects"
     elif kind == "error":
-        title = "Spatial Query Failed"
+        title = "Annotation Failed"
     else:
-        title = "Spatial Query Complete"
+        # Also after a cancel, or when no object lies inside the shapes.
+        title = "Annotation Finished"
     return _SpatialQueryStatusCardSpec(
         title=title,
         lines=(message,),
@@ -150,7 +151,7 @@ def build_spatial_query_status_card_spec(
     if not has_spatialdata:
         return _SpatialQueryStatusCardSpec(
             title="No SpatialData Loaded",
-            lines=("Load a SpatialData object before configuring Spatial Query.",),
+            lines=("Load a SpatialData object before annotating objects.",),
             kind="info",
         )
     if coordinate_system is None:
@@ -162,13 +163,13 @@ def build_spatial_query_status_card_spec(
     if saved_shapes_name is None:
         return _SpatialQueryStatusCardSpec(
             title="Saved Shapes Required",
-            lines=("Select an existing Shapes element or save the new Shapes annotation first.",),
+            lines=("Select an existing Shapes element or save the new shapes first.",),
             kind="info",
         )
     if has_unsaved_shapes_changes:
         return _SpatialQueryStatusCardSpec(
             title="Save or Discard Shapes Changes",
-            lines=("Spatial Query uses saved in-memory geometry and cannot run while the selected Shapes is dirty.",),
+            lines=("Objects are annotated with the saved shapes, so save or discard the changes first.",),
             kind="warning",
         )
     if labels_name is None:
@@ -212,7 +213,7 @@ def build_spatial_query_status_card_spec(
     if layer_styling_error is not None:
         return _SpatialQueryStatusCardSpec(
             title="Layer Styling Warning",
-            lines=(layer_styling_error, "Spatial Query can still run."),
+            lines=(layer_styling_error, "Objects can still be annotated."),
             kind="warning",
         )
 
@@ -222,9 +223,9 @@ def build_spatial_query_status_card_spec(
         table_name,
     )
     return _SpatialQueryStatusCardSpec(
-        title="Spatial Query Ready",
+        title="Ready to Annotate",
         lines=(
-            f'Shapes "{saved_shapes_name}" will query labels "{labels_name}".',
+            f'Objects of "{labels_name}" inside "{saved_shapes_name}" will be annotated.',
             f"Target: {annotation_column_description or 'unknown annotation column'}.",
             annotation_mutation_description or "Annotation action is not configured.",
             centers_line,
@@ -243,13 +244,13 @@ def _build_ready_centers_status(
         return f'Centers for "{labels_name}" will be reused.', "success", None
     if status.state == "absent":
         return (
-            f'Centers for every labels element of table "{table_name}" will be calculated before querying.',
+            f'Centers for every labels element of table "{table_name}" will be calculated first.',
             "info",
             _CENTER_CALCULATION_TOOLTIP,
         )
     # Invalid: harpy's reason, also for an older record, explains why.
     return (
-        f'Centers for every labels element of table "{table_name}" will be recalculated before querying.',
+        f'Centers for every labels element of table "{table_name}" will be recalculated first.',
         "info",
         status.reason,
     )

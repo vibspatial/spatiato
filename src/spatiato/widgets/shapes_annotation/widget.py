@@ -99,6 +99,7 @@ from spatiato.widgets.shapes_annotation.status_card import (
     build_annotation_save_success_card_spec,
     build_annotation_save_unavailable_card_spec,
     build_annotation_shapes_name_exists_card_spec,
+    build_annotation_shapes_name_missing_card_spec,
     build_annotation_shapes_unavailable_card_spec,
     build_annotation_target_missing_card_spec,
     build_create_holes_error_card_spec,
@@ -301,6 +302,9 @@ class ShapesAnnotation(QWidget):
         # that this widget started itself.
         self._is_handling_widget_owned_registration = False
         self._is_handling_active_layer_change = False
+        # Whether the new shapes name is one the widget suggested, which it may
+        # replace, or one the user typed or cleared, which it leaves alone.
+        self._new_shapes_name_is_suggested = True
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -311,23 +315,26 @@ class ShapesAnnotation(QWidget):
         self.status_label.setObjectName("shapes_annotation_status_label")
         self.status_label.setWordWrap(True)
 
-        form_layout = QFormLayout()
-        form_layout.setContentsMargins(0, 0, 0, 0)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form_layout.setHorizontalSpacing(12)
-        form_layout.setVerticalSpacing(10)
+        # The Annotation parent aligns the labels of this form with its own.
+        self.form_layout = QFormLayout()
+        self.form_layout.setContentsMargins(0, 0, 0, 0)
+        self.form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.form_layout.setHorizontalSpacing(12)
+        self.form_layout.setVerticalSpacing(10)
 
         self.new_shapes_name_label = create_form_label("New shapes name")
         self.new_shapes_name_label.setObjectName("shapes_annotation_new_shapes_name_label")
 
         self.name_edit = QLineEdit()
         self.name_edit.setObjectName("shapes_annotation_new_shapes_name_edit")
-        self.name_edit.setPlaceholderText(_DEFAULT_NEW_SHAPES_NAME)
+        # The field holds a free name, which the user may change; see
+        # `_suggest_new_shapes_name`. The placeholder only shows once it is cleared.
+        self.name_edit.setPlaceholderText("Enter a shapes name")
         self.name_edit.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.name_edit.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        form_layout.addRow(self.new_shapes_name_label, self.name_edit)
+        self.form_layout.addRow(self.new_shapes_name_label, self.name_edit)
 
         button_grid = QGridLayout()
         button_grid.setContentsMargins(0, 0, 0, 0)
@@ -365,7 +372,7 @@ class ShapesAnnotation(QWidget):
         button_grid.setColumnStretch(0, 1)
         button_grid.setColumnStretch(1, 1)
 
-        self.content_layout.addLayout(form_layout)
+        self.content_layout.addLayout(self.form_layout)
         self.content_layout.addLayout(button_grid)
         self.content_layout.addWidget(self.status_label)
 
@@ -476,6 +483,7 @@ class ShapesAnnotation(QWidget):
                 )
             ]
 
+        self._suggest_new_shapes_name()
         self._set_create_name_controls_visible(next_target is not None and next_target.mode == "create_new")
         self._refresh_create_layer_state()
         selection_changed = previous_coordinate_system != next_coordinate_system or previous_target != next_target
@@ -488,7 +496,23 @@ class ShapesAnnotation(QWidget):
             self._open_existing_annotation_layer()
 
     def _on_shapes_name_changed(self, _text: str) -> None:
+        # The widget sets the name with the signal blocked, so this is the user's name.
+        self._new_shapes_name_is_suggested = False
         self._refresh_create_layer_state()
+
+    def _suggest_new_shapes_name(self) -> None:
+        """Fill in the first free name for new shapes, such as "new_shapes" or "new_shapes_1".
+
+        A name the user typed, or cleared, stays, and so does the name of the
+        layer of an edit session. A suggested name follows the SpatialData
+        object: once an element has it, the next free name replaces it.
+        """
+        sdata = self._app_state.sdata
+        if sdata is None or not self._new_shapes_name_is_suggested or self._annotation_layer is not None:
+            return
+
+        with QSignalBlocker(self.name_edit):
+            self.name_edit.setText(_free_shapes_name(sdata, _DEFAULT_NEW_SHAPES_NAME))
 
     def show_shapes_target_validation_error(self, message: str) -> None:
         """Show why the parent rejected an existing Shapes target."""
@@ -712,12 +736,7 @@ class ShapesAnnotation(QWidget):
         except ValueError:
             base_name = _DEFAULT_NEW_SHAPES_NAME
 
-        shapes_name = base_name
-        suffix = 1
-        while spatialdata_element_name_exists(sdata, shapes_name):
-            shapes_name = f"{base_name}_{suffix}"
-            suffix += 1
-        return shapes_name
+        return _free_shapes_name(sdata, base_name)
 
     def _adopt_native_shapes_layer(self, layer: Shapes, *, shapes_name: str, coordinate_system: str) -> None:
         sdata = self._app_state.sdata
@@ -1168,9 +1187,9 @@ class ShapesAnnotation(QWidget):
         source_shapes_index_feature_name = previous_session.source_shapes_index_feature_name
         if previous_session.mode == "create_new":
             source_shapes_index_feature_name = DEFAULT_SHAPES_INDEX_NAME
-            # The typed create-new name has now been consumed by the saved
-            # element, so reset the hidden field before it is shown again.
-            self._clear_consumed_new_shapes_name()
+            # The saved element has consumed the create-new name, so reset the
+            # hidden field before it is shown again.
+            self._reset_consumed_new_shapes_name()
 
         # Bring the Spatiato registry back in sync with the just-saved
         # SpatialData element. The same live layer can now represent a
@@ -1199,7 +1218,10 @@ class ShapesAnnotation(QWidget):
         )
         self._annotation_clean_snapshot = _capture_annotation_layer_snapshot(layer)
 
-    def _clear_consumed_new_shapes_name(self) -> None:
+    def _reset_consumed_new_shapes_name(self) -> None:
+        # The next context the field shows in, with no edit session, fills in
+        # the next free name, also when the user had typed the saved one.
+        self._new_shapes_name_is_suggested = True
         with QSignalBlocker(self.name_edit):
             self.name_edit.clear()
 
@@ -1291,6 +1313,12 @@ class ShapesAnnotation(QWidget):
                     coordinate_system=coordinate_system,
                 )
             )
+            self.create_layer_button.setEnabled(False)
+            self._refresh_save_shapes_state()
+            return
+
+        if not self.name_edit.text().strip():
+            self._apply_status_card_spec(build_annotation_shapes_name_missing_card_spec())
             self.create_layer_button.setEnabled(False)
             self._refresh_save_shapes_state()
             return
@@ -1720,3 +1748,13 @@ class ShapesAnnotation(QWidget):
             self._annotation_context.shapes_target is not None
             and self._annotation_context.shapes_target.mode == "create_new"
         )
+
+
+def _free_shapes_name(sdata: SpatialData, base_name: str) -> str:
+    """Return `base_name`, or else `base_name` with the first number suffix that no element of `sdata` has."""
+    shapes_name = base_name
+    suffix = 1
+    while spatialdata_element_name_exists(sdata, shapes_name):
+        shapes_name = f"{base_name}_{suffix}"
+        suffix += 1
+    return shapes_name

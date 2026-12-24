@@ -41,10 +41,10 @@ thread_worker = _resolve_thread_worker()
 type SpatialQueryStatusKind = Literal["info", "warning", "success", "error"]
 type SpatialQueryWorkerPhase = Literal["canonical_centers", "containment_query"]
 
-SPATIAL_QUERY_IDLE_STATUS = "Spatial query: idle."
-_CENTERS_JOB_BUSY_REASON = (
-    "Spatial Query is still writing canonical centers. Try again once the calculation has finished."
-)
+SPATIAL_QUERY_IDLE_STATUS = "Annotation: idle."
+# Other widgets show this reason, so it names the widget, as Feature
+# Extraction's does.
+_CENTERS_JOB_BUSY_REASON = "Annotation is still writing canonical centers. Try again once the calculation has finished."
 
 
 @dataclass(frozen=True)
@@ -261,7 +261,7 @@ class SpatialQueryController:
                     coordinate_system=coordinate_system,
                 )
             except Exception as exc:  # noqa: BLE001
-                self._set_status(f"Spatial query preflight failed: {exc}", kind="error")
+                self._set_status(f"Annotation could not start: {exc}", kind="error")
                 return True
 
             self._active = query_phase
@@ -316,10 +316,10 @@ class SpatialQueryController:
         self._active = None
         if active.phase == "containment_query":
             self._quit_worker(active.worker)
-            self._set_status("Spatial query containment query cancelled.", kind="info")
+            self._set_status("Annotation cancelled.", kind="info")
         else:
             self._set_status(
-                "Spatial query cancelled; the canonical centers are still being written.",
+                "Annotation cancelled; the canonical centers are still being written.",
                 kind="info",
             )
         return True
@@ -399,7 +399,7 @@ class SpatialQueryController:
                 coordinate_system=active.coordinate_system,
             )
         except Exception as exc:  # noqa: BLE001
-            self._set_status(f"Spatial query preflight failed: {exc}", kind="error")
+            self._set_status(f"Annotation could not start: {exc}", kind="error")
             return
 
         # Replace the active phase before starting the query worker. The
@@ -477,7 +477,7 @@ class SpatialQueryController:
         if self._get_matching_active_phase(operation_id, "containment_query") is None:
             return
         if not isinstance(result, CanonicalCenterQueryResult):
-            self._set_status("Spatial query returned an invalid containment result.", kind="error")
+            self._set_status("Containment query returned an invalid result.", kind="error")
             return
 
         count = result.matched_instance_count
