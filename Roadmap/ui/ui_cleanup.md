@@ -68,8 +68,15 @@ These rules apply to every widget in the cleanup:
    narrow. The exception is the Histogram settings form: its fields share one
    fixed width on purpose (`_set_compact_setting_control`), so it keeps
    `FieldsStayAtSizeHint`.
-6. **Long forms have sections**, with the Viewer's small muted section heading
-   (as "Channels" in the image card).
+6. **Long forms have sections.** A section starts with a heading
+   (`create_section_heading` in `common/labels.py`): a semibold title in the
+   text colour, at the size of the form labels, on a line across the form.
+   The title stands above the muted, regular form labels, and the line marks
+   where the section starts. Each way of grouping has one job: a card holds a
+   repeated object, such as a histogram; a bar opens and closes a list, as the
+   Viewer's sections do; a heading on a line divides a form. The Viewer's
+   small muted label, as "Channels", heads a part of a card only: on a page
+   without cards it looks weaker than the labels below it.
 7. **A placeholder is a hint, never a value.** A field with a default has the
    default as its text. A placeholder that looks like a value, followed by a
    "must not be empty" warning, is a trap.
@@ -77,9 +84,10 @@ These rules apply to every widget in the cleanup:
    empty combo box, empty plot axes).
 9. **Shared parts live in `spatiato.widgets.common`.** A style or widget that
    a second widget starts to use moves there, as the package docstring says.
-   For example, the Viewer's section heading style
-   (`SUBSECTION_LABEL_STYLESHEET` in `src/spatiato/widgets/viewer/styles.py`)
-   moves to `common/stylesheets.py` once another widget uses it.
+   For example, the Viewer's "Not in viewer … Load" row (`_LoadLayerRow`)
+   lives in `common/layer_row.py`, as the Histogram uses it too, while the
+   Viewer's small subsection label style (`SUBSECTION_LABEL_STYLESHEET`), which
+   only the Viewer uses, stays in `viewer/styles.py`.
 10. **A list that can be long is searchable.** A choice among names that can
     be many, such as coordinate systems, is a `SearchableChoiceInput` (in
     `common/inputs.py`), not a combo box: a field with a combo box's chevron
@@ -172,6 +180,17 @@ plot looked narrower and taller, with fewer intensity labels.
 - **Two tools, no boundary.** Shapes annotation and Spatial query follow each
   other without a heading. A "Shapes" and a "Spatial query" section would show
   where one ends.
+- **Fields that do not line up.** The selector form, the Shapes form and the
+  Spatial query form each make their label column as wide as their own widest
+  label, so their fields start at three different x. The Spatial query fields
+  also move when "Target mode" swaps "New column name" for the shorter
+  "Existing column".
+- **Empty Table field.** Before a labels element is chosen, the Table field is
+  empty, without a placeholder.
+- **"Target mode".** The Shapes field lists "Create shapes…" with the shapes
+  elements, and Feature Extraction lists "Create table…" with the tables. Spatial
+  query instead asks for a "Target mode" (New column or Existing column) in a
+  row of its own, and then shows one of two rows.
 - **Placeholders that look like values.** The shapes name field shows
   `_DEFAULT_NEW_SHAPES_NAME` ("new_shapes") as its placeholder, and the widget
   then warns "Shapes element name must not be empty". The new column field
@@ -285,15 +304,50 @@ renders on macOS.
      four widgets and the Viewer. A scroll bar that floats over the page, as
      on macOS without napari's style sheet, takes no room, and nothing is kept
      free.
-2. **Annotation.** Shapes and Spatial query sections; defaults filled in as
-   text.
+2. **Annotation.** Sections; defaults filled in as text; fields that line up;
+   one "Column" field. Done so far:
+   - "Draw shapes" and "Annotate objects in shapes" section headings (rule
+     6). The coordinate system sits above both, as both tools use it; the
+     "Draw shapes" section starts with the Shapes field. A first version used
+     the Viewer's small muted subsection label, which looked weaker than the
+     form labels below it and did not mark where a section starts.
+   - The headings say what each tool does, not the method's name ("Spatial
+     query") or the widget's own name ("Shapes annotation"). The cards and
+     messages follow them: "Ready to Annotate", "Annotating Objects",
+     "Annotation Finished", "Annotation Failed", and the table-busy reason
+     other widgets show names "Annotation", as Feature Extraction's names
+     itself. The code keeps its names (`SpatialQuery`, `ShapesAnnotation`).
+   - The shapes name and the new column name hold a free name as text:
+     "new_shapes", or "new_shapes_1" when an element has that name, and
+     "spatial_annotation", or "spatial_annotation_1" when the table has that
+     column. A suggested name follows the SpatialData object and the table; a
+     name the user typed or cleared stays. "Create layer" is enabled on first
+     open, without the amber "Invalid shapes name" card. The placeholders are
+     hints ("Enter a shapes name", "Enter a column name"), and an emptied
+     shapes name is an `info` card. When the table's "spatial_annotation"
+     column cannot be used, the suggested name is "spatial_annotation_1", and
+     why that column cannot be used shows only once the name is cleared.
+   - The labels of the three forms share one width, that of the widest label,
+     also of a hidden row (`align_form_label_widths` in `common/labels.py`).
+     The labels are measured again when the font changes. The fields start at
+     one x and stay there when "Target mode" changes.
+   - The empty Table field says why it is empty: "Choose labels first", or "No
+     table annotates these labels".
+
+   Still to do: one "Column" field that lists the columns and "Create
+   column…", in place of the "Target mode" and "Existing column" rows. A table
+   column can have any name, also "Create column…", so the field must not tell
+   the create choice apart by its text. Left as they are for now: the shapes
+   buttons that stay disabled until there is a layer; hiding them until they
+   apply is a choice about the workflow.
 3. **Object Classification.** One status card; the user-class row without
    its box; sections; placeholders on the empty combos; no stale-model
    warning before a model exists.
-4. **Feature Extraction.** The group boxes become the Viewer's cards and
-   section headings; two-column feature grid with All / None; one place for
-   the "choose an image" message; one card when the batch is ready; a filter
-   field over the coordinate system checkboxes, for long lists.
+4. **Feature Extraction.** The group boxes become cards, as in the Viewer,
+   and section headings (rule 6); two-column feature grid with All / None;
+   one place for the "choose an image" message; one card when the batch is
+   ready; a filter field over the coordinate system checkboxes, for long
+   lists.
 5. **Image Histogram.** Card title row; empty plot state; the "Not in viewer
    … Load" row; one-line card text. Done so far:
    - A full-width "Add histogram" button with a plus icon, above the cards.
