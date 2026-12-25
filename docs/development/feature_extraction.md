@@ -27,7 +27,7 @@ relate. It is an internal developer contract, not user documentation.
 - **Backed:** `sdata.path` is set, so the table also lives in a Zarr store.
   **Unbacked:** the table exists only in memory.
 - **Promotion:** after a job created a new table (create-table mode, "Create
-  table..." in the Table drop-down), the widget switches its selection from
+  table..." in the Table field), the widget switches its selection from
   "create `<table>`" to the existing `<table>`. The next Calculate then updates
   that table instead of trying to create it again.
 - **Active job:** the running job while the current selection is the one it
