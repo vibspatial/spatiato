@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from enum import Enum
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from qtpy.QtCore import QSignalBlocker, Qt
@@ -47,7 +47,7 @@ from spatiato.core.validation import (
     spatialdata_element_name_exists,
 )
 from spatiato.widgets.common.icons import create_header_logo
-from spatiato.widgets.common.inputs import CompactComboBox
+from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
 from spatiato.widgets.common.labels import create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
@@ -154,52 +154,38 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(f'"{name}"' for name in names)
 
 
+def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataImageOption)](
+    options: Sequence[OptionT],
+    display_name: str,
+) -> OptionT:
+    """Return the option of `options` that a card's input shows as `display_name`."""
+    for option in options:
+        if option.display_name == display_name:
+            return option
+    raise ValueError(f"{display_name!r} is not one of the options {[option.display_name for option in options]!r}.")
+
+
+# "No image" and "Create table..." are choices next to element names. Element
+# names have no spaces, so no element has either name.
 _CREATE_TABLE_OPTION_TEXT = "Create table..."
 _MAX_VISIBLE_EXTRACTION_CHANNELS = 5
 _FEATURE_GROUPS_TOP_SPACING = 12
 _COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH = 20
 _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
+# What an empty Image or Table field says: why it is empty, and what to do first.
+_IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
+_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT = "Add a coordinate system first"
+_TABLE_NEEDS_LABELS_TEXT = "Choose a labels element first"
 ElementIdentity = tuple[int, str]
-
-
-class _FeatureExtractionTableComboMode(Enum):
-    EXISTING = "existing"
-    CREATE_TABLE = "create_table"
-
-
-@dataclass(frozen=True)
-class _FeatureExtractionTableComboData:
-    mode: _FeatureExtractionTableComboMode
-    table_name: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.mode, _FeatureExtractionTableComboMode):
-            raise ValueError("Unknown table combo mode.")
-
-        if self.mode is _FeatureExtractionTableComboMode.EXISTING:
-            if self.table_name is None or not self.table_name.strip():
-                raise ValueError("Existing table combo data requires a table name.")
-            return
-
-        if self.mode is _FeatureExtractionTableComboMode.CREATE_TABLE and self.table_name is not None:
-            raise ValueError("Create-table combo data cannot carry a table name.")
-
-    @classmethod
-    def existing(cls, table_name: str) -> _FeatureExtractionTableComboData:
-        return cls(_FeatureExtractionTableComboMode.EXISTING, table_name)
-
-    @classmethod
-    def create_table(cls) -> _FeatureExtractionTableComboData:
-        return cls(_FeatureExtractionTableComboMode.CREATE_TABLE)
 
 
 @dataclass(frozen=True)
 class _FeatureExtractionTripletCardWidgets:
     coordinate_system: str
     container: QGroupBox
-    segmentation_combo: CompactComboBox
+    segmentation_input: SearchableChoiceInput
     segmentation_note_label: QLabel
-    image_combo: CompactComboBox
+    image_input: SearchableChoiceInput
     image_note_label: QLabel
 
 
@@ -496,8 +482,8 @@ class FeatureExtractionWidget(QWidget):
         shared_controls_layout.setVerticalSpacing(10)
 
         self._triplet_card_widgets = self._create_placeholder_triplet_card_widgets()
-        self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-        self.image_combo = self._triplet_card_widgets.image_combo
+        self.segmentation_input = self._triplet_card_widgets.segmentation_input
+        self.image_input = self._triplet_card_widgets.image_input
 
         self.coordinate_system_selection_container = QWidget()
         self.coordinate_system_selection_container.setObjectName(
@@ -532,7 +518,7 @@ class FeatureExtractionWidget(QWidget):
         self.channel_selection_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.channel_selection_scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
         self.channel_selection_scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.channel_selection_scroll_area.setMinimumWidth(self.image_combo.sizeHint().width())
+        self.channel_selection_scroll_area.setMinimumWidth(self.image_input.sizeHint().width())
 
         self.channel_selection_list_widget = QWidget()
         self.channel_selection_list_widget.setObjectName("feature_extraction_channel_selection_list")
@@ -553,10 +539,9 @@ class FeatureExtractionWidget(QWidget):
         self.channel_selection_label.hide()
         self.channel_selection_container.hide()
 
-        self.table_combo = CompactComboBox()
-        self.table_combo.setObjectName("feature_extraction_table_combo")
-        self.table_combo.currentIndexChanged.connect(self._on_table_changed)
-        self.table_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.table_input = SearchableChoiceInput(placeholder_text=_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
+        self.table_input.setObjectName("feature_extraction_table_input")
+        self.table_input.value_changed.connect(self._on_table_changed)
 
         self.new_table_name_label = self._create_form_label("New table name")
         self.new_table_name_label.setObjectName("feature_extraction_new_table_name_label")
@@ -638,7 +623,7 @@ class FeatureExtractionWidget(QWidget):
             self._create_form_label("Coordinate systems"), self.coordinate_system_selection_container
         )
         shared_controls_layout.addRow(self.channel_selection_label, self.channel_selection_container)
-        shared_controls_layout.addRow(self._create_form_label("Table"), self.table_combo)
+        shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
         shared_controls_layout.addRow(self._create_form_label("Feature matrix key"), self.output_key_line_edit)
 
@@ -798,21 +783,14 @@ class FeatureExtractionWidget(QWidget):
         self._clear_triplet_cards()
         self._clear_coordinate_system_checkboxes()
 
-        with QSignalBlocker(self.segmentation_combo):
-            self.segmentation_combo.clear()
-            self.segmentation_combo.setEnabled(False)
-            self.segmentation_combo.setCurrentIndex(-1)
-
-        with QSignalBlocker(self.image_combo):
-            self.image_combo.clear()
-            self.image_combo.addItem(_NO_IMAGE_TEXT, None)
-            self.image_combo.setEnabled(False)
-            self.image_combo.setCurrentIndex(0)
-
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            self.table_combo.setEnabled(False)
-            self.table_combo.setCurrentIndex(-1)
+        # Setting a searchable input from code emits nothing.
+        self.segmentation_input.set_choices((), value=None)
+        self.segmentation_input.setEnabled(False)
+        self.image_input.set_choices((), value=None)
+        self.image_input.setEnabled(False)
+        self.table_input.set_choices((), value=None)
+        self.table_input.setEnabled(False)
+        self.table_input.setPlaceholderText(_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
         self._set_create_table_name_controls_visible(False)
 
         with QSignalBlocker(self.coordinate_system_combo):
@@ -887,18 +865,15 @@ class FeatureExtractionWidget(QWidget):
 
     def _create_placeholder_triplet_card_widgets(self) -> _FeatureExtractionTripletCardWidgets:
         """Create hidden placeholder controls used when no visible card is active."""
-        segmentation_combo = CompactComboBox()
-        segmentation_combo.setObjectName("feature_extraction_segmentation_combo")
-        segmentation_combo.setPlaceholderText(_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        segmentation_combo.hide()
+        segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
+        segmentation_input.setObjectName("feature_extraction_segmentation_input")
+        segmentation_input.hide()
         segmentation_note_label = self._create_triplet_card_note_label("feature_extraction_segmentation_note")
         segmentation_note_label.hide()
 
-        image_combo = CompactComboBox()
-        image_combo.setObjectName("feature_extraction_image_combo")
-        image_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        image_combo.hide()
+        image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
+        image_input.setObjectName("feature_extraction_image_input")
+        image_input.hide()
         image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
         image_note_label.hide()
 
@@ -908,9 +883,9 @@ class FeatureExtractionWidget(QWidget):
         return _FeatureExtractionTripletCardWidgets(
             coordinate_system="",
             container=container,
-            segmentation_combo=segmentation_combo,
+            segmentation_input=segmentation_input,
             segmentation_note_label=segmentation_note_label,
-            image_combo=image_combo,
+            image_input=image_input,
             image_note_label=image_note_label,
         )
 
@@ -930,42 +905,32 @@ class FeatureExtractionWidget(QWidget):
         layout.setContentsMargins(12, 18, 12, 10)
         layout.setSpacing(10)
 
-        segmentation_combo = CompactComboBox()
-        segmentation_combo.setObjectName(f"feature_extraction_segmentation_combo_{coordinate_system}")
-        segmentation_combo.currentIndexChanged.connect(
-            lambda index, current_coordinate_system=coordinate_system: self._on_triplet_card_segmentation_changed(
-                current_coordinate_system, index
-            )
-        )
-        segmentation_combo.setPlaceholderText(_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
+        segmentation_input.setObjectName(f"feature_extraction_segmentation_input_{coordinate_system}")
+        segmentation_input.value_changed.connect(partial(self._on_triplet_card_segmentation_changed, coordinate_system))
         segmentation_note_label = self._create_triplet_card_note_label(
             f"feature_extraction_segmentation_note_{coordinate_system}"
         )
 
-        image_combo = CompactComboBox()
-        image_combo.setObjectName(f"feature_extraction_image_combo_{coordinate_system}")
-        image_combo.currentIndexChanged.connect(
-            lambda index, current_coordinate_system=coordinate_system: self._on_triplet_card_image_changed(
-                current_coordinate_system, index
-            )
-        )
-        image_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        # The field is empty only while the card has no labels element.
+        image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
+        image_input.setObjectName(f"feature_extraction_image_input_{coordinate_system}")
+        image_input.value_changed.connect(partial(self._on_triplet_card_image_changed, coordinate_system))
         image_note_label = self._create_triplet_card_note_label(f"feature_extraction_image_note_{coordinate_system}")
 
         layout.addWidget(self._create_form_label("Labels"))
-        layout.addWidget(segmentation_combo)
+        layout.addWidget(segmentation_input)
         layout.addWidget(segmentation_note_label)
         layout.addWidget(self._create_form_label("Image"))
-        layout.addWidget(image_combo)
+        layout.addWidget(image_input)
         layout.addWidget(image_note_label)
 
         return _FeatureExtractionTripletCardWidgets(
             coordinate_system=coordinate_system,
             container=container,
-            segmentation_combo=segmentation_combo,
+            segmentation_input=segmentation_input,
             segmentation_note_label=segmentation_note_label,
-            image_combo=image_combo,
+            image_input=image_input,
             image_note_label=image_note_label,
         )
 
@@ -1216,43 +1181,31 @@ class FeatureExtractionWidget(QWidget):
         widgets: _FeatureExtractionTripletCardWidgets,
         state: _FeatureExtractionTripletCardState,
     ) -> None:
-        """Apply a resolved state to one visible triplet-card widget."""
-        with QSignalBlocker(widgets.segmentation_combo):
-            widgets.segmentation_combo.clear()
-            for option in state.selectable_label_options:
-                widgets.segmentation_combo.addItem(option.display_name)
+        """Apply a resolved state to one visible triplet-card widget.
 
-            has_label_options = bool(state.selectable_label_options)
-            widgets.segmentation_combo.setEnabled(has_label_options)
-
-            next_segmentation_index = self._find_label_option_index_in_options(
-                state.selectable_label_options,
-                None if state.selected_label_option is None else state.selected_label_option.identity,
-            )
-            widgets.segmentation_combo.setCurrentIndex(
-                -1 if next_segmentation_index is None else next_segmentation_index
-            )
-
+        The inputs show options by display name; setting them from code emits nothing.
+        """
+        label_choices = [option.display_name for option in state.selectable_label_options]
+        widgets.segmentation_input.set_choices(
+            label_choices,
+            value=None if state.selected_label_option is None else state.selected_label_option.display_name,
+        )
+        widgets.segmentation_input.setEnabled(bool(label_choices))
         self._set_triplet_card_note_text(widgets.segmentation_note_label, state.segmentation_note_text)
 
-        with QSignalBlocker(widgets.image_combo):
-            widgets.image_combo.clear()
-            widgets.image_combo.addItem(_NO_IMAGE_TEXT, None)
-            for option in state.selectable_image_options:
-                widgets.image_combo.addItem(option.display_name)
-
-            widgets.image_combo.setEnabled(
-                self.selected_spatialdata is not None
-                and state.coordinate_system is not None
-                and state.selected_label_option is not None
+        if state.selected_label_option is None:
+            # Images are offered for a labels element; the empty field says to choose one first.
+            widgets.image_input.set_choices((), value=None)
+            widgets.image_input.setEnabled(False)
+        else:
+            image_choices = [_NO_IMAGE_TEXT, *(option.display_name for option in state.selectable_image_options)]
+            widgets.image_input.set_choices(
+                image_choices,
+                value=_NO_IMAGE_TEXT
+                if state.selected_image_option is None
+                else state.selected_image_option.display_name,
             )
-
-            next_image_index = self._find_image_option_index_in_options(
-                state.selectable_image_options,
-                None if state.selected_image_option is None else state.selected_image_option.identity,
-            )
-            widgets.image_combo.setCurrentIndex(0 if next_image_index is None else next_image_index + 1)
-
+            widgets.image_input.setEnabled(True)
         self._set_triplet_card_note_text(widgets.image_note_label, state.image_note_text)
 
     def _snapshot_rendered_card_selections(self) -> dict[str, _FeatureExtractionCardSelection]:
@@ -1373,18 +1326,18 @@ class FeatureExtractionWidget(QWidget):
 
     def _set_active_card_widgets(self, coordinate_system: str | None) -> None:
         if coordinate_system is None:
-            self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-            self.image_combo = self._triplet_card_widgets.image_combo
+            self.segmentation_input = self._triplet_card_widgets.segmentation_input
+            self.image_input = self._triplet_card_widgets.image_input
             return
 
         widgets = self._triplet_card_widgets_by_coordinate_system.get(coordinate_system)
         if widgets is None:
-            self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-            self.image_combo = self._triplet_card_widgets.image_combo
+            self.segmentation_input = self._triplet_card_widgets.segmentation_input
+            self.image_input = self._triplet_card_widgets.image_input
             return
 
-        self.segmentation_combo = widgets.segmentation_combo
-        self.image_combo = widgets.image_combo
+        self.segmentation_input = widgets.segmentation_input
+        self.image_input = widgets.image_input
 
     def _set_selected_coordinate_system_by_name(self, coordinate_system: str | None) -> None:
         self._selected_coordinate_system = coordinate_system
@@ -1496,20 +1449,19 @@ class FeatureExtractionWidget(QWidget):
 
         self._sync_active_triplet_card_state()
 
-    def _on_triplet_card_segmentation_changed(self, coordinate_system: str, index: int) -> None:
+    def _on_triplet_card_segmentation_changed(self, coordinate_system: str, display_name: str) -> None:
+        """Adopt the labels element the user chose in the card of `coordinate_system`, by its display name."""
         self._set_selected_coordinate_system_by_name(coordinate_system)
-        card_state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
+        card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
         preferred_selection_by_coordinate_system = self._snapshot_rendered_card_selections()
         previous_selection = preferred_selection_by_coordinate_system.get(
             coordinate_system,
             _FeatureExtractionCardSelection(label_identity=None, image_identity=None),
         )
-        selected_label_option = None
-        if card_state is not None and 0 <= index < len(card_state.selectable_label_options):
-            selected_label_option = card_state.selectable_label_options[index]
+        selected_label_option = _find_option_by_display_name(card_state.selectable_label_options, display_name)
 
         preferred_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
-            label_identity=None if selected_label_option is None else selected_label_option.identity,
+            label_identity=selected_label_option.identity,
             image_identity=previous_selection.image_identity,
         )
         self._remembered_card_selection_by_coordinate_system[coordinate_system] = (
@@ -1526,36 +1478,15 @@ class FeatureExtractionWidget(QWidget):
         self._update_intensity_features_hint()
         self._bind_current_selection()
 
-    def _on_segmentation_changed(self, index: int) -> None:
-        if self.selected_coordinate_system is not None:
-            self._on_triplet_card_segmentation_changed(self.selected_coordinate_system, index)
-
-    def _find_label_option_index_in_options(
-        self,
-        label_options: list[SpatialDataLabelsOption],
-        identity: ElementIdentity | None,
-    ) -> int | None:
-        if identity is None:
-            return None
-
-        for index, option in enumerate(label_options):
-            if option.identity == identity:
-                return index
-
-        return None
-
-    def _find_label_option_index(self, identity: ElementIdentity | None) -> int | None:
-        return self._find_label_option_index_in_options(self._label_options, identity)
-
-    def _on_triplet_card_image_changed(self, coordinate_system: str, index: int) -> None:
+    def _on_triplet_card_image_changed(self, coordinate_system: str, display_name: str) -> None:
+        """Adopt the image the user chose in the card of `coordinate_system`, by its display name, or "No image"."""
         self._set_selected_coordinate_system_by_name(coordinate_system)
-        card_state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
-        if card_state is None:
-            return
-
-        selected_image_option = None
-        if 0 < index <= len(card_state.selectable_image_options):
-            selected_image_option = card_state.selectable_image_options[index - 1]
+        card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+        selected_image_option = (
+            None
+            if display_name == _NO_IMAGE_TEXT
+            else _find_option_by_display_name(card_state.selectable_image_options, display_name)
+        )
 
         self._triplet_card_states_by_coordinate_system[coordinate_system] = replace(
             card_state,
@@ -1571,33 +1502,6 @@ class FeatureExtractionWidget(QWidget):
         self._refresh_batch_channel_options()
         self._update_intensity_features_hint()
         self._bind_current_selection()
-
-    def _on_image_changed(self, index: int) -> None:
-        if self.selected_coordinate_system is not None:
-            self._on_triplet_card_image_changed(self.selected_coordinate_system, index)
-
-    def _set_selected_image_option(self, index: int) -> None:
-        if index <= 0 or index > len(self._image_options):
-            self._selected_image_option = None
-        else:
-            self._selected_image_option = self._image_options[index - 1]
-
-    def _find_image_option_index_in_options(
-        self,
-        image_options: list[SpatialDataImageOption],
-        identity: ElementIdentity | None,
-    ) -> int | None:
-        if identity is None:
-            return None
-
-        for index, option in enumerate(image_options):
-            if option.identity == identity:
-                return index
-
-        return None
-
-    def _find_image_option_index(self, identity: ElementIdentity | None) -> int | None:
-        return self._find_image_option_index_in_options(self._image_options, identity)
 
     def _clear_batch_channel_options(self) -> None:
         self._batch_channel_names = []
@@ -1886,66 +1790,45 @@ class FeatureExtractionWidget(QWidget):
                 staged_batch_state.labels_names
             )
 
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            for table_name in self._eligible_existing_table_names:
-                self.table_combo.addItem(
-                    table_name,
-                    _FeatureExtractionTableComboData.existing(table_name),
-                )
+        eligible_table_names = self._eligible_existing_table_names
+        # The choices are the eligible tables and "Create table...".
+        table_choices = [*eligible_table_names, *([_CREATE_TABLE_OPTION_TEXT] if can_choose_table_target else [])]
 
-            if can_choose_table_target:
-                self.table_combo.addItem(
-                    _CREATE_TABLE_OPTION_TEXT,
-                    _FeatureExtractionTableComboData.create_table(),
-                )
+        next_target: str | None = None
+        if preferred_existing_table_name in eligible_table_names:
+            next_target = preferred_existing_table_name
+        elif previous_create_table and can_choose_table_target:
+            next_target = _CREATE_TABLE_OPTION_TEXT
+        elif previous_table_name in eligible_table_names:
+            next_target = previous_table_name
+        elif eligible_table_names:
+            next_target = eligible_table_names[0]
+        elif can_choose_table_target:
+            next_target = _CREATE_TABLE_OPTION_TEXT
 
-            has_table_targets = self.table_combo.count() > 0
-            self.table_combo.setEnabled(has_table_targets)
+        # Setting the input from code emits nothing.
+        self.table_input.set_choices(table_choices, value=next_target)
+        self.table_input.setEnabled(bool(table_choices))
+        self.table_input.setPlaceholderText(
+            _TABLE_NEEDS_LABELS_TEXT
+            if staged_batch_state.checked_coordinate_systems
+            else _TABLE_NEEDS_COORDINATE_SYSTEM_TEXT
+        )
+        self._set_selected_table_target(next_target)
 
-            next_index = -1
-            if preferred_existing_table_name is not None:
-                next_index = self._find_table_combo_target_index(
-                    _FeatureExtractionTableComboData.existing(preferred_existing_table_name)
-                )
-            if next_index < 0:
-                if previous_create_table:
-                    next_index = self._find_table_combo_target_index(_FeatureExtractionTableComboData.create_table())
-                elif previous_table_name is not None:
-                    next_index = self._find_table_combo_target_index(
-                        _FeatureExtractionTableComboData.existing(previous_table_name)
-                    )
-
-            if next_index < 0 and self._eligible_existing_table_names:
-                next_index = self._find_table_combo_target_index(
-                    _FeatureExtractionTableComboData.existing(self._eligible_existing_table_names[0])
-                )
-            if next_index < 0 and can_choose_table_target:
-                next_index = self._find_table_combo_target_index(_FeatureExtractionTableComboData.create_table())
-
-            self.table_combo.setCurrentIndex(next_index)
-
-        self._set_selected_table_target_from_combo(self.table_combo.currentIndex())
-
-    def _on_table_changed(self, index: int) -> None:
-        self._set_selected_table_target_from_combo(index)
+    def _on_table_changed(self, target: str) -> None:
+        self._set_selected_table_target(target)
         self._bind_current_selection()
 
-    def _find_table_combo_target_index(self, target_data: _FeatureExtractionTableComboData) -> int:
-        for index in range(self.table_combo.count()):
-            if self.table_combo.itemData(index) == target_data:
-                return index
-        return -1
-
-    def _set_selected_table_target_from_combo(self, index: int) -> None:
-        item_data = self.table_combo.itemData(index) if 0 <= index < self.table_combo.count() else None
-        if not isinstance(item_data, _FeatureExtractionTableComboData):
+    def _set_selected_table_target(self, target: str | None) -> None:
+        """Adopt `target`, a choice of the Table input: an existing table's name or "Create table...", or none."""
+        if target is None:
             self._create_table = False
             self._selected_table_name = None
             self._set_create_table_name_controls_visible(False)
             return
 
-        if item_data.mode is _FeatureExtractionTableComboMode.CREATE_TABLE:
+        if target == _CREATE_TABLE_OPTION_TEXT:
             self._create_table = True
             self._selected_table_name = None
             self._ensure_new_table_name_suggestion()
@@ -1953,7 +1836,7 @@ class FeatureExtractionWidget(QWidget):
             return
 
         self._create_table = False
-        self._selected_table_name = item_data.table_name
+        self._selected_table_name = target
         self._set_create_table_name_controls_visible(False)
 
     def _suggest_new_table_name(self) -> str:
