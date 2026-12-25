@@ -30,14 +30,17 @@ from spatiato.widgets.common.inputs import CompleterPopupLineEdit
 from spatiato.widgets.common.layer_row import _LoadLayerRow
 from spatiato.widgets.common.root_style import set_small_text
 from spatiato.widgets.common.segmented_control import SegmentedControl
-from spatiato.widgets.common.stylesheets import COMPLETER_POPUP_STYLESHEET, build_input_control_stylesheet
+from spatiato.widgets.common.stylesheets import (
+    COMPLETER_POPUP_STYLESHEET,
+    SUBSECTION_BUTTON_STYLESHEET,
+    SUBSECTION_LABEL_STYLESHEET,
+    build_input_control_stylesheet,
+)
 from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.common.theme import WIDGET_WARNING_TEXT_COLOR
 from spatiato.widgets.viewer.styles import (
     ELEMENT_CARD_STYLESHEET,
     EMPTY_STATE_STYLESHEET,
-    SUBSECTION_BUTTON_STYLESHEET,
-    SUBSECTION_LABEL_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
 )
 

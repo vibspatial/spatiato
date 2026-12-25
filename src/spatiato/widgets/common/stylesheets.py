@@ -1,4 +1,4 @@
-"""The style sheets that Spatiato's widgets share: buttons, checkboxes, input fields, popups, form labels and headings."""
+"""The style sheets that Spatiato's widgets share: buttons, checkboxes, input fields, popups, labels and list boxes."""
 
 from spatiato._resources import get_combo_arrow_path
 from spatiato.widgets.common.theme import (
@@ -38,6 +38,29 @@ FORM_LABEL_STYLESHEET = (
 SECTION_HEADING_STYLESHEET = (
     f"color: {WIDGET_TEXT_COLOR}; font-weight: 600; background: transparent; "
     f"margin-top: 8px; border-top: 1px solid {WIDGET_BORDER_COLOR}; padding-top: 12px;"
+)
+# A small heading over a list, such as the count of loaded layers. Give the
+# label `set_small_text(...)` too: the type scale sets its size.
+SUBSECTION_LABEL_STYLESHEET = f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 600;"
+# A button on the line of a small heading, such as "Remove all": flat until
+# hovered, in the heading's font, so that the line reads as one. Give the
+# button `set_small_text(...)` too.
+SUBSECTION_BUTTON_STYLESHEET = (
+    "QPushButton { background: transparent; border: 0px; border-radius: 4px; padding: 2px 6px; "
+    f"color: {WIDGET_TEXT_MUTED_COLOR}; font-weight: 600; }}"
+    f"QPushButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; color: {WIDGET_TEXT_COLOR}; }}"
+    f"QPushButton:disabled {{ color: {WIDGET_DISABLED_TEXT_COLOR}; }}"
+)
+# The rounded box that holds the rows of a list, such as the elements of a
+# Viewer section. The box sets this dynamic property to true, and also the
+# `WA_StyledBackground` attribute, without which a plain `QWidget` paints no
+# style sheet background.
+LIST_BOX_PROPERTY = "spatiatoListBox"
+LIST_BOX_STYLESHEET = (
+    f"QWidget[{LIST_BOX_PROPERTY}='true'] {{"
+    f"background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 8px;}"
 )
 ACTION_BUTTON_STYLESHEET = (
     "QPushButton {"

@@ -13,14 +13,13 @@ from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSo
 from spatiato.viewer.adapter import LabelsLayerBinding, ShapesLayerBinding
 from spatiato.widgets.common.layer_row import _LayerRow
 from spatiato.widgets.common.root_style import set_small_text
-from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET
-from spatiato.widgets.common.text import format_tooltip
-from spatiato.widgets.viewer.styles import (
-    EMPTY_STATE_STYLESHEET,
+from spatiato.widgets.common.stylesheets import (
+    CHECKBOX_STYLESHEET,
     SUBSECTION_BUTTON_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
-    TRANSPARENT_PANEL_STYLESHEET,
 )
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.viewer.styles import EMPTY_STATE_STYLESHEET, TRANSPARENT_PANEL_STYLESHEET
 
 if TYPE_CHECKING:
     from napari.layers import Layer

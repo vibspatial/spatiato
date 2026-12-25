@@ -32,6 +32,30 @@ from spatiato.widgets.common.text import format_tooltip
 _QT_LINE_EDIT_HINT_CHARACTERS = 17
 
 
+def resolve_typed_choice(text: str, choices: Sequence[str]) -> str | None:
+    """Return the choice that `text` names, or `None` when it names no choice or several.
+
+    Text names a choice when it is the choice, in any case and with or without
+    spaces at its ends, or when it is part of exactly one choice, in any case.
+    A choice picked in a completer list matches as it is, also with spaces at
+    its ends.
+    """
+    if text in choices:
+        return text
+    normalized_text = text.strip()
+    if not normalized_text:
+        return None
+    if normalized_text in choices:
+        return normalized_text
+
+    folded_text = normalized_text.casefold()
+    same_name = [choice for choice in choices if choice.casefold() == folded_text]
+    if same_name:
+        return same_name[0] if len(same_name) == 1 else None
+    containing = [choice for choice in choices if folded_text in choice.casefold()]
+    return containing[0] if len(containing) == 1 else None
+
+
 class CompactComboBox(QComboBox):
     """Combo box with a capped width hint for long item names."""
 
@@ -353,7 +377,7 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         self._accept(self.text())
 
     def _accept(self, text: str) -> None:
-        choice = self._resolve_choice(text)
+        choice = resolve_typed_choice(text, self._choices)
         if choice is None or choice == self._value:
             self._show_value()
             return
@@ -361,23 +385,6 @@ class SearchableChoiceInput(CompleterPopupLineEdit):
         self._value = choice
         self._show_value()
         self.value_changed.emit(choice)
-
-    def _resolve_choice(self, text: str) -> str | None:
-        # A choice picked in the list matches as it is, also with spaces at its ends.
-        if text in self._choices:
-            return text
-        normalized_text = text.strip()
-        if not normalized_text:
-            return None
-        if normalized_text in self._choices:
-            return normalized_text
-
-        folded_text = normalized_text.casefold()
-        same_name = [choice for choice in self._choices if choice.casefold() == folded_text]
-        if same_name:
-            return same_name[0] if len(same_name) == 1 else None
-        containing = [choice for choice in self._choices if folded_text in choice.casefold()]
-        return containing[0] if len(containing) == 1 else None
 
     def _show_value(self) -> None:
         text = self._value_text()

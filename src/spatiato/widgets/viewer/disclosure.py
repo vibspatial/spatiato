@@ -4,6 +4,7 @@ from qtpy.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from qtpy.QtWidgets import QFrame, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from spatiato.widgets.common.icons import DISCLOSURE_CHEVRON_SIZE, create_disclosure_chevron_icon
+from spatiato.widgets.common.stylesheets import LIST_BOX_PROPERTY, LIST_BOX_STYLESHEET
 from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
@@ -12,7 +13,6 @@ from spatiato.widgets.common.theme import (
     WIDGET_BORDER_STRONG_COLOR,
     WIDGET_PANEL_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
-    WIDGET_PANEL_SUBTLE_COLOR,
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_SECONDARY_COLOR,
 )
@@ -33,12 +33,6 @@ _SECTION_HEADER_STYLESHEET = (
     "text-align: left;}"
     f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
     f"QToolButton:checked {{ background-color: {WIDGET_ACCENT_SOFT_COLOR}; border-color: {WIDGET_ACCENT_BORDER_COLOR}; }}"
-)
-_ELEMENT_LIST_STYLESHEET = (
-    "QWidget[spatiatoViewerElementList='true'] {"
-    f"background-color: {WIDGET_PANEL_SUBTLE_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 8px;}"
 )
 _ELEMENT_DISCLOSURE_STYLESHEET = "QFrame[spatiatoViewerDisclosureRow='true'] {background: transparent; border: 0px;}"
 # An element's toggle is a flat row in its list. While the element is open, its
@@ -205,10 +199,10 @@ class _DisclosureElementList(QWidget):
     def __init__(self, *, object_name: str) -> None:
         super().__init__()
         self.setObjectName(object_name)
-        self.setProperty("spatiatoViewerElementList", True)
+        self.setProperty(LIST_BOX_PROPERTY, True)
         # A plain `QWidget` paints a style sheet background only with this attribute.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(_ELEMENT_LIST_STYLESHEET)
+        self.setStyleSheet(LIST_BOX_STYLESHEET)
 
         self.rows_layout = QVBoxLayout(self)
         self.rows_layout.setContentsMargins(4, 4, 4, 4)
