@@ -92,6 +92,16 @@ These rules apply to every widget in the cleanup:
     be many, such as coordinate systems, is a `SearchableChoiceInput` (in
     `common/inputs.py`), not a combo box: a field with a combo box's chevron
     that lists every choice on entry and narrows the list as the user types.
+11. **Several choices are added from a search field**, not checked in a list
+    of checkboxes, as the Viewer adds coloured layers. The field offers the
+    names not added yet and opens its list again after each pick. Under it, a
+    header counts the added names ("2 of 3 channels"), with "Add all" while
+    some names are left and "Remove all" while the list has rows; one row per
+    added name, with a ×, in the order of the data, not of the picks. The rows
+    sit in the Viewer's rounded list box, which shows at most 8 rows and then
+    scrolls. The field is shared, in `spatiato.widgets.common`; the Viewer's
+    own list of coloured layers keeps its rows, which have an eye, Fill and a
+    click that activates the layer.
 
 ## Findings In All Four Widgets
 
@@ -231,9 +241,21 @@ plot looked narrower and taller, with fewer intensity labels.
   (`_create_feature_group`) are `QGroupBox`es with the title cut into the top
   border. No other widget uses this; it looks dated next to the Viewer's
   sections and cards.
-- **One long column of checkboxes.** 7 intensity and 12 morphology features in
-  one column take about 860 px. Two columns, with All / None per group, about
-  halve that.
+- **Checkboxes for every choice of several.** Coordinate systems, channels and
+  features are checkboxes. 7 intensity and 12 morphology features in one
+  column take about 860 px. A dataset of 60 samples gives 60 coordinate
+  system checkboxes, and the channels of a 40-plex image sit in a box three
+  rows high that scrolls.
+- **Combo boxes.** Labels, Image and Table are combo boxes that cannot be
+  searched (rule 10).
+- **One card per coordinate system.** Each checked coordinate system adds a
+  group box with its Labels and Image. With 60 samples checked, the page is
+  16,219 px tall, and Calculate is at its bottom.
+- **Nothing filled in.** A card does not fill in its labels element or its
+  image, also when there is only one, so 60 samples take 60 labels choices
+  and 60 image choices.
+- **A status card that lists every sample.** "Batch incomplete" gives one
+  line per unfinished sample: 58 lines with 60 samples.
 - **Repeated message.** The amber `intensity_features_hint` inside the
   intensity group ("Intensity features are selected, so choose an image …")
   repeats the "Batch incomplete" card at the top.
@@ -343,11 +365,53 @@ renders on macOS.
 3. **Object Classification.** One status card; the user-class row without
    its box; sections; placeholders on the empty combos; no stale-model
    warning before a model exists.
-4. **Feature Extraction.** The group boxes become cards, as in the Viewer,
-   and section headings (rule 6); two-column feature grid with All / None;
-   one place for the "choose an image" message; one card when the batch is
-   ready; a filter field over the coordinate system checkboxes, for long
-   lists.
+4. **Feature Extraction.** Agreed from before/after mockups at first open,
+   with two samples and with 60 samples:
+   - Labels, Image and Table become `SearchableChoiceInput`s (rule 10). "No
+     image" and "Create table..." stay text choices: element names have no
+     spaces, so no element has either name.
+   - Coordinate systems, channels, intensity features and morphology features
+     are added from search fields (rule 11), in place of checkboxes.
+   - The list of coordinate systems sits above the card. Each row shows the
+     coordinate system, then its labels element and image in grey, or
+     "Choose a labels element" in blue while it has none (a next step,
+     rule 2). The header reads "60 of 60 coordinate systems · 3 to
+     complete". Users have up to 60 samples, so a compact overview at the top
+     matters more than not repeating the names in the card.
+   - One card, in the Viewer's style, for the chosen row. A click on a row
+     selects it, with the highlight of the active layer row, and the card
+     below shows its Labels and Image. A coordinate system just added is
+     selected; removing the selected row selects the next one. The page keeps
+     its height whatever the number of samples: 1,276 px with 60 samples in
+     the mockup. One collapsible card per coordinate system was turned down:
+     3,317 px with 60 samples, the Features section about 2,400 px down, and
+     the collapsed cards repeat the list above them.
+   - A card fills in its labels element when it is the only one in its
+     coordinate system that no other card uses, and its image when it is the
+     only one that fits that labels element. A choice the user made stays.
+     This changes what the widget does, an exception to the goals, agreed
+     because 60 samples would otherwise take 120 choices.
+   - One status card, just above Calculate, as in Annotation. It names at
+     most about five samples, then "and N more", instead of one line per
+     sample. One green card when the batch is ready.
+   - "Features" (channels and both feature lists) and "Output" (table and
+     feature matrix key) section headings (rule 6), with the form labels of
+     all sections at one width (`align_form_label_widths`).
+   - The amber note inside the intensity group goes: the status card says the
+     same (rule 3). Empty fields say why they are empty: "Choose an image
+     first" in Channels, "Add a coordinate system first" in Table.
+
+   Order of the work, each step reviewed with renders:
+   1. The shared search-and-add field (rule 11), with its own tests.
+   2. Labels, Image and Table.
+   3. Coordinate systems: the list, the card of the chosen row, filling in
+      the card, and the shorter status card.
+   4. Channels, keeping the memory of the chosen channels across images.
+   5. Intensity and morphology features.
+   6. Section headings, the status card above Calculate, aligned labels.
+
+   `docs/development/feature_extraction.md` gets the rules for filling in a
+   card.
 5. **Image Histogram.** Card title row; empty plot state; the "Not in viewer
    … Load" row; one-line card text. Done so far:
    - A full-width "Add histogram" button with a plus icon, above the cards.
