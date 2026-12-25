@@ -86,8 +86,8 @@ These rules apply to every widget in the cleanup:
    a second widget starts to use moves there, as the package docstring says.
    For example, the Viewer's "Not in viewer … Load" row (`_LoadLayerRow`)
    lives in `common/layer_row.py`, as the Histogram uses it too, while the
-   Viewer's small subsection label style (`SUBSECTION_LABEL_STYLESHEET`), which
-   only the Viewer uses, stays in `viewer/styles.py`.
+   Viewer's empty-state label style (`EMPTY_STATE_STYLESHEET`), which only the
+   Viewer uses, stays in `viewer/styles.py`.
 10. **A list that can be long is searchable.** A choice among names that can
     be many, such as coordinate systems, is a `SearchableChoiceInput` (in
     `common/inputs.py`), not a combo box: a field with a combo box's chevron
