@@ -89,16 +89,37 @@ class SearchableChoiceList(QWidget):
     selects the first choice when there is none. Removing the selected
     choice selects the one after it, or else the one before it.
 
-    `values_changed` is emitted with the added choices, in the order of the
-    choices, and `selected_value_changed` with the selected choice or
-    `None`, only when the user changes them. `set_choices(...)`,
-    `set_values(...)` and `set_selected_value(...)` set the list from code
-    and emit nothing, so a slot that refuses a change can put the previous
-    values back.
+    The list emits `changed(values, selected)`:
+
+    - `values`: a `tuple[str, ...]` of the added choices, the rows, in the
+      order of the choices, not of the additions.
+    - `selected`: the selected row as a `str`, or `None` when no row is
+      selected. It is always `None` in a list without selection. The signal
+      declares it as `object` so that it can carry `None`.
+
+    It is emitted once for each user action that changes the rows, the
+    selection or both, after the list shows the change. One signal carries
+    both because one action can change both: a slot always gets the whole
+    new state. It is not emitted when an action changes nothing, nor for
+    `set_choices(...)`, `set_values(...)` and `set_selected_value(...)`.
+    Those set the list from code, so a slot that refuses a change can put
+    the previous values back.
+
+    For example, with the choices ("DAPI", "CD3", "CD8") in a selectable
+    list where "DAPI" is added and selected, these actions, one after the
+    other, emit::
+
+        add "CD8"                  (("DAPI", "CD8"), "CD8")
+        click the "DAPI" row       (("DAPI", "CD8"), "DAPI")
+        click the "DAPI" row       nothing: it is selected already
+        remove "CD8"               (("DAPI",), "DAPI")
+        "Add all"                  (("DAPI", "CD3", "CD8"), "DAPI")
+        remove "DAPI"              (("CD3", "CD8"), "CD3")
+        "Remove all"               ((), None)
     """
 
-    values_changed = Signal(tuple)
-    selected_value_changed = Signal(object)
+    # (values, selected): see the class docstring.
+    changed = Signal(tuple, object)
 
     def __init__(
         self,
@@ -327,18 +348,12 @@ class SearchableChoiceList(QWidget):
         self._refresh()
 
     def _change_by_user(self, values: tuple[str, ...], selected: str | None) -> None:
-        """Show `values` and `selected`, and emit what changed.
-
-        A `values_changed` slot can set the list again, from code: the
-        selection is compared after it returns.
-        """
+        """Show `values` and `selected`, and emit `changed` once if either changed."""
         previous_values = self._values
         previous_selected = self._selected_value
         self._apply(values, selected if self._selectable else None)
-        if self._values != previous_values:
-            self.values_changed.emit(self._values)
-        if self._selected_value != previous_selected:
-            self.selected_value_changed.emit(self._selected_value)
+        if self._values != previous_values or self._selected_value != previous_selected:
+            self.changed.emit(self._values, self._selected_value)
 
     def _add(self, value: str) -> None:
         if value not in self._remaining_choices():

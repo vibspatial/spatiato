@@ -109,7 +109,7 @@ set `SPATIATO_RUN_REAL_GL_TESTS`, so the real-OpenGL test is skipped there.
 - [`classifier.md`](classifier.md): object classification, training,
   prediction and export.
 - [`feature_extraction.md`](feature_extraction.md): feature extraction into an
-  existing feature key.
+  existing feature key, and how the widget fills in a card.
 - [`labels_coloring.md`](labels_coloring.md): coloring and rendering labels
   layers.
 - [`styled_layers.md`](styled_layers.md): loading, restyling and removing

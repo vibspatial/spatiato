@@ -9,6 +9,9 @@ from spatiato.widgets.common.text import format_feedback_identifier
 
 _FeatureExtractionTableBlocker = Literal["choose_table", "no_eligible", "invalid", "create_invalid"] | None
 _COORDINATE_SYSTEM_STATUS_MAX_LENGTH = 28
+# A card lists at most this many extraction targets, then "and N more": the list
+# of coordinate systems above shows every one of them.
+_MAX_LISTED_ENTRIES = 5
 
 # The blocking reasons of an extraction target that ask for the next choice. Any
 # other reason, such as incompatible channel names, is a problem with the input.
@@ -93,7 +96,8 @@ def build_feature_extraction_selection_status_card_spec(
 
     blocked_entries = [entry for entry in entries if not entry.is_valid]
     if blocked_entries:
-        lines, tooltip_message = _build_entry_card_lines(entries)
+        # Only the targets that are not complete: they say what is left to do.
+        lines, tooltip_message = _build_entry_card_lines(blocked_entries)
         waits_for_next_step = all(entry.waits_for_next_step for entry in blocked_entries)
         return _FeatureExtractionStatusCardSpec(
             title="Batch Incomplete",
@@ -175,20 +179,39 @@ def _build_table_blocker_card_spec(
 def _build_entry_card_lines(
     entries: Sequence[_FeatureExtractionStatusCardEntry],
 ) -> tuple[tuple[str, ...], str | None]:
+    """Return a line for each of the first 5 entries, then "and N more" for the others.
+
+    The tooltip gives the listed lines with whole names, when a line shortens one.
+    """
+    listed_entries = entries[:_MAX_LISTED_ENTRIES]
     visible_lines: list[str] = []
     tooltip_lines: list[str] = []
     any_shortened = False
-    for entry in entries:
+    for entry in listed_entries:
         visible_line, shortened = _format_entry_line(entry, shorten=True)
         visible_lines.append(visible_line)
         tooltip_lines.append(_format_entry_line(entry, shorten=False)[0])
         any_shortened = any_shortened or shortened
 
+    more_line = _format_more_line(len(entries) - len(listed_entries))
+    if more_line is not None:
+        visible_lines.append(more_line)
+        tooltip_lines.append(more_line)
     return tuple(visible_lines), "\n".join(tooltip_lines) if any_shortened else None
 
 
 def _build_entry_tooltip_lines(entries: Sequence[_FeatureExtractionStatusCardEntry]) -> list[str]:
-    return [_format_entry_line(entry, shorten=False)[0] for entry in entries]
+    """Return a line with whole names for each of the first 5 entries, then "and N more" for the others."""
+    listed_entries = entries[:_MAX_LISTED_ENTRIES]
+    lines = [_format_entry_line(entry, shorten=False)[0] for entry in listed_entries]
+    more_line = _format_more_line(len(entries) - len(listed_entries))
+    if more_line is not None:
+        lines.append(more_line)
+    return lines
+
+
+def _format_more_line(unlisted_count: int) -> str | None:
+    return None if unlisted_count == 0 else f"and {unlisted_count} more"
 
 
 def _format_entry_line(

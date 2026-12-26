@@ -3,7 +3,9 @@
 This document describes how Spatiato calculates a feature matrix with
 `hp.tb.add_feature_matrix(...)`, in particular when `obsm[feature_key]` already
 exists. It covers who decides what, what is rejected, and how memory and store
-relate. It is an internal developer contract, not user documentation.
+relate. It also gives the rules by which the widget fills in the card of a
+coordinate system. It is an internal developer contract, not user
+documentation.
 
 ## Terminology
 
@@ -253,6 +255,36 @@ Classification only invalidates its classifier on `updated`.
 | harpy error, entry absent or compatible                 | `hp.tb.add_feature_matrix`                         | no             | status (active job)                               | exception  |
 | `FeatureMatrixRemovedError`                             | harpy error after the removal                      | removed        | removed event; status (active job)                | exception  |
 
+## Filling in a card
+
+The widget lists the coordinate systems the user added, one per sample, and
+shows one card, for the selected row, with its labels element and image. With
+60 samples, choosing both by hand would take 120 choices, so a card fills in an
+element when only one fits. The widget then chooses for the user, so the rules
+are narrow:
+
+- **A labels element belongs to at most one card.** Otherwise one batch would
+  calculate it twice. A card offers the eligible labels elements of its
+  coordinate system that no other card has. Images are per card: two cards may
+  use the same image.
+- **Labels element.** A card without a labels element gets the only eligible
+  labels element of its coordinate system that no other card has. Filling in
+  one card can leave a single labels element for another, so this repeats until
+  nothing more is filled in. Cards are visited in the order of the coordinate
+  systems in the SpatialData.
+- **Image.** A card with a labels element and no image gets the only image that
+  fits that labels element: the same shape, and the same transform to the
+  coordinate system. It does not when the user chose "No image".
+- **A choice stays.** A filled-in element counts as chosen: the card keeps it
+  until the user changes it, or until it no longer fits. "No image" is a choice
+  too: when the user changes the labels element of that card, the card still
+  fills in no image.
+- **Cards already in the list keep their labels elements.** A coordinate system
+  that is added again gets its earlier choices back, unless another card has
+  its labels element now. Then the card says which card has it, and the fill-in
+  rule above still applies. The widget forgets these choices when the
+  SpatialData changes.
+
 ## Temporary parts
 
 These parts copy or call harpy internals until harpy offers a public check
@@ -279,8 +311,9 @@ use it, and these parts can go.
   [`src/spatiato/core/table_matrix.py`](../../src/spatiato/core/table_matrix.py).
 - Headless: `compute_features_for_classifier` in
   [`src/spatiato/headless.py`](../../src/spatiato/headless.py).
-- Widget: `_calculate_feature_matrix` and `_on_controller_feature_matrix_changed`
-  in
+- Widget: `_calculate_feature_matrix` and `_on_controller_feature_matrix_changed`;
+  for filling in a card, `_resolve_label_selections` (labels elements) and
+  `_recompute_triplet_card_state_for_coordinate_system` (images), in
   [`src/spatiato/widgets/feature_extraction/widget.py`](../../src/spatiato/widgets/feature_extraction/widget.py).
 - Controller: `calculate`, `_run_feature_extraction_job`, `_on_worker_returned`
   and `_on_worker_errored` in

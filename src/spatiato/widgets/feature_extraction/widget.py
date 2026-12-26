@@ -3,7 +3,6 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 from qtpy.QtCore import QSignalBlocker, Qt
@@ -46,9 +45,10 @@ from spatiato.core.validation import (
     normalize_spatialdata_name,
     spatialdata_element_name_exists,
 )
+from spatiato.widgets.common.choice_list import SearchableChoiceList
 from spatiato.widgets.common.icons import create_header_logo
-from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
-from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.labels import _ElidedLabel, create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
@@ -59,7 +59,7 @@ from spatiato.widgets.common.stylesheets import (
     SECONDARY_BUTTON_STYLESHEET,
     build_input_control_stylesheet,
 )
-from spatiato.widgets.common.text import format_feedback_identifier, format_tooltip
+from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.common.theme import (
     WIDGET_BORDER_COLOR,
     WIDGET_PANEL_COLOR,
@@ -170,27 +170,36 @@ def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataI
 _CREATE_TABLE_OPTION_TEXT = "Create table..."
 _MAX_VISIBLE_EXTRACTION_CHANNELS = 5
 _FEATURE_GROUPS_TOP_SPACING = 12
-_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH = 20
 _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
 # What an empty Image or Table field says: why it is empty, and what to do first.
 _IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
 _TABLE_NEEDS_COORDINATE_SYSTEM_TEXT = "Add a coordinate system first"
 _TABLE_NEEDS_LABELS_TEXT = "Choose a labels element first"
+_COORDINATE_SYSTEM_TOOLTIP = (
+    "Add the coordinate systems to extract features in, for example one per sample. In a coordinate system, "
+    "the labels element and the image should have the same shape, and only an identity transform, a "
+    "translation, or a sequence of translations may be defined relative to it."
+)
+# The card of the selected coordinate system, as the cards of the Image Histogram widget.
+_CARD_PROPERTY = "featureExtractionCard"
+_CARD_STYLESHEET = (
+    f"QFrame[{_CARD_PROPERTY}='true'] {{"
+    f"background-color: {WIDGET_PANEL_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 8px;}"
+)
+_CARD_TITLE_STYLESHEET = f"background: transparent; color: {WIDGET_TEXT_COLOR}; font-weight: 600;"
 ElementIdentity = tuple[int, str]
 
 
 @dataclass(frozen=True)
-class _FeatureExtractionTripletCardWidgets:
-    coordinate_system: str
-    container: QGroupBox
-    segmentation_input: SearchableChoiceInput
-    segmentation_note_label: QLabel
-    image_input: SearchableChoiceInput
-    image_note_label: QLabel
-
-
-@dataclass(frozen=True)
 class _FeatureExtractionTripletCardState:
+    """The labels element and image of one coordinate system, and what the card offers for them.
+
+    `chose_no_image` records that the user chose "No image", so that the card
+    does not fill in an image.
+    """
+
     coordinate_system: str | None
     selectable_label_options: list[SpatialDataLabelsOption]
     selected_label_option: SpatialDataLabelsOption | None
@@ -198,12 +207,14 @@ class _FeatureExtractionTripletCardState:
     selectable_image_options: list[SpatialDataImageOption]
     selected_image_option: SpatialDataImageOption | None
     image_note_text: str | None
+    chose_no_image: bool
 
 
 @dataclass(frozen=True)
 class _FeatureExtractionCardSelection:
     label_identity: ElementIdentity | None
     image_identity: ElementIdentity | None
+    chose_no_image: bool
 
 
 @dataclass(frozen=True)
@@ -356,13 +367,15 @@ class FeatureExtractionWidget(QWidget):
     `coordinate_system -> segmentation -> image` triplets from the loaded
     `SpatialData` object:
 
-    - users check one or more coordinate systems and get one triplet card per
-      checked coordinate system;
-    - each card resolves selectable segmentation masks and matching images
-      from shared discovery helpers;
-    - duplicate segmentation selection is prevented across the visible batch,
-      while valid image reuse remains allowed across cards;
-    - shared controls below the cards resolve one batch channel selection, one
+    - users add one or more coordinate systems to a list; each row shows the
+      labels element and image of its coordinate system, and the card below
+      the list shows those of the selected row;
+    - each coordinate system resolves selectable segmentation masks and
+      matching images from shared discovery helpers, and fills in its labels
+      element and image when only one fits;
+    - duplicate segmentation selection is prevented across the batch, while
+      valid image reuse remains allowed across coordinate systems;
+    - shared controls below the card resolve one batch channel selection, one
       output table, one feature-matrix key, and the shared feature groups;
     - the widget keeps a staged batch state and binds an explicit multi-target
       request into `FeatureExtractionController` only when the full checked
@@ -426,13 +439,8 @@ class FeatureExtractionWidget(QWidget):
         self._checked_coordinate_systems: list[str] = []
         self._selected_coordinate_system: str | None = None
         self._feature_checkboxes: dict[str, QCheckBox] = {}
-        self._coordinate_system_checkboxes: dict[str, QCheckBox] = {}
-        # Multi-card state is split into:
-        # - one widget map for the rendered card controls per coordinate system
-        # - one state map for the resolved logical card state per coordinate system
-        # - one active-card snapshot used as a compatibility bridge while the
-        #   lower part of the widget is still largely single-card oriented
-        self._triplet_card_widgets_by_coordinate_system: dict[str, _FeatureExtractionTripletCardWidgets] = {}
+        # One resolved card state per added coordinate system; the card shows
+        # the state of the selected one, which `_triplet_card_state` mirrors.
         self._triplet_card_states_by_coordinate_system: dict[str, _FeatureExtractionTripletCardState] = {}
         self._triplet_card_state = _FeatureExtractionTripletCardState(
             coordinate_system=None,
@@ -442,6 +450,7 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=[],
             selected_image_option=None,
             image_note_text=None,
+            chose_no_image=False,
         )
 
         layout = QVBoxLayout(self)
@@ -481,25 +490,17 @@ class FeatureExtractionWidget(QWidget):
         shared_controls_layout.setHorizontalSpacing(12)
         shared_controls_layout.setVerticalSpacing(10)
 
-        self._triplet_card_widgets = self._create_placeholder_triplet_card_widgets()
-        self.segmentation_input = self._triplet_card_widgets.segmentation_input
-        self.image_input = self._triplet_card_widgets.image_input
-
-        self.coordinate_system_selection_container = QWidget()
-        self.coordinate_system_selection_container.setObjectName(
-            "feature_extraction_coordinate_system_selection_container"
+        self.coordinate_system_list = SearchableChoiceList(
+            noun="coordinate systems",
+            placeholder_text="Search and add coordinate systems",
+            selectable=True,
         )
-        coordinate_system_selection_layout = QVBoxLayout(self.coordinate_system_selection_container)
-        coordinate_system_selection_layout.setContentsMargins(0, 0, 0, 0)
-        coordinate_system_selection_layout.setSpacing(6)
-        self.coordinate_system_selection_layout = coordinate_system_selection_layout
+        self.coordinate_system_list.setObjectName("feature_extraction_coordinate_system_list")
+        self.coordinate_system_list.search_field.setObjectName("feature_extraction_coordinate_system_search_field")
+        self._set_tooltip(self.coordinate_system_list.search_field, _COORDINATE_SYSTEM_TOOLTIP)
+        self.coordinate_system_list.changed.connect(self._on_coordinate_system_list_changed)
 
-        self.triplet_cards_container = QWidget()
-        self.triplet_cards_container.setObjectName("feature_extraction_triplet_cards_container")
-        triplet_cards_layout = QVBoxLayout(self.triplet_cards_container)
-        triplet_cards_layout.setContentsMargins(0, 0, 0, 0)
-        triplet_cards_layout.setSpacing(10)
-        self.triplet_cards_layout = triplet_cards_layout
+        self._create_triplet_card()
 
         self.channel_selection_label = self._create_form_label("Channels")
         self.channel_selection_container = QWidget()
@@ -553,16 +554,6 @@ class FeatureExtractionWidget(QWidget):
         self.new_table_name_line_edit.textChanged.connect(self._on_new_table_name_changed)
         self.new_table_name_line_edit.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.new_table_name_line_edit.hide()
-
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("feature_extraction_coordinate_system_combo")
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.coordinate_system_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.coordinate_system_combo.hide()
-        self._set_tooltip(
-            self.coordinate_system_combo,
-            "Choose a coordinate system in which the labels element and image are registered. In the selected coordinate system they should have the same shape, and only an identity transform, a translation, or a sequence of translations may be defined relative to it.",
-        )
 
         self.output_key_line_edit = QLineEdit()
         self.output_key_line_edit.setObjectName("feature_extraction_output_key_line_edit")
@@ -619,9 +610,8 @@ class FeatureExtractionWidget(QWidget):
         self.controller_feedback.setWordWrap(True)
         self.controller_feedback.hide()
 
-        selector_layout.addRow(
-            self._create_form_label("Coordinate systems"), self.coordinate_system_selection_container
-        )
+        selector_layout.addRow(self._create_form_label("Coordinate systems"), self.coordinate_system_list.search_field)
+        selector_layout.addRow(self.coordinate_system_list)
         shared_controls_layout.addRow(self.channel_selection_label, self.channel_selection_container)
         shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
@@ -633,7 +623,7 @@ class FeatureExtractionWidget(QWidget):
         content_layout.addLayout(selector_layout)
         content_layout.addWidget(self.selection_status)
         content_layout.addWidget(self.controller_feedback)
-        content_layout.addWidget(self.triplet_cards_container)
+        content_layout.addWidget(self.triplet_card)
         content_layout.addLayout(shared_controls_layout)
         content_layout.addSpacing(_FEATURE_GROUPS_TOP_SPACING)
         content_layout.addWidget(self.intensity_features_group)
@@ -779,24 +769,14 @@ class FeatureExtractionWidget(QWidget):
 
     def _clear_selection_inputs(self) -> None:
         self._reset_staged_triplet_state()
-        self._set_active_card_widgets(None)
-        self._clear_triplet_cards()
-        self._clear_coordinate_system_checkboxes()
 
-        # Setting a searchable input from code emits nothing.
-        self.segmentation_input.set_choices((), value=None)
-        self.segmentation_input.setEnabled(False)
-        self.image_input.set_choices((), value=None)
-        self.image_input.setEnabled(False)
+        # Setting the list and the searchable inputs from code emits nothing.
+        self.coordinate_system_list.set_choices((), values=())
+        self._show_card_states()
         self.table_input.set_choices((), value=None)
         self.table_input.setEnabled(False)
         self.table_input.setPlaceholderText(_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
         self._set_create_table_name_controls_visible(False)
-
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            self.coordinate_system_combo.setEnabled(False)
-            self.coordinate_system_combo.setCurrentIndex(-1)
 
     def _reset_staged_triplet_state(self) -> None:
         self._label_options = []
@@ -839,8 +819,6 @@ class FeatureExtractionWidget(QWidget):
         self._coordinate_systems = []
         self._checked_coordinate_systems = []
         self._selected_coordinate_system = None
-        self._coordinate_system_checkboxes = {}
-        self._triplet_card_widgets_by_coordinate_system = {}
         self._triplet_card_states_by_coordinate_system = {}
         self._triplet_card_state = _FeatureExtractionTripletCardState(
             coordinate_system=None,
@@ -850,6 +828,7 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=[],
             selected_image_option=None,
             image_note_text=None,
+            chose_no_image=False,
         )
 
     def _create_form_label(self, text: str) -> QLabel:
@@ -863,105 +842,63 @@ class FeatureExtractionWidget(QWidget):
         note_label.hide()
         return note_label
 
-    def _create_placeholder_triplet_card_widgets(self) -> _FeatureExtractionTripletCardWidgets:
-        """Create hidden placeholder controls used when no visible card is active."""
-        segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_input.setObjectName("feature_extraction_segmentation_input")
-        segmentation_input.hide()
-        segmentation_note_label = self._create_triplet_card_note_label("feature_extraction_segmentation_note")
-        segmentation_note_label.hide()
+    def _create_triplet_card(self) -> None:
+        """Create the card of the selected coordinate system: its name, and its Labels and Image fields.
 
-        image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
-        image_input.setObjectName("feature_extraction_image_input")
-        image_input.hide()
-        image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
-        image_note_label.hide()
+        The card is hidden while no coordinate system is selected.
+        """
+        self.triplet_card = QFrame()
+        self.triplet_card.setObjectName("feature_extraction_triplet_card")
+        self.triplet_card.setProperty(_CARD_PROPERTY, True)
+        self.triplet_card.setStyleSheet(_CARD_STYLESHEET)
+        self.triplet_card.hide()
+        layout = QVBoxLayout(self.triplet_card)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
 
-        container = QGroupBox()
-        container.hide()
+        # A long name ends in "…", with the whole name in its tooltip.
+        self.triplet_card_title = _ElidedLabel("")
+        self.triplet_card_title.setObjectName("feature_extraction_triplet_card_title")
+        self.triplet_card_title.setStyleSheet(_CARD_TITLE_STYLESHEET)
+        # Without the indent of napari's label frame, which the elided text does not leave room for.
+        self.triplet_card_title.setIndent(0)
 
-        return _FeatureExtractionTripletCardWidgets(
-            coordinate_system="",
-            container=container,
-            segmentation_input=segmentation_input,
-            segmentation_note_label=segmentation_note_label,
-            image_input=image_input,
-            image_note_label=image_note_label,
-        )
-
-    def _create_triplet_card_widgets(self, coordinate_system: str) -> _FeatureExtractionTripletCardWidgets:
-        """Create one visible triplet-card widget for a coordinate system."""
-        visible_coordinate_system, coordinate_system_shortened = format_feedback_identifier(
-            coordinate_system,
-            max_length=_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH,
-        )
-        container = QGroupBox(visible_coordinate_system)
-        container.setObjectName(f"feature_extraction_triplet_card_{coordinate_system}")
-        container.setStyleSheet(_FEATURE_GROUP_STYLESHEET)
-        if coordinate_system_shortened:
-            self._set_tooltip(container, coordinate_system)
-
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(12, 18, 12, 10)
-        layout.setSpacing(10)
-
-        segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_input.setObjectName(f"feature_extraction_segmentation_input_{coordinate_system}")
-        segmentation_input.value_changed.connect(partial(self._on_triplet_card_segmentation_changed, coordinate_system))
-        segmentation_note_label = self._create_triplet_card_note_label(
-            f"feature_extraction_segmentation_note_{coordinate_system}"
-        )
+        self.segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
+        self.segmentation_input.setObjectName("feature_extraction_segmentation_input")
+        self.segmentation_input.value_changed.connect(self._on_triplet_card_segmentation_changed)
+        self.segmentation_note_label = self._create_triplet_card_note_label("feature_extraction_segmentation_note")
 
         # The field is empty only while the card has no labels element.
-        image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
-        image_input.setObjectName(f"feature_extraction_image_input_{coordinate_system}")
-        image_input.value_changed.connect(partial(self._on_triplet_card_image_changed, coordinate_system))
-        image_note_label = self._create_triplet_card_note_label(f"feature_extraction_image_note_{coordinate_system}")
+        self.image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
+        self.image_input.setObjectName("feature_extraction_image_input")
+        self.image_input.value_changed.connect(self._on_triplet_card_image_changed)
+        self.image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
 
-        layout.addWidget(self._create_form_label("Labels"))
-        layout.addWidget(segmentation_input)
-        layout.addWidget(segmentation_note_label)
-        layout.addWidget(self._create_form_label("Image"))
-        layout.addWidget(image_input)
-        layout.addWidget(image_note_label)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        form.addRow(self._create_form_label("Labels"), self.segmentation_input)
+        form.addRow(self.segmentation_note_label)
+        form.addRow(self._create_form_label("Image"), self.image_input)
+        form.addRow(self.image_note_label)
 
-        return _FeatureExtractionTripletCardWidgets(
-            coordinate_system=coordinate_system,
-            container=container,
-            segmentation_input=segmentation_input,
-            segmentation_note_label=segmentation_note_label,
-            image_input=image_input,
-            image_note_label=image_note_label,
-        )
+        layout.addWidget(self.triplet_card_title)
+        layout.addLayout(form)
 
     def _get_remembered_card_selection_for_coordinate_system(
         self,
         coordinate_system: str | None,
     ) -> _FeatureExtractionCardSelection:
         if coordinate_system is None:
-            return _FeatureExtractionCardSelection(label_identity=None, image_identity=None)
+            return _FeatureExtractionCardSelection(label_identity=None, image_identity=None, chose_no_image=False)
 
         return self._remembered_card_selection_by_coordinate_system.get(
             coordinate_system,
-            _FeatureExtractionCardSelection(label_identity=None, image_identity=None),
+            _FeatureExtractionCardSelection(label_identity=None, image_identity=None, chose_no_image=False),
         )
-
-    def _clear_coordinate_system_checkboxes(self) -> None:
-        while self.coordinate_system_selection_layout.count():
-            item = self.coordinate_system_selection_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._coordinate_system_checkboxes = {}
-
-    def _clear_triplet_cards(self) -> None:
-        while self.triplet_cards_layout.count():
-            item = self.triplet_cards_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._triplet_card_widgets_by_coordinate_system = {}
-        self._triplet_card_states_by_coordinate_system = {}
 
     def _create_feature_group(self, title: str, feature_names: tuple[str, ...], *, object_name: str) -> QGroupBox:
         group = QGroupBox(title)
@@ -1055,9 +992,14 @@ class FeatureExtractionWidget(QWidget):
         coordinate_system: str,
         state: _FeatureExtractionTripletCardState,
     ) -> None:
-        self._remembered_card_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
+        self._remembered_card_selection_by_coordinate_system[coordinate_system] = self._card_selection_from_state(state)
+
+    @staticmethod
+    def _card_selection_from_state(state: _FeatureExtractionTripletCardState) -> _FeatureExtractionCardSelection:
+        return _FeatureExtractionCardSelection(
             label_identity=None if state.selected_label_option is None else state.selected_label_option.identity,
             image_identity=None if state.selected_image_option is None else state.selected_image_option.identity,
+            chose_no_image=state.chose_no_image,
         )
 
     def _recompute_triplet_card_state_for_coordinate_system(
@@ -1068,7 +1010,12 @@ class FeatureExtractionWidget(QWidget):
         selected_label_identity: ElementIdentity | None = None,
         selected_label_owner_by_identity: Mapping[ElementIdentity, str] | None = None,
     ) -> _FeatureExtractionTripletCardState:
-        """Resolve one coordinate-system card state from shared `SpatialData`."""
+        """Resolve one coordinate-system card state from shared `SpatialData`.
+
+        With a labels element, the card keeps the preferred image while it
+        fits, and otherwise fills in the only image that fits, unless the user
+        chose "No image".
+        """
         if self.selected_spatialdata is None or coordinate_system is None:
             return _FeatureExtractionTripletCardState(
                 coordinate_system=coordinate_system,
@@ -1078,6 +1025,7 @@ class FeatureExtractionWidget(QWidget):
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=False,
             )
 
         preferred_selection = (
@@ -1149,6 +1097,7 @@ class FeatureExtractionWidget(QWidget):
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=preferred_selection.chose_no_image,
             )
 
         image_discovery = get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata(
@@ -1161,6 +1110,13 @@ class FeatureExtractionWidget(QWidget):
             (option for option in selectable_image_options if option.identity == preferred_selection.image_identity),
             None,
         )
+        if (
+            selected_image_option is None
+            and not preferred_selection.chose_no_image
+            and len(selectable_image_options) == 1
+        ):
+            # The only image that fits the labels element.
+            selected_image_option = selectable_image_options[0]
         image_note_text = self._build_image_note_text(
             coordinate_system=coordinate_system,
             unavailable_image_count=image_discovery.unavailable_image_count,
@@ -1174,71 +1130,71 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=selectable_image_options,
             selected_image_option=selected_image_option,
             image_note_text=image_note_text,
+            chose_no_image=selected_image_option is None and preferred_selection.chose_no_image,
         )
 
-    def _apply_triplet_card_state(
-        self,
-        widgets: _FeatureExtractionTripletCardWidgets,
-        state: _FeatureExtractionTripletCardState,
-    ) -> None:
-        """Apply a resolved state to one visible triplet-card widget.
+    def _apply_triplet_card_state(self, state: _FeatureExtractionTripletCardState) -> None:
+        """Show `state` in the card: the coordinate system, its labels element and image, and their notes.
 
         The inputs show options by display name; setting them from code emits nothing.
         """
+        self.triplet_card_title.set_full_text(state.coordinate_system or "")
         label_choices = [option.display_name for option in state.selectable_label_options]
-        widgets.segmentation_input.set_choices(
+        self.segmentation_input.set_choices(
             label_choices,
             value=None if state.selected_label_option is None else state.selected_label_option.display_name,
         )
-        widgets.segmentation_input.setEnabled(bool(label_choices))
-        self._set_triplet_card_note_text(widgets.segmentation_note_label, state.segmentation_note_text)
+        self.segmentation_input.setEnabled(bool(label_choices))
+        self._set_triplet_card_note_text(self.segmentation_note_label, state.segmentation_note_text)
 
         if state.selected_label_option is None:
             # Images are offered for a labels element; the empty field says to choose one first.
-            widgets.image_input.set_choices((), value=None)
-            widgets.image_input.setEnabled(False)
+            self.image_input.set_choices((), value=None)
+            self.image_input.setEnabled(False)
         else:
             image_choices = [_NO_IMAGE_TEXT, *(option.display_name for option in state.selectable_image_options)]
-            widgets.image_input.set_choices(
+            self.image_input.set_choices(
                 image_choices,
                 value=_NO_IMAGE_TEXT
                 if state.selected_image_option is None
                 else state.selected_image_option.display_name,
             )
-            widgets.image_input.setEnabled(True)
-        self._set_triplet_card_note_text(widgets.image_note_label, state.image_note_text)
+            self.image_input.setEnabled(True)
+        self._set_triplet_card_note_text(self.image_note_label, state.image_note_text)
 
-    def _snapshot_rendered_card_selections(self) -> dict[str, _FeatureExtractionCardSelection]:
-        snapshot: dict[str, _FeatureExtractionCardSelection] = {}
-        for coordinate_system, state in self._triplet_card_states_by_coordinate_system.items():
-            snapshot[coordinate_system] = _FeatureExtractionCardSelection(
-                label_identity=None if state.selected_label_option is None else state.selected_label_option.identity,
-                image_identity=None if state.selected_image_option is None else state.selected_image_option.identity,
-            )
+    def _snapshot_card_selections(self) -> dict[str, _FeatureExtractionCardSelection]:
+        return {
+            coordinate_system: self._card_selection_from_state(state)
+            for coordinate_system, state in self._triplet_card_states_by_coordinate_system.items()
+        }
 
-        return snapshot
-
-    def _resolve_visible_label_selections(
+    def _resolve_label_selections(
         self,
         *,
         preferred_selection_by_coordinate_system: Mapping[str, _FeatureExtractionCardSelection],
         authoritative_coordinate_systems: set[str],
     ) -> tuple[dict[str, ElementIdentity | None], dict[ElementIdentity, str]]:
-        """Resolve batch-visible label ownership across the checked cards.
+        """Resolve label ownership across the added coordinate systems.
 
         Feature-extraction batch selection is intentionally asymmetric:
 
-        - labels are resolved *globally* across the checked cards, so one
-          concrete segmentation element may belong to at most one visible card
-          at a time;
-        - images are resolved *locally* inside each card after the label is
-          chosen, so the same valid image element may still be reused across
-          several cards when it matches each card's selected segmentation.
+        - labels are resolved *globally* across the added coordinate systems,
+          so one concrete segmentation element may belong to at most one of
+          them at a time;
+        - images are resolved *locally* per coordinate system after the label
+          is chosen, so the same valid image element may still be reused
+          across coordinate systems when it matches each one's selected
+          segmentation.
 
         This helper implements only the first half of that rule. It walks the
-        checked cards in a stable order, restores preferred label selections
-        when they are still eligible, and builds a `label -> owner` map that
-        prevents duplicate segmentation selection across the visible batch.
+        added coordinate systems in a stable order, restores preferred label
+        selections when they are still eligible, and builds a `label -> owner`
+        map that prevents duplicate segmentation selection across the batch.
+
+        Then it fills in: a coordinate system without a labels element gets the
+        only one of its eligible labels elements that has no owner. It repeats
+        this until nothing more is filled in, because a labels element filled
+        in for one coordinate system can leave a single one for another.
         """
         checked_coordinate_systems = self._checked_coordinate_system_names()
         authoritative_order = [
@@ -1254,6 +1210,7 @@ class FeatureExtractionWidget(QWidget):
 
         selected_label_identity_by_coordinate_system: dict[str, ElementIdentity | None] = {}
         selected_label_owner_by_identity: dict[ElementIdentity, str] = {}
+        eligible_label_identities_by_coordinate_system: dict[str, list[ElementIdentity]] = {}
         for coordinate_system in [*authoritative_order, *restore_order]:
             preferred_selection = preferred_selection_by_coordinate_system.get(
                 coordinate_system,
@@ -1263,7 +1220,8 @@ class FeatureExtractionWidget(QWidget):
                 sdata=self.selected_spatialdata,
                 coordinate_system=coordinate_system,
             )
-            eligible_label_identities = {option.identity for option in label_discovery.eligible_label_options}
+            eligible_label_identities = [option.identity for option in label_discovery.eligible_label_options]
+            eligible_label_identities_by_coordinate_system[coordinate_system] = eligible_label_identities
             selected_label_identity = preferred_selection.label_identity
             if (
                 selected_label_identity is None
@@ -1276,14 +1234,31 @@ class FeatureExtractionWidget(QWidget):
             if selected_label_identity is not None:
                 selected_label_owner_by_identity[selected_label_identity] = coordinate_system
 
+        filled_in = True
+        while filled_in:
+            filled_in = False
+            for coordinate_system in checked_coordinate_systems:
+                if selected_label_identity_by_coordinate_system[coordinate_system] is not None:
+                    continue
+                free_label_identities = [
+                    label_identity
+                    for label_identity in eligible_label_identities_by_coordinate_system[coordinate_system]
+                    if label_identity not in selected_label_owner_by_identity
+                ]
+                if len(free_label_identities) == 1:
+                    selected_label_identity_by_coordinate_system[coordinate_system] = free_label_identities[0]
+                    selected_label_owner_by_identity[free_label_identities[0]] = coordinate_system
+                    filled_in = True
+
         return selected_label_identity_by_coordinate_system, selected_label_owner_by_identity
 
-    def _recompute_visible_triplet_card_states(
+    def _recompute_card_states(
         self,
         *,
         preferred_selection_by_coordinate_system: Mapping[str, _FeatureExtractionCardSelection] | None = None,
         authoritative_coordinate_systems: set[str] | None = None,
     ) -> None:
+        """Resolve the card state of every added coordinate system, remember it, and show it."""
         checked_coordinate_systems = self._checked_coordinate_system_names()
         if preferred_selection_by_coordinate_system is None:
             preferred_selection_by_coordinate_system = {
@@ -1298,11 +1273,9 @@ class FeatureExtractionWidget(QWidget):
             for coordinate_system in authoritative_coordinate_systems
             if coordinate_system in checked_coordinate_systems
         }
-        selected_label_identity_by_coordinate_system, selected_label_owner_by_identity = (
-            self._resolve_visible_label_selections(
-                preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
-                authoritative_coordinate_systems=authoritative_coordinate_systems,
-            )
+        selected_label_identity_by_coordinate_system, selected_label_owner_by_identity = self._resolve_label_selections(
+            preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
+            authoritative_coordinate_systems=authoritative_coordinate_systems,
         )
         next_states_by_coordinate_system: dict[str, _FeatureExtractionTripletCardState] = {}
         for coordinate_system in checked_coordinate_systems:
@@ -1317,71 +1290,17 @@ class FeatureExtractionWidget(QWidget):
             )
             next_states_by_coordinate_system[coordinate_system] = state
             self._sync_remembered_card_selection_from_state(coordinate_system, state)
-            widgets = self._triplet_card_widgets_by_coordinate_system.get(coordinate_system)
-            if widgets is not None:
-                self._apply_triplet_card_state(widgets, state)
 
         self._triplet_card_states_by_coordinate_system = next_states_by_coordinate_system
-        self._sync_active_triplet_card_state()
+        self._show_card_states()
 
-    def _set_active_card_widgets(self, coordinate_system: str | None) -> None:
-        if coordinate_system is None:
-            self.segmentation_input = self._triplet_card_widgets.segmentation_input
-            self.image_input = self._triplet_card_widgets.image_input
-            return
-
-        widgets = self._triplet_card_widgets_by_coordinate_system.get(coordinate_system)
-        if widgets is None:
-            self.segmentation_input = self._triplet_card_widgets.segmentation_input
-            self.image_input = self._triplet_card_widgets.image_input
-            return
-
-        self.segmentation_input = widgets.segmentation_input
-        self.image_input = widgets.image_input
-
-    def _set_selected_coordinate_system_by_name(self, coordinate_system: str | None) -> None:
-        self._selected_coordinate_system = coordinate_system
-        self._set_active_card_widgets(coordinate_system)
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-            else:
-                self.coordinate_system_combo.setCurrentIndex(self.coordinate_system_combo.findData(coordinate_system))
-
-    def _sync_coordinate_system_combo_items(self) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            for coordinate_system in self._coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-            self.coordinate_system_combo.setEnabled(bool(self._coordinate_systems))
-            if self.selected_coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-            else:
-                self.coordinate_system_combo.setCurrentIndex(
-                    self.coordinate_system_combo.findData(self.selected_coordinate_system)
-                )
-
-    def _sync_coordinate_system_checkboxes(self) -> None:
-        self._clear_coordinate_system_checkboxes()
-        checked_coordinate_systems = set(self._checked_coordinate_systems)
-        for coordinate_system in self._coordinate_systems:
-            visible_coordinate_system, coordinate_system_shortened = format_feedback_identifier(
-                coordinate_system,
-                max_length=_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH,
-            )
-            checkbox = QCheckBox(visible_coordinate_system)
-            checkbox.setObjectName(f"feature_extraction_coordinate_system_checkbox_{coordinate_system}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            if coordinate_system_shortened:
-                self._set_tooltip(checkbox, coordinate_system)
-            checkbox.setChecked(coordinate_system in checked_coordinate_systems)
-            checkbox.toggled.connect(
-                lambda checked, current_coordinate_system=coordinate_system: (
-                    self._on_coordinate_system_checkbox_toggled(current_coordinate_system, checked)
-                )
-            )
-            self.coordinate_system_selection_layout.addWidget(checkbox)
-            self._coordinate_system_checkboxes[coordinate_system] = checkbox
+    def _sync_coordinate_system_list(self) -> None:
+        """Show the coordinate systems, the added ones and the selected one in the list; this emits nothing."""
+        self.coordinate_system_list.set_choices(
+            self._coordinate_systems,
+            values=self._checked_coordinate_systems,
+            selected=self._selected_coordinate_system,
+        )
 
     def _checked_coordinate_system_names(self) -> list[str]:
         checked_coordinate_systems = set(self._checked_coordinate_systems)
@@ -1391,85 +1310,118 @@ class FeatureExtractionWidget(QWidget):
             if coordinate_system in checked_coordinate_systems
         ]
 
-    def _sync_active_triplet_card_state(self) -> None:
-        self._set_active_card_widgets(self.selected_coordinate_system)
-        state = (
-            None
-            if self.selected_coordinate_system is None
-            else self._triplet_card_states_by_coordinate_system.get(self.selected_coordinate_system)
-        )
-        if state is None:
-            self._triplet_card_state = _FeatureExtractionTripletCardState(
-                coordinate_system=self.selected_coordinate_system,
+    def _show_card_states(self) -> None:
+        """Show the card states: the selected one in the card, and each one in the row of its coordinate system.
+
+        The card is hidden while no coordinate system is selected.
+        """
+        if self.selected_coordinate_system is None:
+            state = _FeatureExtractionTripletCardState(
+                coordinate_system=None,
                 selectable_label_options=[],
                 selected_label_option=None,
                 segmentation_note_text=None,
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=False,
             )
-            self._label_options = []
-            self._selected_label_option = None
-            self._image_options = []
-            self._selected_image_option = None
-            return
+        else:
+            state = self._triplet_card_states_by_coordinate_system[self.selected_coordinate_system]
 
         self._triplet_card_state = state
         self._label_options = state.selectable_label_options
         self._selected_label_option = state.selected_label_option
         self._image_options = state.selectable_image_options
         self._selected_image_option = state.selected_image_option
+        self._apply_triplet_card_state(state)
+        self.triplet_card.setVisible(self.selected_coordinate_system is not None)
+        self._show_card_states_in_rows()
 
-    def _rebuild_visible_triplet_cards(self) -> None:
-        selected_coordinate_systems = self._checked_coordinate_system_names()
-        previous_rendered_card_selections = self._snapshot_rendered_card_selections()
-        self._clear_triplet_cards()
-        for coordinate_system in selected_coordinate_systems:
-            widgets = self._create_triplet_card_widgets(coordinate_system)
-            self._triplet_card_widgets_by_coordinate_system[coordinate_system] = widgets
-            self.triplet_cards_layout.addWidget(widgets.container)
+    def _show_card_states_in_rows(self) -> None:
+        """Show each added coordinate system's labels element and image in its row.
 
+        A row without a labels element says to choose one, as a next step, and
+        the list's header counts those rows.
+        """
+        to_complete_count = 0
+        for coordinate_system in self._checked_coordinate_system_names():
+            state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+            if state.selected_label_option is None:
+                to_complete_count += 1
+                self.coordinate_system_list.set_detail(coordinate_system, _CHOOSE_SEGMENTATION_TEXT, next_step=True)
+                continue
+
+            image_text = (
+                _NO_IMAGE_TEXT if state.selected_image_option is None else state.selected_image_option.display_name
+            )
+            self.coordinate_system_list.set_detail(
+                coordinate_system,
+                f"{state.selected_label_option.display_name} · {image_text}",
+            )
+        self.coordinate_system_list.set_count_note(f"{to_complete_count} to complete" if to_complete_count else None)
+
+    def _selected_card_coordinate_system(self) -> str:
+        """Return the coordinate system of the card, which shows only while one is selected."""
+        if self.selected_coordinate_system is None:
+            raise RuntimeError(
+                "The card is hidden while no coordinate system is selected, so its fields cannot change."
+            )
+        return self.selected_coordinate_system
+
+    def _on_coordinate_system_list_changed(
+        self,
+        coordinate_systems: tuple[str, ...],
+        selected_coordinate_system: str | None,
+    ) -> None:
+        """Adopt what the user changed in the list: the added coordinate systems, the selected one, or both.
+
+        Adding or removing a coordinate system changes the batch, so the cards,
+        the table, the channels and the binding follow. Selecting another row
+        only shows its card.
+        """
+        self._selected_coordinate_system = selected_coordinate_system
+        if list(coordinate_systems) == self._checked_coordinate_systems:
+            self._show_card_states()
+            return
+
+        previous_selections = self._snapshot_card_selections()
+        self._checked_coordinate_systems = list(coordinate_systems)
         preferred_selection_by_coordinate_system = {
-            coordinate_system: previous_rendered_card_selections.get(
+            coordinate_system: previous_selections.get(
                 coordinate_system,
                 self._get_remembered_card_selection_for_coordinate_system(coordinate_system),
             )
-            for coordinate_system in selected_coordinate_systems
+            for coordinate_system in coordinate_systems
         }
-        # Cards that were already rendered keep authority over their staged selections;
-        # newly re-added cards only attempt to restore remembered selections around them.
-        self._recompute_visible_triplet_card_states(
+        # Coordinate systems added before keep their staged selections; one just
+        # added gets its remembered selection back only around them.
+        self._recompute_card_states(
             preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
-            authoritative_coordinate_systems=set(previous_rendered_card_selections),
+            authoritative_coordinate_systems=set(previous_selections),
         )
+        self._refresh_table_names()
+        self._refresh_batch_channel_options()
+        self._update_intensity_features_hint()
+        self._bind_current_selection()
 
-        if self.selected_coordinate_system not in selected_coordinate_systems:
-            next_active_coordinate_system = selected_coordinate_systems[0] if selected_coordinate_systems else None
-            self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
-
-        self._sync_active_triplet_card_state()
-
-    def _on_triplet_card_segmentation_changed(self, coordinate_system: str, display_name: str) -> None:
-        """Adopt the labels element the user chose in the card of `coordinate_system`, by its display name."""
-        self._set_selected_coordinate_system_by_name(coordinate_system)
+    def _on_triplet_card_segmentation_changed(self, display_name: str) -> None:
+        """Adopt the labels element the user chose in the card, by its display name."""
+        coordinate_system = self._selected_card_coordinate_system()
         card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
-        preferred_selection_by_coordinate_system = self._snapshot_rendered_card_selections()
-        previous_selection = preferred_selection_by_coordinate_system.get(
-            coordinate_system,
-            _FeatureExtractionCardSelection(label_identity=None, image_identity=None),
-        )
+        preferred_selection_by_coordinate_system = self._snapshot_card_selections()
         selected_label_option = _find_option_by_display_name(card_state.selectable_label_options, display_name)
 
-        preferred_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
+        preferred_selection_by_coordinate_system[coordinate_system] = replace(
+            preferred_selection_by_coordinate_system[coordinate_system],
             label_identity=selected_label_option.identity,
-            image_identity=previous_selection.image_identity,
         )
         self._remembered_card_selection_by_coordinate_system[coordinate_system] = (
             preferred_selection_by_coordinate_system[coordinate_system]
         )
-        # During a live edit, every currently visible card reflects active staged state,
-        # so the full checked set is authoritative for duplicate-resolution.
-        self._recompute_visible_triplet_card_states(
+        # During a live edit, every added coordinate system reflects active staged
+        # state, so all of them are authoritative for duplicate-resolution.
+        self._recompute_card_states(
             preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
             authoritative_coordinate_systems=set(self._checked_coordinate_system_names()),
         )
@@ -1478,27 +1430,19 @@ class FeatureExtractionWidget(QWidget):
         self._update_intensity_features_hint()
         self._bind_current_selection()
 
-    def _on_triplet_card_image_changed(self, coordinate_system: str, display_name: str) -> None:
-        """Adopt the image the user chose in the card of `coordinate_system`, by its display name, or "No image"."""
-        self._set_selected_coordinate_system_by_name(coordinate_system)
+    def _on_triplet_card_image_changed(self, display_name: str) -> None:
+        """Adopt the image the user chose in the card, by its display name, or "No image"."""
+        coordinate_system = self._selected_card_coordinate_system()
         card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+        chose_no_image = display_name == _NO_IMAGE_TEXT
         selected_image_option = (
-            None
-            if display_name == _NO_IMAGE_TEXT
-            else _find_option_by_display_name(card_state.selectable_image_options, display_name)
+            None if chose_no_image else _find_option_by_display_name(card_state.selectable_image_options, display_name)
         )
 
-        self._triplet_card_states_by_coordinate_system[coordinate_system] = replace(
-            card_state,
-            selected_image_option=selected_image_option,
-        )
-        self._remembered_card_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
-            label_identity=(
-                None if card_state.selected_label_option is None else card_state.selected_label_option.identity
-            ),
-            image_identity=None if selected_image_option is None else selected_image_option.identity,
-        )
-        self._sync_active_triplet_card_state()
+        next_state = replace(card_state, selected_image_option=selected_image_option, chose_no_image=chose_no_image)
+        self._triplet_card_states_by_coordinate_system[coordinate_system] = next_state
+        self._sync_remembered_card_selection_from_state(coordinate_system, next_state)
+        self._show_card_states()
         self._refresh_batch_channel_options()
         self._update_intensity_features_hint()
         self._bind_current_selection()
@@ -1870,6 +1814,7 @@ class FeatureExtractionWidget(QWidget):
         self._bind_current_selection()
 
     def _refresh_coordinate_systems(self) -> None:
+        """Offer the coordinate systems of the loaded `SpatialData`, keeping the added ones it still has."""
         if self.selected_spatialdata is None:
             self._coordinate_systems = []
         else:
@@ -1885,66 +1830,13 @@ class FeatureExtractionWidget(QWidget):
             for coordinate_system in self._coordinate_systems
             if coordinate_system in checked_coordinate_systems
         ]
-
         if self.selected_coordinate_system not in checked_coordinate_systems:
-            next_active_coordinate_system = (
-                self._checked_coordinate_systems[0] if self._checked_coordinate_systems else None
-            )
-            self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
-
-        self._sync_coordinate_system_combo_items()
-        self._sync_coordinate_system_checkboxes()
-        self._rebuild_visible_triplet_cards()
-
-    def _on_coordinate_system_changed(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        next_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-        if next_coordinate_system is not None and next_coordinate_system not in self._checked_coordinate_systems:
-            self._checked_coordinate_systems.append(next_coordinate_system)
-            self._checked_coordinate_systems = self._checked_coordinate_system_names()
-            checkbox = self._coordinate_system_checkboxes.get(next_coordinate_system)
-            if checkbox is not None:
-                with QSignalBlocker(checkbox):
-                    checkbox.setChecked(True)
-            self._rebuild_visible_triplet_cards()
-
-        self._set_selected_coordinate_system_by_name(next_coordinate_system)
-        self._sync_active_triplet_card_state()
-        self._refresh_table_names()
-        self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
-        self._bind_current_selection()
-
-    def _set_selected_coordinate_system(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        self._selected_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-
-    def _on_coordinate_system_checkbox_toggled(self, coordinate_system: str, checked: bool) -> None:
-        checked_coordinate_systems = set(self._checked_coordinate_systems)
-        if checked:
-            checked_coordinate_systems.add(coordinate_system)
-        else:
-            checked_coordinate_systems.discard(coordinate_system)
-        self._checked_coordinate_systems = [
-            current_coordinate_system
-            for current_coordinate_system in self._coordinate_systems
-            if current_coordinate_system in checked_coordinate_systems
-        ]
-
-        next_active_coordinate_system = self.selected_coordinate_system
-        if checked:
-            next_active_coordinate_system = coordinate_system
-        elif next_active_coordinate_system == coordinate_system:
-            next_active_coordinate_system = (
+            self._selected_coordinate_system = (
                 self._checked_coordinate_systems[0] if self._checked_coordinate_systems else None
             )
 
-        self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
-        self._rebuild_visible_triplet_cards()
-        self._refresh_table_names()
-        self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
-        self._bind_current_selection()
+        self._sync_coordinate_system_list()
+        self._recompute_card_states()
 
     def _on_feature_selection_changed(self, _checked: bool) -> None:
         self._update_intensity_features_hint()
