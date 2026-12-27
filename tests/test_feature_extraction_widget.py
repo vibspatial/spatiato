@@ -3,7 +3,9 @@ from __future__ import annotations
 from html import unescape
 from types import SimpleNamespace
 
+import anndata as ad
 import numpy as np
+import pandas as pd
 import pytest
 from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
@@ -11,7 +13,7 @@ from napari.layers import Labels
 from qtpy.QtCore import QObject, Signal
 from qtpy.QtWidgets import QCheckBox, QLabel, QLineEdit, QScrollArea
 from spatialdata import SpatialData
-from spatialdata.models import Image2DModel, Labels2DModel
+from spatialdata.models import Image2DModel, Labels2DModel, TableModel
 from spatialdata.transformations import Identity
 
 import spatiato.widgets.feature_extraction.controller as feature_extraction_controller_module
@@ -19,12 +21,6 @@ import spatiato.widgets.feature_extraction.widget as feature_extraction_widget_m
 from spatiato._app_state import TableDirtySnapshot, TableStateChangedEvent, get_or_create_app_state
 from spatiato.core.feature_extraction import calculate_feature_matrix
 from spatiato.core.persistence import TableComponentPath
-from spatiato.core.spatialdata import (
-    SpatialDataFeatureExtractionImageDiscovery,
-    SpatialDataFeatureExtractionLabelDiscovery,
-    SpatialDataImageOption,
-    SpatialDataLabelsOption,
-)
 from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
@@ -116,34 +112,66 @@ def select_image(widget: FeatureExtractionWidget, coordinate_system: str, index:
     choose_choice(widget.image_input, index)
 
 
-def make_label_discovery(
+def _make_sdata(
     *,
-    coordinate_system: str,
-    options: list[SpatialDataLabelsOption],
-    unavailable_label_count: int = 0,
-) -> SpatialDataFeatureExtractionLabelDiscovery:
-    return SpatialDataFeatureExtractionLabelDiscovery(
-        coordinate_system=coordinate_system,
-        eligible_label_options=options,
-        coordinate_system_labels_count=len(options) + unavailable_label_count,
-        unavailable_label_count=unavailable_label_count,
-    )
+    labels_by_coordinate_system: dict[str, list[str]],
+    images_by_labels: dict[str, list[str]],
+    channels_by_image: dict[str, list[str]] | None = None,
+    tables: dict[str, list[str]] | None = None,
+) -> SpatialData:
+    """Build tiny real elements: the labels elements of each coordinate system, and the images of each labels element.
 
+    A labels element is in every coordinate system that lists it, with an
+    identity transform, and has a shape of its own and one object, with
+    instance id 1. An image has the shape and the transforms of its labels
+    element, so it fits that labels element only, and the channels named in
+    `channels_by_image`, or else one channel, "DAPI". Each table in `tables`
+    annotates the labels elements listed for it, with one row each.
+    """
+    channels_by_image = {} if channels_by_image is None else channels_by_image
+    tables = {} if tables is None else tables
+    coordinate_systems_by_labels: dict[str, list[str]] = {}
+    for coordinate_system, labels_names in labels_by_coordinate_system.items():
+        for labels_name in labels_names:
+            coordinate_systems_by_labels.setdefault(labels_name, []).append(coordinate_system)
+    image_names = {image_name for image_names in images_by_labels.values() for image_name in image_names}
+    table_labels_names = {labels_name for labels_names in tables.values() for labels_name in labels_names}
+    unknown_labels_names = sorted((set(images_by_labels) | table_labels_names) - set(coordinate_systems_by_labels))
+    if unknown_labels_names:
+        raise ValueError(f"Labels elements in no coordinate system: {unknown_labels_names}.")
+    unknown_image_names = sorted(set(channels_by_image) - image_names)
+    if unknown_image_names:
+        raise ValueError(f"Channels are given for images that are not built: {unknown_image_names}.")
 
-def make_image_discovery(
-    *,
-    coordinate_system: str,
-    labels_name: str,
-    options: list[SpatialDataImageOption],
-    unavailable_image_count: int = 0,
-) -> SpatialDataFeatureExtractionImageDiscovery:
-    return SpatialDataFeatureExtractionImageDiscovery(
-        coordinate_system=coordinate_system,
-        labels_name=labels_name,
-        eligible_image_options=options,
-        coordinate_system_image_count=len(options) + unavailable_image_count,
-        unavailable_image_count=unavailable_image_count,
-    )
+    labels_elements = {}
+    images = {}
+    for index, (labels_name, coordinate_systems) in enumerate(coordinate_systems_by_labels.items()):
+        size = 16 + 4 * index
+        transformations = {coordinate_system: Identity() for coordinate_system in coordinate_systems}
+        segmentation = np.zeros((size, size), dtype=np.int32)
+        segmentation[2:6, 2:6] = 1
+        labels_elements[labels_name] = Labels2DModel.parse(
+            segmentation, dims=("y", "x"), transformations=transformations
+        )
+        for image_name in images_by_labels.get(labels_name, []):
+            channel_names = channels_by_image.get(image_name, ["DAPI"])
+            images[image_name] = Image2DModel.parse(
+                np.zeros((len(channel_names), size, size)),
+                dims=("c", "y", "x"),
+                c_coords=channel_names,
+                transformations=transformations,
+            )
+
+    table_elements = {}
+    for table_name, labels_names in tables.items():
+        obs = pd.DataFrame(
+            {"region": pd.Categorical(labels_names), "instance_id": [1] * len(labels_names)},
+            index=[str(row) for row in range(len(labels_names))],
+        )
+        table_elements[table_name] = TableModel.parse(
+            ad.AnnData(obs=obs), region=labels_names, region_key="region", instance_key="instance_id"
+        )
+    return SpatialData(labels=labels_elements, images=images, tables=table_elements)
 
 
 def make_viewer_with_shared_sdata(sdata: SpatialData) -> DummyViewer:
@@ -286,18 +314,11 @@ def test_feature_extraction_widget_seeds_from_shared_sdata_on_construction(
     assert widget.selected_spatialdata is sdata_blobs
 
 
-def test_feature_extraction_widget_shortens_long_coordinate_system_names(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
+def test_feature_extraction_widget_shortens_long_coordinate_system_names(qtbot) -> None:
     coordinate_system = "global_long_coordinate_system_name_" + "x" * 80
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: [coordinate_system],
-    )
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
+    # Two labels elements, so the card does not fill one in and the status names the coordinate system.
+    sdata = _make_sdata(labels_by_coordinate_system={coordinate_system: ["labels_a", "labels_b"]}, images_by_labels={})
+    viewer = make_viewer_with_shared_sdata(sdata)
 
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
@@ -386,66 +407,13 @@ def test_feature_extraction_widget_populates_selector_flow_from_spatialdata(
     assert widget.selection_status.toolTip() == ""
 
 
-def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_system(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
+def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_system(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
+        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
+        tables={"table": ["labels_aligned", "labels_global"]},
     )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[
-                SpatialDataLabelsOption(
-                    labels_name=f"labels_{coordinate_system}",
-                    display_name=f"labels_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[
-                SpatialDataImageOption(
-                    image_name=f"image_{coordinate_system}_{labels_name}",
-                    display_name=f"image_{coordinate_system}_{labels_name}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_annotation_coverage",
-        lambda sdata, table_name, labels_names: None,
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_region_instance_ids",
-        lambda sdata, table_name, *, labels_names=None: None,
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     assert widget.coordinate_system_list.choices() == ("aligned", "global")
@@ -459,9 +427,9 @@ def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_syste
     assert widget.selected_coordinate_system == "aligned"
     assert widget.segmentation_input.choices() == ("labels_aligned",)
     assert widget.selected_segmentation_name == "labels_aligned"
-    assert widget.image_input.choices() == ("No image", "image_aligned_labels_aligned")
-    assert widget.image_input.value() == "image_aligned_labels_aligned"
-    assert widget.selected_image_name == "image_aligned_labels_aligned"
+    assert widget.image_input.choices() == ("No image", "image_aligned")
+    assert widget.image_input.value() == "image_aligned"
+    assert widget.selected_image_name == "image_aligned"
     assert widget.table_input.choices() == ("table", "Create table...")
     assert widget.table_input.value() == "table"
     assert widget.selected_table_mode == "existing"
@@ -472,73 +440,19 @@ def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_syste
     assert widget.selected_coordinate_system == "global"
     assert widget.segmentation_input.choices() == ("labels_global",)
     assert widget.selected_segmentation_name == "labels_global"
-    assert widget.image_input.choices() == ("No image", "image_global_labels_global")
-    assert widget.selected_image_name == "image_global_labels_global"
+    assert widget.image_input.choices() == ("No image", "image_global")
+    assert widget.selected_image_name == "image_global"
     assert widget.table_input.choices() == ("table", "Create table...")
     assert widget.selected_table_mode == "existing"
     assert widget.selected_table_name == "table"
 
 
-def test_feature_extraction_widget_shows_the_card_of_the_selected_coordinate_system(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
+def test_feature_extraction_widget_shows_the_card_of_the_selected_coordinate_system(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
+        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
     )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[
-                SpatialDataLabelsOption(
-                    labels_name=f"labels_{coordinate_system}",
-                    display_name=f"labels_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[
-                SpatialDataImageOption(
-                    image_name=f"image_{coordinate_system}_{labels_name}",
-                    display_name=f"image_{coordinate_system}_{labels_name}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_annotation_coverage",
-        lambda sdata, table_name, labels_names: None,
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_region_instance_ids",
-        lambda sdata, table_name, *, labels_names=None: None,
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     coordinate_system_list = widget.coordinate_system_list
@@ -555,8 +469,8 @@ def test_feature_extraction_widget_shows_the_card_of_the_selected_coordinate_sys
     assert widget.selected_coordinate_system == "global"
     assert widget.triplet_card_title.full_text() == "global"
     assert widget.segmentation_input.value() == "labels_global"
-    assert coordinate_system_list.row_for("aligned").detail == "labels_aligned · image_aligned_labels_aligned"
-    assert coordinate_system_list.row_for("global").detail == "labels_global · image_global_labels_global"
+    assert coordinate_system_list.row_for("aligned").detail == "labels_aligned · image_aligned"
+    assert coordinate_system_list.row_for("global").detail == "labels_global · image_global"
 
     select_coordinate_system(widget, "aligned")
 
@@ -604,43 +518,6 @@ def test_feature_extraction_widget_rows_say_what_is_left_to_choose(
     select_image(widget, "global", 1)
 
     assert row.detail == f"blobs_labels · {widget.selected_image_name}"
-
-
-def _make_sdata(
-    *,
-    labels_by_coordinate_system: dict[str, list[str]],
-    images_by_labels: dict[str, list[str]],
-) -> SpatialData:
-    """Build tiny real elements: the labels elements of each coordinate system, and the images of each labels element.
-
-    A labels element is in every coordinate system that lists it, with an
-    identity transform, and has a shape of its own. An image has the shape
-    and the transforms of its labels element, so it fits that labels element
-    only. There is no table.
-    """
-    coordinate_systems_by_labels: dict[str, list[str]] = {}
-    for coordinate_system, labels_names in labels_by_coordinate_system.items():
-        for labels_name in labels_names:
-            coordinate_systems_by_labels.setdefault(labels_name, []).append(coordinate_system)
-    unknown_labels_names = sorted(set(images_by_labels) - set(coordinate_systems_by_labels))
-    if unknown_labels_names:
-        raise ValueError(f"Images are given for labels elements in no coordinate system: {unknown_labels_names}.")
-
-    labels_elements = {}
-    images = {}
-    for index, (labels_name, coordinate_systems) in enumerate(coordinate_systems_by_labels.items()):
-        size = 16 + 4 * index
-        transformations = {coordinate_system: Identity() for coordinate_system in coordinate_systems}
-        segmentation = np.zeros((size, size), dtype=np.int32)
-        segmentation[2:6, 2:6] = 1
-        labels_elements[labels_name] = Labels2DModel.parse(
-            segmentation, dims=("y", "x"), transformations=transformations
-        )
-        for image_name in images_by_labels.get(labels_name, []):
-            images[image_name] = Image2DModel.parse(
-                np.zeros((1, size, size)), dims=("c", "y", "x"), c_coords=["DAPI"], transformations=transformations
-            )
-    return SpatialData(labels=labels_elements, images=images)
 
 
 def test_feature_extraction_widget_fills_in_a_labels_element_that_another_card_leaves_alone(qtbot) -> None:
@@ -719,91 +596,16 @@ def test_feature_extraction_widget_fills_in_the_only_image_unless_the_user_chose
     assert widget.coordinate_system_list.row_for("aligned").detail == "labels_a · No image"
 
 
-def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_coordinate_system(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    aligned_label_1 = SpatialDataLabelsOption(
-        labels_name="labels_aligned_1",
-        display_name="labels_aligned_1",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
+def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_coordinate_system(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned_1", "labels_aligned_2"], "global": ["labels_global"]},
+        images_by_labels={
+            "labels_aligned_1": ["image_aligned_1"],
+            "labels_aligned_2": ["image_aligned_2"],
+            "labels_global": ["image_global"],
+        },
     )
-    aligned_label_2 = SpatialDataLabelsOption(
-        labels_name="labels_aligned_2",
-        display_name="labels_aligned_2",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
-    )
-    global_label = SpatialDataLabelsOption(
-        labels_name="labels_global",
-        display_name="labels_global",
-        sdata=sdata_blobs,
-        coordinate_systems=("global",),
-    )
-    image_by_label = {
-        "labels_aligned_1": SpatialDataImageOption(
-            image_name="image_aligned_1",
-            display_name="image_aligned_1",
-            sdata=sdata_blobs,
-            coordinate_systems=("aligned",),
-        ),
-        "labels_aligned_2": SpatialDataImageOption(
-            image_name="image_aligned_2",
-            display_name="image_aligned_2",
-            sdata=sdata_blobs,
-            coordinate_systems=("aligned",),
-        ),
-        "labels_global": SpatialDataImageOption(
-            image_name="image_global",
-            display_name="image_global",
-            sdata=sdata_blobs,
-            coordinate_systems=("global",),
-        ),
-    }
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[aligned_label_1, aligned_label_2] if coordinate_system == "aligned" else [global_label],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[image_by_label[labels_name]],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_annotation_coverage",
-        lambda sdata, table_name, labels_names: None,
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_region_instance_ids",
-        lambda sdata, table_name, *, labels_names=None: None,
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     assert widget.selected_coordinate_system is None
@@ -813,7 +615,7 @@ def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_c
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
 
-    select_segmentation(widget, "aligned", 1)
+    choose(widget.segmentation_input, "labels_aligned_2")
 
     assert widget.selected_coordinate_system == "aligned"
     assert widget.selected_segmentation_name == "labels_aligned_2"
@@ -837,68 +639,21 @@ def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_c
     assert widget.selected_image_name == "image_aligned_2"
 
 
-def test_feature_extraction_widget_excludes_duplicate_segmentation_across_visible_cards(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    shared_label = SpatialDataLabelsOption(
-        labels_name="shared_labels",
-        display_name="shared_labels",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned", "global"),
+def test_feature_extraction_widget_excludes_duplicate_segmentation_across_visible_cards(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={
+            "aligned": ["shared_labels", "aligned_only"],
+            "global": ["shared_labels", "global_only"],
+        },
+        images_by_labels={},
     )
-    aligned_only_label = SpatialDataLabelsOption(
-        labels_name="aligned_only",
-        display_name="aligned_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
-    )
-    global_only_label = SpatialDataLabelsOption(
-        labels_name="global_only",
-        display_name="global_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("global",),
-    )
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[shared_label, aligned_only_label]
-            if coordinate_system == "aligned"
-            else [shared_label, global_only_label],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     add_coordinate_system(widget, "aligned")
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "aligned", 0)
+    select_coordinate_system(widget, "aligned")
+    choose(widget.segmentation_input, "shared_labels")
     select_coordinate_system(widget, "global")
 
     # "shared_labels" is taken, so "global_only" is the only one left, and the card fills it in.
@@ -910,68 +665,24 @@ def test_feature_extraction_widget_excludes_duplicate_segmentation_across_visibl
 
 def test_feature_extraction_widget_excludes_later_selected_shared_segmentation_from_earlier_card_options(
     qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
 ) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    aligned_only_label = SpatialDataLabelsOption(
-        labels_name="aligned_only",
-        display_name="aligned_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
+    sdata = _make_sdata(
+        labels_by_coordinate_system={
+            "aligned": ["aligned_only", "shared_labels"],
+            "global": ["shared_labels", "global_only"],
+        },
+        images_by_labels={},
     )
-    shared_label = SpatialDataLabelsOption(
-        labels_name="shared_labels",
-        display_name="shared_labels",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned", "global"),
-    )
-    global_only_label = SpatialDataLabelsOption(
-        labels_name="global_only",
-        display_name="global_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("global",),
-    )
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[aligned_only_label, shared_label]
-            if coordinate_system == "aligned"
-            else [shared_label, global_only_label],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     add_coordinate_system(widget, "aligned")
     add_coordinate_system(widget, "global")
 
-    select_segmentation(widget, "aligned", 0)
-    select_segmentation(widget, "global", 0)
+    select_coordinate_system(widget, "aligned")
+    choose(widget.segmentation_input, "aligned_only")
+    select_coordinate_system(widget, "global")
+    choose(widget.segmentation_input, "shared_labels")
     select_coordinate_system(widget, "aligned")
 
     assert widget.segmentation_input.value() == "aligned_only"
@@ -980,103 +691,33 @@ def test_feature_extraction_widget_excludes_later_selected_shared_segmentation_f
     assert "global" in widget.segmentation_note_label.text()
 
 
-def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_image_on_restore(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    shared_label = SpatialDataLabelsOption(
-        labels_name="shared_labels",
-        display_name="shared_labels",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned", "global"),
+def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_image_on_restore(qtbot) -> None:
+    sdata = _make_sdata(
+        # Two labels elements stay free in "aligned", so its card cannot fill one in.
+        labels_by_coordinate_system={
+            "aligned": ["shared_labels", "aligned_only", "aligned_other"],
+            "global": ["shared_labels", "global_only"],
+        },
+        images_by_labels={"shared_labels": ["image_shared"]},
     )
-    aligned_only_label = SpatialDataLabelsOption(
-        labels_name="aligned_only",
-        display_name="aligned_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
-    )
-    # Two labels elements stay free in "aligned", so its card cannot fill one in.
-    aligned_other_label = SpatialDataLabelsOption(
-        labels_name="aligned_other",
-        display_name="aligned_other",
-        sdata=sdata_blobs,
-        coordinate_systems=("aligned",),
-    )
-    global_only_label = SpatialDataLabelsOption(
-        labels_name="global_only",
-        display_name="global_only",
-        sdata=sdata_blobs,
-        coordinate_systems=("global",),
-    )
-    image_by_selection = {
-        ("aligned", "shared_labels"): SpatialDataImageOption(
-            image_name="image_aligned_shared",
-            display_name="image_aligned_shared",
-            sdata=sdata_blobs,
-            coordinate_systems=("aligned",),
-        ),
-        ("global", "shared_labels"): SpatialDataImageOption(
-            image_name="image_global_shared",
-            display_name="image_global_shared",
-            sdata=sdata_blobs,
-            coordinate_systems=("global",),
-        ),
-    }
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[shared_label, aligned_only_label, aligned_other_label]
-            if coordinate_system == "aligned"
-            else [shared_label, global_only_label],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[]
-            if (coordinate_system, labels_name) not in image_by_selection
-            else [image_by_selection[(coordinate_system, labels_name)]],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     add_coordinate_system(widget, "aligned")
-    select_segmentation(widget, "aligned", 0)
-    select_image(widget, "aligned", 1)
+    choose(widget.segmentation_input, "shared_labels")
+
+    assert widget.selected_image_name == "image_shared"
 
     remove_coordinate_system(widget, "aligned")
 
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
-    select_image(widget, "global", 1)
+    choose(widget.segmentation_input, "shared_labels")
 
     add_coordinate_system(widget, "aligned")
 
     select_coordinate_system(widget, "global")
     assert widget.segmentation_input.value() == "shared_labels"
-    assert widget.image_input.value() == "image_global_shared"
+    assert widget.image_input.value() == "image_shared"
 
     select_coordinate_system(widget, "aligned")
     assert widget.segmentation_input.value() is None
@@ -1192,75 +833,27 @@ def test_feature_extraction_widget_raises_when_selected_image_has_no_channel_axi
         widget._resolve_batch_channel_state()
 
 
-def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_incompatible_later_image(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
+def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_incompatible_later_image(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
+        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
+        channels_by_image={"image_aligned": ["0", "1", "2"], "image_global": ["0", "2"]},
     )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[
-                SpatialDataLabelsOption(
-                    labels_name=f"labels_{coordinate_system}",
-                    display_name=f"labels_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[
-                SpatialDataImageOption(
-                    image_name=f"image_{coordinate_system}",
-                    display_name=f"image_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_image_channel_names_from_sdata",
-        lambda sdata, image_name: ["0", "1", "2"] if image_name == "image_aligned" else ["0", "2"],
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     add_coordinate_system(widget, "aligned")
-    select_segmentation(widget, "aligned", 0)
-    select_image(widget, "aligned", 1)
+
+    assert widget.selected_image_name == "image_aligned"
+
     widget._batch_channel_checkboxes[0].setChecked(True)
     widget._batch_channel_checkboxes[2].setChecked(True)
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
-    select_image(widget, "global", 1)
 
+    assert widget.selected_image_name == "image_global"
     assert widget.selected_extraction_channel_names == ("0", "2")
     assert [checkbox.text() for checkbox in widget._batch_channel_checkboxes] == ["0", "1", "2"]
     assert not widget.channel_selection_label.isHidden()
@@ -1268,66 +861,19 @@ def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_inc
     assert widget.channel_selection_note_label.text() == "Channel names of selected images do not match."
 
 
-def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
+def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
+        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
+        channels_by_image={"image_aligned": ["a", "b"], "image_global": ["0", "1", "2"]},
     )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[
-                SpatialDataLabelsOption(
-                    labels_name=f"labels_{coordinate_system}",
-                    display_name=f"labels_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[
-                SpatialDataImageOption(
-                    image_name=f"image_{coordinate_system}",
-                    display_name=f"image_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_image_channel_names_from_sdata",
-        lambda sdata, image_name: ["0", "1", "2"] if image_name == "image_global" else ["a", "b"],
-    )
-
-    widget = FeatureExtractionWidget(viewer)
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
-    select_image(widget, "global", 1)
+
+    assert widget.selected_image_name == "image_global"
+
     widget._batch_channel_checkboxes[0].setChecked(True)
     widget._batch_channel_checkboxes[2].setChecked(True)
 
@@ -1336,8 +882,9 @@ def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
     remove_coordinate_system(widget, "global")
 
     add_coordinate_system(widget, "aligned")
-    select_segmentation(widget, "aligned", 0)
-    select_image(widget, "aligned", 1)
+
+    assert widget.selected_image_name == "image_aligned"
+
     widget._batch_channel_checkboxes[1].setChecked(True)
 
     assert widget.selected_extraction_channel_names == ("b",)
@@ -1345,17 +892,17 @@ def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
     remove_coordinate_system(widget, "aligned")
     add_coordinate_system(widget, "global")
 
-    select_segmentation(widget, "global", 0)
-    select_image(widget, "global", 1)
-
     assert widget.selected_extraction_channel_names == ("0", "2")
 
 
 def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_error_for_intensity_features(
     qtbot,
-    monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
+    # An image that fits "blobs_labels", with two channels of the same name.
+    sdata_blobs["duplicate_channels_image"] = Image2DModel.parse(
+        np.zeros((2, *sdata_blobs["blobs_labels"].shape)), dims=("c", "y", "x"), c_coords=["dup", "dup"]
+    )
     viewer = make_viewer_with_shared_sdata(sdata_blobs)
     widget = FeatureExtractionWidget(viewer)
 
@@ -1368,25 +915,13 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
         return True
 
     widget._feature_extraction_controller.bind_batch = fake_bind_batch  # type: ignore[method-assign]
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_image_channel_names_from_sdata",
-        lambda sdata, image_name: (_ for _ in ()).throw(
-            ValueError(
-                "Image element `blobs_image` exposes duplicate channel names (`dup`), "
-                "which spatiato does not support. "
-                "Update the channel names in the SpatialData object with "
-                "`sdata.set_channel_names(...)`."
-            )
-        ),
-    )
 
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
-    choose_choice(widget.image_input, 1)
+    choose(widget.segmentation_input, "blobs_labels")
+    choose(widget.image_input, "duplicate_channels_image")
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
 
-    assert widget.selected_image_name == "blobs_image"
+    assert widget.selected_image_name == "duplicate_channels_image"
     assert widget.channel_selection_label.isHidden()
     assert widget.channel_selection_container.isHidden()
     assert widget.intensity_features_hint.text() == (
@@ -1445,83 +980,23 @@ def test_feature_extraction_widget_reports_per_card_batch_ready_status_for_valid
     assert widget.selection_status.toolTip() == ""
 
 
-def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_ready_status(
-    qtbot,
-    monkeypatch,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_coordinate_system_names_from_sdata",
-        lambda sdata: ["aligned", "global"],
+def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_ready_status(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
+        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
+        tables={"table": ["labels_aligned", "labels_global"]},
     )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
-        lambda *, sdata, coordinate_system: make_label_discovery(
-            coordinate_system=coordinate_system,
-            options=[
-                SpatialDataLabelsOption(
-                    labels_name=f"labels_{coordinate_system}",
-                    display_name=f"labels_{coordinate_system}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata",
-        lambda *, sdata, coordinate_system, labels_name: make_image_discovery(
-            coordinate_system=coordinate_system,
-            labels_name=labels_name,
-            options=[
-                SpatialDataImageOption(
-                    image_name=f"image_{coordinate_system}_{labels_name}",
-                    display_name=f"image_{coordinate_system}_{labels_name}",
-                    sdata=sdata,
-                    coordinate_systems=(coordinate_system,),
-                )
-            ],
-        ),
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "get_annotating_table_names",
-        lambda sdata, labels_name: ["table"],
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_annotation_coverage",
-        lambda sdata, table_name, labels_names: None,
-    )
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_region_instance_ids",
-        lambda sdata, table_name, *, labels_names=None: None,
-    )
-
-    widget = FeatureExtractionWidget(viewer)
-
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
 
+    # Each coordinate system has one labels element, and it one image, so the cards fill them in.
     add_coordinate_system(widget, "aligned")
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "aligned", 0)
-    select_segmentation(widget, "global", 0)
 
-    aligned_label = widget._triplet_card_states_by_coordinate_system["aligned"].selected_label_option
-    global_label = widget._triplet_card_states_by_coordinate_system["global"].selected_label_option
-
-    assert aligned_label is not None
-    assert global_label is not None
     status_text = unescape(widget.selection_status.text())
     assert "Batch Ready" in status_text
-    # Each labels element has one image, which the card fills in.
-    assert f"aligned: {aligned_label.labels_name} and image_aligned_labels_aligned" in status_text
-    assert f"global: {global_label.labels_name} and image_global_labels_global" in status_text
+    assert "aligned: labels_aligned and image_aligned" in status_text
+    assert "global: labels_global and image_global" in status_text
     assert widget.selection_status.toolTip() == ""
 
 
@@ -1745,26 +1220,18 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_table_name_colli
 
 def test_feature_extraction_widget_uses_batch_table_error_as_status_tooltip(
     qtbot,
-    monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
+    # Two rows of "blobs_labels" with the same instance id, which the table validation refuses.
+    obs = sdata_blobs["table"].obs
+    obs.loc[obs.index[1], "instance_id"] = obs["instance_id"].iloc[0]
     viewer = make_viewer_with_shared_sdata(sdata_blobs)
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    monkeypatch.setattr(
-        feature_extraction_widget_module,
-        "validate_table_region_instance_ids",
-        lambda sdata, table_name, *, labels_names=None: (_ for _ in ()).throw(
-            ValueError(
-                "Table `table` cannot annotate labels element `blobs_labels` because "
-                "`instance_id` contains duplicate values within that region: `1`, `2`."
-            )
-        ),
-    )
 
     add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
+    choose(widget.segmentation_input, "blobs_labels")
 
     tooltip = unescape(widget.selection_status.toolTip()).replace("&#8203;", "").replace("\u200b", "")
     assert "Table Not Ready" in widget.selection_status.text()
