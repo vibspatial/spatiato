@@ -63,6 +63,38 @@ def test_incomplete_batch_with_a_channel_problem_is_a_warning() -> None:
     assert spec.kind == "warning"
 
 
+def test_incomplete_batch_lists_only_the_targets_left_to_complete() -> None:
+    spec = _selection_spec({"global": BLOCKING_REASON_CHOOSE_LABELS, "aligned": None})
+
+    assert spec.lines == ("global: choose a labels element",)
+
+
+def test_status_card_lists_five_targets_then_counts_the_others() -> None:
+    sample_names = [f"sample_{index}" for index in range(1, 61)]
+    ready = _selection_spec(dict.fromkeys(sample_names))
+    incomplete = _selection_spec(
+        {name: BLOCKING_REASON_CHOOSE_LABELS if index < 8 else None for index, name in enumerate(sample_names)}
+    )
+
+    assert ready.title == "Batch Ready"
+    assert ready.lines == (
+        "sample_1: blobs_labels and blobs_image",
+        "sample_2: blobs_labels and blobs_image",
+        "sample_3: blobs_labels and blobs_image",
+        "sample_4: blobs_labels and blobs_image",
+        "sample_5: blobs_labels and blobs_image",
+        "and 55 more",
+    )
+    assert incomplete.lines == (
+        "sample_1: choose a labels element",
+        "sample_2: choose a labels element",
+        "sample_3: choose a labels element",
+        "sample_4: choose a labels element",
+        "sample_5: choose a labels element",
+        "and 3 more",
+    )
+
+
 @pytest.mark.parametrize(
     ("table_blocker", "expected_kind"),
     [("choose_table", "info"), ("no_eligible", "warning"), ("invalid", "warning"), ("create_invalid", "warning")],

@@ -23,10 +23,11 @@ class _Page(QWidget):
         form = QFormLayout(self)
         form.addRow(create_form_label("Channels"), choice_list.search_field)
         form.addRow(choice_list)
-        self.emitted_values: list[tuple[str, ...]] = []
-        self.emitted_selections: list[str | None] = []
-        choice_list.values_changed.connect(self.emitted_values.append)
-        choice_list.selected_value_changed.connect(self.emitted_selections.append)
+        self.emitted: list[tuple[tuple[str, ...], str | None]] = []
+        choice_list.changed.connect(self._record)
+
+    def _record(self, values: tuple[str, ...], selected: str | None) -> None:
+        self.emitted.append((values, selected))
 
 
 def _page(
@@ -86,8 +87,7 @@ def test_choice_list_set_from_code_shows_the_values_in_the_order_of_the_choices_
     choice_list.set_choices(("CD3", "CD4"), values=("CD3", "CD4"))
 
     assert choice_list.values() == ("CD3", "CD4")
-    assert page.emitted_values == []
-    assert page.emitted_selections == []
+    assert page.emitted == []
 
 
 def test_choice_list_rejects_values_outside_the_choices_and_duplicates(qtbot) -> None:
@@ -119,7 +119,7 @@ def test_choice_list_adds_a_picked_choice_and_offers_the_others_again(qtbot) -> 
     field.completer().activated[str].emit("DAPI")
 
     assert choice_list.values() == ("DAPI", "CD8")
-    assert page.emitted_values == [("DAPI", "CD8")]
+    assert page.emitted == [(("DAPI", "CD8"), None)]
     assert _offered(choice_list) == ["CD3"]
     assert field.text() == ""
 
@@ -159,7 +159,7 @@ def test_choice_list_adds_typed_text_that_names_one_remaining_choice_on_return(
     _type_and_return(page.choice_list, typed_text)
 
     assert page.choice_list.values() == expected_values
-    assert page.emitted_values == [expected_values]
+    assert page.emitted == [(expected_values, None)]
     assert page.choice_list.search_field.text() == ""
 
 
@@ -171,7 +171,7 @@ def test_choice_list_keeps_other_typed_text_on_return(qtbot, typed_text: str) ->
 
     assert page.choice_list.values() == ("DAPI",)
     assert page.choice_list.search_field.text() == typed_text
-    assert page.emitted_values == []
+    assert page.emitted == []
 
 
 def test_choice_list_adds_a_choice_once_when_return_reaches_the_field_before_the_completer(qtbot) -> None:
@@ -181,7 +181,7 @@ def test_choice_list_adds_a_choice_once_when_return_reaches_the_field_before_the
     page.choice_list.search_field.completer().activated[str].emit("CD3")
 
     assert page.choice_list.values() == ("CD3",)
-    assert page.emitted_values == [("CD3",)]
+    assert page.emitted == [(("CD3",), None)]
 
 
 def test_choice_list_removes_a_choice_with_its_remove_button(qtbot) -> None:
@@ -193,7 +193,7 @@ def test_choice_list_removes_a_choice_with_its_remove_button(qtbot) -> None:
     assert choice_list.values() == ("DAPI", "CD8")
     assert _row_names(choice_list) == ["DAPI", "CD8"]
     assert _offered(choice_list) == ["CD3"]
-    assert page.emitted_values == [("DAPI", "CD8")]
+    assert page.emitted == [(("DAPI", "CD8"), None)]
 
 
 def test_choice_list_shows_add_all_while_choices_are_left_and_remove_all_while_some_are_added(qtbot) -> None:
@@ -216,7 +216,7 @@ def test_choice_list_shows_add_all_while_choices_are_left_and_remove_all_while_s
     choice_list.remove_all_button.click()
 
     assert choice_list.values() == ()
-    assert page.emitted_values == [_CHANNELS, ()]
+    assert page.emitted == [(_CHANNELS, None), ((), None)]
 
 
 def test_choice_list_ends_its_count_with_the_note(qtbot) -> None:
@@ -301,7 +301,7 @@ def test_choice_list_without_selection_ignores_a_click_on_a_row(qtbot) -> None:
 
     assert page.choice_list.selected_value() is None
     assert not page.choice_list.row_for("DAPI").is_selected
-    assert page.emitted_selections == []
+    assert page.emitted == []
 
 
 def test_choice_list_selects_a_clicked_row(qtbot) -> None:
@@ -313,8 +313,8 @@ def test_choice_list_selects_a_clicked_row(qtbot) -> None:
     assert choice_list.selected_value() == "CD3"
     assert choice_list.row_for("CD3").is_selected
     assert not choice_list.row_for("DAPI").is_selected
-    assert page.emitted_selections == ["CD3"]
-    assert page.emitted_values == []
+    # Only the selection changed; the values are the same.
+    assert page.emitted == [(("DAPI", "CD3"), "CD3")]
 
 
 def test_choice_list_selects_a_choice_the_user_adds(qtbot) -> None:
@@ -323,17 +323,19 @@ def test_choice_list_selects_a_choice_the_user_adds(qtbot) -> None:
     _type_and_return(page.choice_list, "CD8")
 
     assert page.choice_list.selected_value() == "CD8"
-    assert page.emitted_selections == ["CD8"]
+    # One signal for the values and the selection, which changed together.
+    assert page.emitted == [(("DAPI", "CD8"), "CD8")]
 
 
 @pytest.mark.parametrize(
-    ("removed", "expected_selection"),
-    [("CD3", "CD8"), ("CD8", "CD3")],
+    ("removed", "expected_values", "expected_selection"),
+    [("CD3", ("DAPI", "CD8"), "CD8"), ("CD8", ("DAPI", "CD3"), "CD3")],
     ids=["the next row", "the row before the last row"],
 )
 def test_choice_list_selects_a_neighbour_when_the_selected_choice_is_removed(
     qtbot,
     removed: str,
+    expected_values: tuple[str, ...],
     expected_selection: str,
 ) -> None:
     page = _page(qtbot, values=_CHANNELS, selectable=True, selected=removed)
@@ -341,7 +343,7 @@ def test_choice_list_selects_a_neighbour_when_the_selected_choice_is_removed(
     page.choice_list.row_for(removed).remove_button.click()
 
     assert page.choice_list.selected_value() == expected_selection
-    assert page.emitted_selections == [expected_selection]
+    assert page.emitted == [(expected_values, expected_selection)]
 
 
 def test_choice_list_keeps_the_selection_when_another_choice_is_removed(qtbot) -> None:
@@ -350,7 +352,7 @@ def test_choice_list_keeps_the_selection_when_another_choice_is_removed(qtbot) -
     page.choice_list.row_for("DAPI").remove_button.click()
 
     assert page.choice_list.selected_value() == "CD8"
-    assert page.emitted_selections == []
+    assert page.emitted == [(("CD3", "CD8"), "CD8")]
 
 
 def test_choice_list_add_all_keeps_the_selection_or_selects_the_first_choice(qtbot) -> None:
@@ -368,17 +370,18 @@ def test_choice_list_add_all_keeps_the_selection_or_selects_the_first_choice(qtb
     choice_list.add_all_button.click()
 
     assert choice_list.selected_value() == "DAPI"
-    assert page.emitted_selections == [None, "DAPI"]
+    assert page.emitted == [(_CHANNELS, "CD3"), ((), None), (_CHANNELS, "DAPI")]
 
 
 def test_choice_list_keeps_the_values_a_refusing_slot_puts_back(qtbot) -> None:
     page = _page(qtbot, values=("DAPI",), selectable=True, selected="DAPI")
     choice_list = page.choice_list
-    choice_list.values_changed.connect(lambda _values: choice_list.set_values(("DAPI",), selected="DAPI"))
+    choice_list.changed.connect(lambda _values, _selected: choice_list.set_values(("DAPI",), selected="DAPI"))
 
     _type_and_return(choice_list, "CD3")
 
     assert choice_list.values() == ("DAPI",)
     assert choice_list.selected_value() == "DAPI"
     assert _row_names(choice_list) == ["DAPI"]
-    assert page.emitted_selections == []
+    # The change the slot refused, and nothing for putting the values back.
+    assert page.emitted == [(("DAPI", "CD3"), "CD3")]

@@ -79,9 +79,9 @@ def _select_object_classification_labels(widget: ObjectClassificationWidget) -> 
 
 
 def _configure_feature_extraction(widget: FeatureExtractionWidget, *, feature_key: str = "features") -> None:
-    widget._coordinate_system_checkboxes["global"].setChecked(True)
-    card = widget._triplet_card_widgets_by_coordinate_system["global"]
-    choose(card.segmentation_input, "blobs_labels")
+    widget.coordinate_system_list.search_field.setText("global")
+    widget.coordinate_system_list.search_field.returnPressed.emit()
+    choose(widget.segmentation_input, "blobs_labels")
     feature_checkbox = widget.findChild(QCheckBox, "feature_checkbox_area")
     assert feature_checkbox is not None
     feature_checkbox.setChecked(True)

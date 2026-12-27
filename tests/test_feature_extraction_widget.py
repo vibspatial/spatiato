@@ -9,8 +9,10 @@ from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Labels
 from qtpy.QtCore import QObject, Signal
-from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QLineEdit, QScrollArea
+from qtpy.QtWidgets import QCheckBox, QLabel, QLineEdit, QScrollArea
 from spatialdata import SpatialData
+from spatialdata.models import Image2DModel, Labels2DModel
+from spatialdata.transformations import Identity
 
 import spatiato.widgets.feature_extraction.controller as feature_extraction_controller_module
 import spatiato.widgets.feature_extraction.widget as feature_extraction_widget_module
@@ -76,16 +78,25 @@ class _DeferredWorker(QObject):
         self.quit_called = True
 
 
-def get_coordinate_system_checkbox(widget: FeatureExtractionWidget, coordinate_system: str) -> QCheckBox:
-    return widget._coordinate_system_checkboxes[coordinate_system]
-
-
 def _tooltip_text(widget) -> str:
     return unescape(widget.toolTip()).replace("&#8203;", "").replace("\u200b", "")
 
 
-def check_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
-    get_coordinate_system_checkbox(widget, coordinate_system).setChecked(True)
+def add_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
+    """Add `coordinate_system` to the list, as a user does: type its name, then Return."""
+    search_field = widget.coordinate_system_list.search_field
+    search_field.setText(coordinate_system)
+    search_field.returnPressed.emit()
+
+
+def remove_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
+    """Remove `coordinate_system` from the list with the × of its row."""
+    widget.coordinate_system_list.row_for(coordinate_system).remove_button.click()
+
+
+def select_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
+    """Select the row of `coordinate_system`, so that the card shows it, as a click on the row does."""
+    widget.coordinate_system_list.row_for(coordinate_system).clicked.emit()
 
 
 def choose_choice(choice_input: SearchableChoiceInput, index: int) -> None:
@@ -94,7 +105,15 @@ def choose_choice(choice_input: SearchableChoiceInput, index: int) -> None:
 
 
 def select_segmentation(widget: FeatureExtractionWidget, coordinate_system: str, index: int) -> None:
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system[coordinate_system].segmentation_input, index)
+    """Choose the labels element at `index` in the card of `coordinate_system`."""
+    select_coordinate_system(widget, coordinate_system)
+    choose_choice(widget.segmentation_input, index)
+
+
+def select_image(widget: FeatureExtractionWidget, coordinate_system: str, index: int) -> None:
+    """Choose the image at `index`, where 0 is "No image", in the card of `coordinate_system`."""
+    select_coordinate_system(widget, coordinate_system)
+    choose_choice(widget.image_input, index)
 
 
 def make_label_discovery(
@@ -165,14 +184,13 @@ def test_feature_extraction_widget_can_be_instantiated(qtbot) -> None:
     assert widget.table_input.isEnabled() is False
     assert widget.table_input.placeholderText() == "Add a coordinate system first"
     assert widget.findChild(QLineEdit, "feature_extraction_new_table_name_line_edit").isHidden()
-    assert widget.coordinate_system_combo.count() == 0
+    assert widget.coordinate_system_list.choices() == ()
+    assert widget.coordinate_system_list.search_field.placeholderText() == "No coordinate systems to add"
+    assert widget.triplet_card.isHidden()
     assert widget.calculate_button.isEnabled() is False
     assert "No SpatialData Loaded" in widget.selection_status.text()
     assert "shared Spatiato state" in unescape(widget.selection_status.text())
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.calculate_button)))
-    assert widget.coordinate_system_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
 
 
 def test_feature_extraction_widget_destruction_keeps_the_table_busy_until_worker_finishes(
@@ -188,7 +206,7 @@ def test_feature_extraction_widget_destruction_keeps_the_table_busy_until_worker
     controller = widget._feature_extraction_controller
     worker = _DeferredWorker()
     monkeypatch.setattr(controller, "_create_feature_extraction_worker", lambda _job: worker)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
 
@@ -221,7 +239,7 @@ def test_feature_extraction_widget_disables_write_and_reload_of_its_table_with_t
     qtbot.addWidget(controls)
     worker = _DeferredWorker()
     monkeypatch.setattr(widget._feature_extraction_controller, "_create_feature_extraction_worker", lambda _job: worker)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     controls.bind(backed_sdata_blobs, "table", "blobs_labels")
@@ -257,18 +275,18 @@ def test_feature_extraction_widget_seeds_from_shared_sdata_on_construction(
 
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.currentIndex() == -1
-    assert get_coordinate_system_checkbox(widget, "global").isChecked() is False
+    assert widget.coordinate_system_list.choices() == ("global",)
+    assert widget.coordinate_system_list.values() == ()
+    assert widget.coordinate_system_list.selected_value() is None
     assert widget.selected_coordinate_system is None
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
-    assert not widget._triplet_card_widgets_by_coordinate_system
+    assert widget.triplet_card.isHidden()
     assert "Choose Coordinate Systems" in widget.selection_status.text()
     assert widget.selected_spatialdata is sdata_blobs
 
 
-def test_feature_extraction_widget_shortens_long_coordinate_system_checkbox_names(
+def test_feature_extraction_widget_shortens_long_coordinate_system_names(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -283,18 +301,19 @@ def test_feature_extraction_widget_shortens_long_coordinate_system_checkbox_name
 
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
+    widget.resize(430, 900)
+    widget.show()
+    qtbot.waitExposed(widget)
 
-    checkbox = get_coordinate_system_checkbox(widget, coordinate_system)
-    assert checkbox.text() != coordinate_system
-    assert "…" in checkbox.text()
-    assert coordinate_system in _tooltip_text(checkbox)
+    add_coordinate_system(widget, coordinate_system)
 
-    check_coordinate_system(widget, coordinate_system)
-
-    triplet_card = widget._triplet_card_widgets_by_coordinate_system[coordinate_system].container
-    assert triplet_card.title() != coordinate_system
-    assert "…" in triplet_card.title()
-    assert coordinate_system in _tooltip_text(triplet_card)
+    name_label = widget.coordinate_system_list.row_for(coordinate_system).name_label
+    qtbot.waitUntil(lambda: "…" in name_label.text())
+    assert coordinate_system in _tooltip_text(name_label)
+    title = widget.triplet_card_title
+    assert title.text() != coordinate_system
+    assert "…" in title.text()
+    assert coordinate_system in _tooltip_text(title)
 
     selection_status_text = unescape(widget.selection_status.text())
     assert "Batch Incomplete" in selection_status_text
@@ -318,13 +337,12 @@ def test_feature_extraction_widget_refreshes_when_shared_sdata_changes(
 
     app_state.set_sdata(sdata_blobs)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.currentIndex() == -1
-    assert get_coordinate_system_checkbox(widget, "global").isChecked() is False
+    assert widget.coordinate_system_list.choices() == ("global",)
+    assert widget.coordinate_system_list.values() == ()
     assert widget.selected_coordinate_system is None
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
-    assert not widget._triplet_card_widgets_by_coordinate_system
+    assert widget.triplet_card.isHidden()
     assert "Choose Coordinate Systems" in widget.selection_status.text()
     assert widget.selected_spatialdata is sdata_blobs
 
@@ -338,15 +356,17 @@ def test_feature_extraction_widget_populates_selector_flow_from_spatialdata(
 
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.currentIndex() == -1
-    assert get_coordinate_system_checkbox(widget, "global").isChecked() is False
+    assert widget.coordinate_system_list.values() == ()
     assert widget.selected_coordinate_system is None
-    assert not widget._triplet_card_widgets_by_coordinate_system
+    assert widget.triplet_card.isHidden()
     assert "Choose Coordinate Systems" in widget.selection_status.text()
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
 
+    assert widget.coordinate_system_list.values() == ("global",)
+    assert widget.coordinate_system_list.selected_value() == "global"
+    assert not widget.triplet_card.isHidden()
+    assert widget.triplet_card_title.full_text() == "global"
     assert widget.segmentation_input.choices() == ("blobs_labels", "blobs_multiscale_labels")
     assert widget.segmentation_input.value() is None
     assert widget.segmentation_input.placeholderText() == "Choose a labels element"
@@ -357,8 +377,6 @@ def test_feature_extraction_widget_populates_selector_flow_from_spatialdata(
     assert widget.table_input.isEnabled() is False
     assert widget.table_input.placeholderText() == "Choose a labels element first"
     assert widget.new_table_name_line_edit.isHidden()
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
     assert widget.selected_segmentation_name is None
     assert widget.selected_spatialdata is sdata_blobs
     assert widget.selected_image_name is None
@@ -430,47 +448,38 @@ def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_syste
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 2
-    assert widget.coordinate_system_combo.itemText(0) == "aligned"
-    assert widget.coordinate_system_combo.currentIndex() == -1
+    assert widget.coordinate_system_list.choices() == ("aligned", "global")
     assert widget.selected_coordinate_system is None
     assert widget.selected_segmentation_name is None
-    assert not widget._triplet_card_widgets_by_coordinate_system
+    assert widget.triplet_card.isHidden()
 
-    check_coordinate_system(widget, "aligned")
+    # Each coordinate system has one labels element, and it one image, so the card fills them in.
+    add_coordinate_system(widget, "aligned")
 
     assert widget.selected_coordinate_system == "aligned"
-    assert widget.selected_segmentation_name is None
     assert widget.segmentation_input.choices() == ("labels_aligned",)
-    assert widget.segmentation_input.value() is None
-    assert widget.image_input.choices() == ()
-    select_segmentation(widget, "aligned", 0)
     assert widget.selected_segmentation_name == "labels_aligned"
     assert widget.image_input.choices() == ("No image", "image_aligned_labels_aligned")
-    assert widget.image_input.value() == "No image"
-    assert widget.selected_image_name is None
+    assert widget.image_input.value() == "image_aligned_labels_aligned"
+    assert widget.selected_image_name == "image_aligned_labels_aligned"
     assert widget.table_input.choices() == ("table", "Create table...")
     assert widget.table_input.value() == "table"
     assert widget.selected_table_mode == "existing"
     assert widget.selected_table_name == "table"
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
 
     assert widget.selected_coordinate_system == "global"
-    assert widget.selected_segmentation_name is None
     assert widget.segmentation_input.choices() == ("labels_global",)
-    assert widget.segmentation_input.value() is None
-    assert widget.image_input.choices() == ()
-    select_segmentation(widget, "global", 0)
     assert widget.selected_segmentation_name == "labels_global"
     assert widget.image_input.choices() == ("No image", "image_global_labels_global")
-    assert widget.selected_image_name is None
+    assert widget.selected_image_name == "image_global_labels_global"
     assert widget.table_input.choices() == ("table", "Create table...")
     assert widget.selected_table_mode == "existing"
     assert widget.selected_table_name == "table"
 
 
-def test_feature_extraction_widget_renders_one_card_per_checked_coordinate_system(
+def test_feature_extraction_widget_shows_the_card_of_the_selected_coordinate_system(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -532,21 +541,182 @@ def test_feature_extraction_widget_renders_one_card_per_checked_coordinate_syste
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert list(widget._coordinate_system_checkboxes) == ["aligned", "global"]
-    assert get_coordinate_system_checkbox(widget, "aligned").isChecked() is False
-    assert get_coordinate_system_checkbox(widget, "global").isChecked() is False
-    assert list(widget._triplet_card_widgets_by_coordinate_system) == []
+    coordinate_system_list = widget.coordinate_system_list
+    assert coordinate_system_list.values() == ()
     assert widget.selected_coordinate_system is None
+    assert widget.triplet_card.isHidden()
 
-    check_coordinate_system(widget, "aligned")
-    assert list(widget._triplet_card_widgets_by_coordinate_system) == ["aligned"]
-    assert widget.selected_coordinate_system == "aligned"
+    add_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "global")
 
-    check_coordinate_system(widget, "global")
-
-    assert list(widget._triplet_card_widgets_by_coordinate_system) == ["aligned", "global"]
+    # The coordinate system just added is selected, and the card shows it.
+    assert coordinate_system_list.values() == ("aligned", "global")
+    assert coordinate_system_list.selected_value() == "global"
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_input is widget._triplet_card_widgets_by_coordinate_system["global"].segmentation_input
+    assert widget.triplet_card_title.full_text() == "global"
+    assert widget.segmentation_input.value() == "labels_global"
+    assert coordinate_system_list.row_for("aligned").detail == "labels_aligned · image_aligned_labels_aligned"
+    assert coordinate_system_list.row_for("global").detail == "labels_global · image_global_labels_global"
+
+    select_coordinate_system(widget, "aligned")
+
+    assert widget.selected_coordinate_system == "aligned"
+    assert widget.triplet_card_title.full_text() == "aligned"
+    assert widget.segmentation_input.value() == "labels_aligned"
+    assert widget.selected_segmentation_name == "labels_aligned"
+
+    # Removing the selected row selects the next one, or else the one before it.
+    remove_coordinate_system(widget, "aligned")
+
+    assert widget.selected_coordinate_system == "global"
+    assert widget.triplet_card_title.full_text() == "global"
+
+    remove_coordinate_system(widget, "global")
+
+    assert widget.selected_coordinate_system is None
+    assert widget.triplet_card.isHidden()
+    assert "Choose Coordinate Systems" in widget.selection_status.text()
+
+
+def test_feature_extraction_widget_rows_say_what_is_left_to_choose(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = make_viewer_with_shared_sdata(sdata_blobs)
+    widget = FeatureExtractionWidget(viewer)
+    qtbot.addWidget(widget)
+    coordinate_system_list = widget.coordinate_system_list
+
+    # "global" has two labels elements, so the card does not fill one in.
+    add_coordinate_system(widget, "global")
+
+    row = coordinate_system_list.row_for("global")
+    assert row.detail == "Choose a labels element"
+    assert row.detail_is_next_step is True
+    assert coordinate_system_list.count_label.full_text() == "1 of 1 coordinate systems · 1 to complete"
+
+    select_segmentation(widget, "global", 0)
+
+    assert row.detail == "blobs_labels · No image"
+    assert row.detail_is_next_step is False
+    assert coordinate_system_list.count_label.full_text() == "1 of 1 coordinate systems"
+
+    select_image(widget, "global", 1)
+
+    assert row.detail == f"blobs_labels · {widget.selected_image_name}"
+
+
+def _make_sdata(
+    *,
+    labels_by_coordinate_system: dict[str, list[str]],
+    images_by_labels: dict[str, list[str]],
+) -> SpatialData:
+    """Build tiny real elements: the labels elements of each coordinate system, and the images of each labels element.
+
+    A labels element is in every coordinate system that lists it, with an
+    identity transform, and has a shape of its own. An image has the shape
+    and the transforms of its labels element, so it fits that labels element
+    only. There is no table.
+    """
+    coordinate_systems_by_labels: dict[str, list[str]] = {}
+    for coordinate_system, labels_names in labels_by_coordinate_system.items():
+        for labels_name in labels_names:
+            coordinate_systems_by_labels.setdefault(labels_name, []).append(coordinate_system)
+    unknown_labels_names = sorted(set(images_by_labels) - set(coordinate_systems_by_labels))
+    if unknown_labels_names:
+        raise ValueError(f"Images are given for labels elements in no coordinate system: {unknown_labels_names}.")
+
+    labels_elements = {}
+    images = {}
+    for index, (labels_name, coordinate_systems) in enumerate(coordinate_systems_by_labels.items()):
+        size = 16 + 4 * index
+        transformations = {coordinate_system: Identity() for coordinate_system in coordinate_systems}
+        segmentation = np.zeros((size, size), dtype=np.int32)
+        segmentation[2:6, 2:6] = 1
+        labels_elements[labels_name] = Labels2DModel.parse(
+            segmentation, dims=("y", "x"), transformations=transformations
+        )
+        for image_name in images_by_labels.get(labels_name, []):
+            images[image_name] = Image2DModel.parse(
+                np.zeros((1, size, size)), dims=("c", "y", "x"), c_coords=["DAPI"], transformations=transformations
+            )
+    return SpatialData(labels=labels_elements, images=images)
+
+
+def test_feature_extraction_widget_fills_in_a_labels_element_that_another_card_leaves_alone(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["shared_labels", "aligned_only"], "global": ["shared_labels"]},
+        images_by_labels={},
+    )
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
+    qtbot.addWidget(widget)
+
+    add_coordinate_system(widget, "aligned")
+
+    # Two labels elements fit, so the card waits for the user.
+    assert widget.selected_segmentation_name is None
+
+    add_coordinate_system(widget, "global")
+
+    # "global" fills in its only labels element, which leaves "aligned_only" as the only one for "aligned".
+    assert widget.selected_segmentation_name == "shared_labels"
+    select_coordinate_system(widget, "aligned")
+    assert widget.selected_segmentation_name == "aligned_only"
+    assert widget.coordinate_system_list.count_label.full_text() == "2 of 2 coordinate systems"
+
+
+def test_feature_extraction_widget_keeps_a_labels_element_the_user_chose(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["shared_labels", "aligned_only"], "global": ["shared_labels"]},
+        images_by_labels={},
+    )
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
+    qtbot.addWidget(widget)
+
+    add_coordinate_system(widget, "aligned")
+    choose(widget.segmentation_input, "shared_labels")
+    add_coordinate_system(widget, "global")
+
+    # "shared_labels" stays with "aligned"; "global" has none left to fill in.
+    assert widget.selected_segmentation_name is None
+    assert "shared_labels" in widget.segmentation_note_label.text()
+    select_coordinate_system(widget, "aligned")
+    assert widget.selected_segmentation_name == "shared_labels"
+
+
+def test_feature_extraction_widget_fills_in_the_only_image_unless_the_user_chose_no_image(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"aligned": ["labels_a", "labels_b"], "global": ["labels_global"]},
+        images_by_labels={"labels_a": ["image_a"], "labels_b": ["image_b", "image_b_2"]},
+    )
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
+    qtbot.addWidget(widget)
+
+    add_coordinate_system(widget, "aligned")
+    choose(widget.segmentation_input, "labels_a")
+
+    assert widget.image_input.choices() == ("No image", "image_a")
+    assert widget.selected_image_name == "image_a"
+
+    # Two images fit "labels_b", so the card waits for the user.
+    choose(widget.segmentation_input, "labels_b")
+
+    assert widget.image_input.choices() == ("No image", "image_b", "image_b_2")
+    assert widget.selected_image_name is None
+    assert widget.image_input.value() == "No image"
+
+    choose(widget.segmentation_input, "labels_a")
+    choose(widget.image_input, "No image")
+
+    assert widget.selected_image_name is None
+
+    # Another change to the batch does not fill the image in again.
+    add_coordinate_system(widget, "global")
+    select_coordinate_system(widget, "aligned")
+
+    assert widget.selected_image_name is None
+    assert widget.image_input.value() == "No image"
+    assert widget.coordinate_system_list.row_for("aligned").detail == "labels_a · No image"
 
 
 def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_coordinate_system(
@@ -637,41 +807,32 @@ def test_feature_extraction_widget_restores_explicit_triplet_when_returning_to_c
     qtbot.addWidget(widget)
 
     assert widget.selected_coordinate_system is None
-    check_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "aligned")
 
     assert widget.selected_coordinate_system == "aligned"
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
 
-    aligned_widgets = widget._triplet_card_widgets_by_coordinate_system["aligned"]
-    choose_choice(aligned_widgets.segmentation_input, 1)
-    choose_choice(aligned_widgets.image_input, 1)
+    select_segmentation(widget, "aligned", 1)
 
     assert widget.selected_coordinate_system == "aligned"
     assert widget.selected_segmentation_name == "labels_aligned_2"
     assert widget.selected_image_name == "image_aligned_2"
 
-    get_coordinate_system_checkbox(widget, "global").setChecked(True)
+    add_coordinate_system(widget, "global")
 
     assert widget.selected_coordinate_system == "global"
-    assert widget.selected_segmentation_name is None
-    assert widget.selected_image_name is None
-
-    global_widgets = widget._triplet_card_widgets_by_coordinate_system["global"]
-    choose_choice(global_widgets.segmentation_input, 0)
-    choose_choice(global_widgets.image_input, 1)
-
+    assert widget.selected_segmentation_name == "labels_global"
     assert widget.selected_image_name == "image_global"
 
-    get_coordinate_system_checkbox(widget, "aligned").setChecked(False)
-    assert "aligned" not in widget._triplet_card_widgets_by_coordinate_system
+    remove_coordinate_system(widget, "aligned")
+    assert widget.coordinate_system_list.values() == ("global",)
 
-    get_coordinate_system_checkbox(widget, "aligned").setChecked(True)
+    add_coordinate_system(widget, "aligned")
 
     assert widget.selected_coordinate_system == "aligned"
-    restored_aligned_widgets = widget._triplet_card_widgets_by_coordinate_system["aligned"]
-    assert restored_aligned_widgets.segmentation_input.value() == "labels_aligned_2"
-    assert restored_aligned_widgets.image_input.value() == "image_aligned_2"
+    assert widget.segmentation_input.value() == "labels_aligned_2"
+    assert widget.image_input.value() == "image_aligned_2"
     assert widget.selected_segmentation_name == "labels_aligned_2"
     assert widget.selected_image_name == "image_aligned_2"
 
@@ -735,14 +896,16 @@ def test_feature_extraction_widget_excludes_duplicate_segmentation_across_visibl
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "aligned")
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "aligned", 0)
+    select_coordinate_system(widget, "global")
 
-    global_widgets = widget._triplet_card_widgets_by_coordinate_system["global"]
-    assert global_widgets.segmentation_input.choices() == ("global_only",)
-    assert "shared_labels" in global_widgets.segmentation_note_label.text()
-    assert "aligned" in global_widgets.segmentation_note_label.text()
+    # "shared_labels" is taken, so "global_only" is the only one left, and the card fills it in.
+    assert widget.segmentation_input.choices() == ("global_only",)
+    assert widget.segmentation_input.value() == "global_only"
+    assert "shared_labels" in widget.segmentation_note_label.text()
+    assert "aligned" in widget.segmentation_note_label.text()
 
 
 def test_feature_extraction_widget_excludes_later_selected_shared_segmentation_from_earlier_card_options(
@@ -804,17 +967,17 @@ def test_feature_extraction_widget_excludes_later_selected_shared_segmentation_f
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "aligned")
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "global")
 
     select_segmentation(widget, "aligned", 0)
     select_segmentation(widget, "global", 0)
+    select_coordinate_system(widget, "aligned")
 
-    aligned_widgets = widget._triplet_card_widgets_by_coordinate_system["aligned"]
-    assert aligned_widgets.segmentation_input.value() == "aligned_only"
-    assert aligned_widgets.segmentation_input.choices() == ("aligned_only",)
-    assert "shared_labels" in aligned_widgets.segmentation_note_label.text()
-    assert "global" in aligned_widgets.segmentation_note_label.text()
+    assert widget.segmentation_input.value() == "aligned_only"
+    assert widget.segmentation_input.choices() == ("aligned_only",)
+    assert "shared_labels" in widget.segmentation_note_label.text()
+    assert "global" in widget.segmentation_note_label.text()
 
 
 def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_image_on_restore(
@@ -833,6 +996,13 @@ def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_im
     aligned_only_label = SpatialDataLabelsOption(
         labels_name="aligned_only",
         display_name="aligned_only",
+        sdata=sdata_blobs,
+        coordinate_systems=("aligned",),
+    )
+    # Two labels elements stay free in "aligned", so its card cannot fill one in.
+    aligned_other_label = SpatialDataLabelsOption(
+        labels_name="aligned_other",
+        display_name="aligned_other",
         sdata=sdata_blobs,
         coordinate_systems=("aligned",),
     )
@@ -867,7 +1037,7 @@ def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_im
         "get_spatialdata_feature_extraction_label_discovery_for_coordinate_system_from_sdata",
         lambda *, sdata, coordinate_system: make_label_discovery(
             coordinate_system=coordinate_system,
-            options=[shared_label, aligned_only_label]
+            options=[shared_label, aligned_only_label, aligned_other_label]
             if coordinate_system == "aligned"
             else [shared_label, global_only_label],
         ),
@@ -892,29 +1062,29 @@ def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_im
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "aligned")
     select_segmentation(widget, "aligned", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["aligned"].image_input, 1)
+    select_image(widget, "aligned", 1)
 
-    get_coordinate_system_checkbox(widget, "aligned").setChecked(False)
+    remove_coordinate_system(widget, "aligned")
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["global"].image_input, 1)
+    select_image(widget, "global", 1)
 
-    get_coordinate_system_checkbox(widget, "aligned").setChecked(True)
+    add_coordinate_system(widget, "aligned")
 
-    global_widgets = widget._triplet_card_widgets_by_coordinate_system["global"]
-    assert global_widgets.segmentation_input.value() == "shared_labels"
-    assert global_widgets.image_input.value() == "image_global_shared"
+    select_coordinate_system(widget, "global")
+    assert widget.segmentation_input.value() == "shared_labels"
+    assert widget.image_input.value() == "image_global_shared"
 
-    restored_aligned_widgets = widget._triplet_card_widgets_by_coordinate_system["aligned"]
-    assert restored_aligned_widgets.segmentation_input.value() is None
-    assert restored_aligned_widgets.segmentation_input.placeholderText() == "Choose a labels element"
-    assert restored_aligned_widgets.image_input.value() is None
-    assert restored_aligned_widgets.image_input.isEnabled() is False
-    assert "shared_labels" in restored_aligned_widgets.segmentation_note_label.text()
-    assert "global" in restored_aligned_widgets.segmentation_note_label.text()
+    select_coordinate_system(widget, "aligned")
+    assert widget.segmentation_input.value() is None
+    assert widget.segmentation_input.placeholderText() == "Choose a labels element"
+    assert widget.image_input.value() is None
+    assert widget.image_input.isEnabled() is False
+    assert "shared_labels" in widget.segmentation_note_label.text()
+    assert "global" in widget.segmentation_note_label.text()
     assert widget.selected_segmentation_name is None
     assert widget._remembered_card_selection_by_coordinate_system["aligned"].label_identity is None
     assert widget._remembered_card_selection_by_coordinate_system["aligned"].image_identity is None
@@ -945,7 +1115,7 @@ def test_feature_extraction_widget_shows_selected_image_channels_and_defaults_to
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
 
@@ -967,7 +1137,7 @@ def test_feature_extraction_widget_blocks_intensity_features_without_selected_ch
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
     choose_choice(widget.image_input, 1)
@@ -1005,7 +1175,7 @@ def test_feature_extraction_widget_raises_when_selected_image_has_no_channel_axi
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
 
@@ -1079,17 +1249,17 @@ def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_inc
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "aligned")
     select_segmentation(widget, "aligned", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["aligned"].image_input, 1)
+    select_image(widget, "aligned", 1)
     widget._batch_channel_checkboxes[0].setChecked(True)
     widget._batch_channel_checkboxes[2].setChecked(True)
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["global"].image_input, 1)
+    select_image(widget, "global", 1)
 
     assert widget.selected_extraction_channel_names == ("0", "2")
     assert [checkbox.text() for checkbox in widget._batch_channel_checkboxes] == ["0", "1", "2"]
@@ -1155,29 +1325,28 @@ def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["global"].image_input, 1)
+    select_image(widget, "global", 1)
     widget._batch_channel_checkboxes[0].setChecked(True)
     widget._batch_channel_checkboxes[2].setChecked(True)
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
-    get_coordinate_system_checkbox(widget, "global").setChecked(False)
+    remove_coordinate_system(widget, "global")
 
-    check_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "aligned")
     select_segmentation(widget, "aligned", 0)
-    choose_choice(widget._triplet_card_widgets_by_coordinate_system["aligned"].image_input, 1)
+    select_image(widget, "aligned", 1)
     widget._batch_channel_checkboxes[1].setChecked(True)
 
     assert widget.selected_extraction_channel_names == ("b",)
 
-    get_coordinate_system_checkbox(widget, "aligned").setChecked(False)
-    get_coordinate_system_checkbox(widget, "global").setChecked(True)
+    remove_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "global")
 
-    restored_global_widgets = widget._triplet_card_widgets_by_coordinate_system["global"]
     select_segmentation(widget, "global", 0)
-    choose_choice(restored_global_widgets.image_input, 1)
+    select_image(widget, "global", 1)
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
@@ -1212,7 +1381,7 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
         ),
     )
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
@@ -1241,7 +1410,7 @@ def test_feature_extraction_widget_channel_selection_is_independent_from_viewer_
     qtbot.addWidget(feature_widget)
     qtbot.addWidget(viewer_widget)
 
-    check_coordinate_system(feature_widget, "global")
+    add_coordinate_system(feature_widget, "global")
     select_segmentation(feature_widget, "global", 0)
     choose_choice(feature_widget.image_input, 1)
     feature_widget._batch_channel_checkboxes[1].setChecked(True)
@@ -1267,7 +1436,7 @@ def test_feature_extraction_widget_reports_per_card_batch_ready_status_for_valid
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
 
     status_text = unescape(widget.selection_status.text())
@@ -1338,8 +1507,8 @@ def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_re
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "aligned")
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "aligned")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "aligned", 0)
     select_segmentation(widget, "global", 0)
 
@@ -1350,8 +1519,9 @@ def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_re
     assert global_label is not None
     status_text = unescape(widget.selection_status.text())
     assert "Batch Ready" in status_text
-    assert f"aligned: {aligned_label.labels_name} (no image)" in status_text
-    assert f"global: {global_label.labels_name} (no image)" in status_text
+    # Each labels element has one image, which the card fills in.
+    assert f"aligned: {aligned_label.labels_name} and image_aligned_labels_aligned" in status_text
+    assert f"global: {global_label.labels_name} and image_global_labels_global" in status_text
     assert widget.selection_status.toolTip() == ""
 
 
@@ -1363,7 +1533,7 @@ def test_feature_extraction_widget_selects_create_table_when_selected_segmentati
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
@@ -1376,7 +1546,6 @@ def test_feature_extraction_widget_selects_create_table_when_selected_segmentati
     assert widget.selected_table_name is None
     assert widget.selected_new_table_name == "features_table"
     assert not widget.new_table_name_line_edit.isHidden()
-    assert widget.coordinate_system_combo.count() == 1
     assert widget.selected_coordinate_system == "global"
     assert "Batch Ready" in widget.selection_status.text()
     assert "global: blobs_multiscale_labels (no image)" in widget.selection_status.text()
@@ -1395,7 +1564,7 @@ def test_feature_extraction_widget_suggests_uuid_table_name_when_default_exists(
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
 
     assert widget.selected_table_mode == "create"
@@ -1411,7 +1580,7 @@ def test_feature_extraction_widget_preserves_typed_create_table_name_when_toggli
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
 
     assert widget.table_input.choices() == ("table", "Create table...")
@@ -1454,7 +1623,7 @@ def test_feature_extraction_widget_binds_create_table_mode_into_controller(
 
     widget._feature_extraction_controller.bind_batch = fake_bind_batch  # type: ignore[method-assign]
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
 
@@ -1486,7 +1655,7 @@ def test_feature_extraction_widget_create_table_binding_matches_expected_control
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
 
@@ -1523,7 +1692,7 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_missing_or_inval
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
 
@@ -1553,7 +1722,7 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_table_name_colli
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.new_table_name_line_edit.setText("table")
@@ -1594,7 +1763,7 @@ def test_feature_extraction_widget_uses_batch_table_error_as_status_tooltip(
         ),
     )
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
 
     tooltip = unescape(widget.selection_status.toolTip()).replace("&#8203;", "").replace("\u200b", "")
@@ -1640,13 +1809,13 @@ def test_feature_extraction_widget_places_feedback_above_main_controls(qtbot) ->
 
     selection_status_index = widget_index(widget.selection_status)
     controller_feedback_index = widget_index(widget.controller_feedback)
-    triplet_cards_index = widget_index(widget.triplet_cards_container)
+    triplet_card_index = widget_index(widget.triplet_card)
 
     assert selection_status_index >= 0
     assert controller_feedback_index >= 0
-    assert triplet_cards_index >= 0
-    assert selection_status_index < triplet_cards_index
-    assert controller_feedback_index < triplet_cards_index
+    assert triplet_card_index >= 0
+    assert selection_status_index < triplet_card_index
+    assert controller_feedback_index < triplet_card_index
 
 
 def test_feature_extraction_widget_reads_back_feature_selection_and_output_key(qtbot) -> None:
@@ -1674,7 +1843,7 @@ def test_feature_extraction_widget_hides_intensity_warning_when_image_is_selecte
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
@@ -1701,7 +1870,7 @@ def test_feature_extraction_widget_rebinds_controller_when_inputs_change(
 
     widget._feature_extraction_controller.bind_batch = fake_bind_batch  # type: ignore[method-assign]
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("features")
@@ -1742,7 +1911,7 @@ def test_feature_extraction_widget_binds_selected_channels_into_controller(
 
     widget._feature_extraction_controller.bind_batch = fake_bind_batch  # type: ignore[method-assign]
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
     choose_choice(widget.image_input, 1)
@@ -1777,7 +1946,7 @@ def test_feature_extraction_widget_enables_calculate_for_valid_morphology_batch(
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("features")
@@ -1798,7 +1967,7 @@ def test_feature_extraction_widget_blocks_spatialdata_invalid_feature_key(
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("features tst")
@@ -1821,7 +1990,7 @@ def test_feature_extraction_widget_keeps_calculate_disabled_for_intensity_featur
 
     qtbot.addWidget(widget)
 
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
     widget.output_key_line_edit.setText("features")
@@ -1845,7 +2014,7 @@ def test_feature_extraction_widget_blocks_when_no_coordinate_system_is_checked(
 
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("features")
-    assert get_coordinate_system_checkbox(widget, "global").isChecked() is False
+    assert widget.coordinate_system_list.values() == ()
     widget._bind_current_selection()
 
     assert widget.selected_coordinate_system is None
@@ -1930,7 +2099,7 @@ def test_feature_extraction_widget_does_not_prompt_for_existing_feature_key_in_c
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("existing_features")
@@ -1981,7 +2150,7 @@ def _record_launches(widget: FeatureExtractionWidget, *, confirm: bool = True) -
 def _ready_widget(qtbot, sdata: SpatialData, feature_key: str) -> FeatureExtractionWidget:
     widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText(feature_key)
@@ -2160,7 +2329,7 @@ def test_feature_extraction_widget_promotes_created_table_to_existing_selection(
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
@@ -2212,7 +2381,7 @@ def test_feature_extraction_widget_uses_existing_overwrite_prompt_after_created_
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
@@ -2247,7 +2416,7 @@ def _launch_create_table_job(qtbot, sdata: SpatialData) -> tuple[FeatureExtracti
     qtbot.addWidget(widget)
     worker = _DeferredWorker()
     widget._feature_extraction_controller._create_feature_extraction_worker = lambda _job: worker  # type: ignore[method-assign]
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
@@ -2426,7 +2595,7 @@ def test_feature_extraction_widget_adopts_reloaded_feature_matrix_state_without_
     app_state = get_or_create_app_state(viewer)
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
-    check_coordinate_system(widget, "global")
+    add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
     widget.output_key_line_edit.setText("features_1")
@@ -2456,8 +2625,10 @@ def test_feature_extraction_widget_clears_when_shared_sdata_is_cleared(
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
+    add_coordinate_system(widget, "global")
+    select_segmentation(widget, "global", 0)
 
-    assert widget.segmentation_input.choices() == ()
+    assert widget.selected_segmentation_name == "blobs_labels"
 
     app_state.clear_sdata(discard_current=True)
 
@@ -2476,8 +2647,9 @@ def test_feature_extraction_widget_clears_when_shared_sdata_is_cleared(
     assert widget.table_input.isEnabled() is False
     assert widget.table_input.placeholderText() == "Add a coordinate system first"
     assert widget.new_table_name_line_edit.isHidden()
-    assert widget.coordinate_system_combo.count() == 0
-    assert widget.coordinate_system_combo.isEnabled() is False
+    assert widget.coordinate_system_list.choices() == ()
+    assert widget.coordinate_system_list.values() == ()
+    assert widget.triplet_card.isHidden()
     assert widget.calculate_button.isEnabled() is False
     assert "No SpatialData Loaded" in widget.selection_status.text()
     assert "shared Spatiato state" in unescape(widget.selection_status.text())
