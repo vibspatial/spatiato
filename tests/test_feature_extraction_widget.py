@@ -769,7 +769,6 @@ def test_feature_extraction_widget_channel_list_says_to_choose_an_image_first(
     assert not widget.channel_list.isHidden()
     assert widget.channel_list.choices() == ()
     assert widget.channel_list.search_field.placeholderText() == "Choose an image first"
-    assert widget.channel_selection_note_label.isHidden()
 
 
 def test_feature_extraction_widget_offers_the_image_channels_with_none_added(
@@ -885,8 +884,83 @@ def test_feature_extraction_widget_keeps_the_channel_list_for_an_incompatible_la
     assert widget.selected_image_name == "image_global"
     assert widget.selected_extraction_channel_names == ("0", "2")
     assert widget.channel_list.choices() == ("0", "1", "2")
-    assert not widget.channel_selection_note_label.isHidden()
-    assert widget.channel_selection_note_label.text() == "Channel names of selected images do not match."
+    # Without intensity features the images are not used, so their channel names are no problem yet.
+    title, kind, _lines, _tooltip = _shown_status_card(widget)
+    assert (title, kind) == ("Choose Features", "info")
+
+    add_intensity_feature(widget, "mean")
+
+    title, kind, lines, _tooltip = _shown_status_card(widget)
+    assert (title, kind, lines) == ("Batch Incomplete", "warning", ("global: channel names do not match",))
+    assert 'The image in "global" has other channel names than the one in "aligned".' in _tooltip_text(
+        widget.calculate_button
+    )
+
+
+@pytest.mark.parametrize(
+    ("mismatched", "duplicate_channels", "expected_text"),
+    [
+        ((), (), None),
+        (("b",), (), 'The image in "b" has other channel names than the one in "a".'),
+        (
+            (),
+            ("a", "b"),
+            'The images in "a", "b" have duplicate channel names. '
+            'Rename them with "sdata.set_channel_names(...)", or choose another image.',
+        ),
+        (
+            ("b",),
+            ("c",),
+            'The image in "b" has other channel names than the one in "a". '
+            'The image in "c" has duplicate channel names. '
+            'Rename them with "sdata.set_channel_names(...)", or choose another image.',
+        ),
+        (
+            ("b", "c", "d", "e", "f", "g", "h"),
+            (),
+            'The images in "b", "c", "d", "e", "f" and 2 more have other channel names than the one in "a".',
+        ),
+    ],
+    ids=["none", "other channel names", "duplicate channel names", "both", "five, then the count"],
+)
+def test_feature_extraction_batch_channel_state_names_the_images_the_channel_list_cannot_use(
+    mismatched: tuple[str, ...],
+    duplicate_channels: tuple[str, ...],
+    expected_text: str | None,
+) -> None:
+    state = feature_extraction_widget_module._FeatureExtractionBatchChannelState(
+        reference_coordinate_system="a",
+        channel_names=("0", "1"),
+        mismatched_coordinate_systems=mismatched,
+        duplicate_channel_coordinate_systems=duplicate_channels,
+    )
+
+    assert state.error_text == expected_text
+    assert state.incompatible_coordinate_systems == {*mismatched, *duplicate_channels}
+
+
+@pytest.mark.parametrize(
+    ("reference_coordinate_system", "channel_names", "mismatched", "match"),
+    [
+        ("a", (), (), "exactly when there is a reference"),
+        (None, ("0", "1"), (), "exactly when there is a reference"),
+        (None, (), ("b",), "need the reference image"),
+    ],
+    ids=["reference without channel names", "channel names without reference", "other names without reference"],
+)
+def test_feature_extraction_batch_channel_state_refuses_a_state_without_its_reference(
+    reference_coordinate_system: str | None,
+    channel_names: tuple[str, ...],
+    mismatched: tuple[str, ...],
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        feature_extraction_widget_module._FeatureExtractionBatchChannelState(
+            reference_coordinate_system=reference_coordinate_system,
+            channel_names=channel_names,
+            mismatched_coordinate_systems=mismatched,
+            duplicate_channel_coordinate_systems=(),
+        )
 
 
 def _make_channel_memory_sdata() -> SpatialData:
@@ -976,14 +1050,14 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
     add_intensity_feature(widget, "mean")
 
     duplicate_channel_names_text = (
-        "One or more selected images expose duplicate channel names. "
-        'Rename channels with "sdata.set_channel_names(...)" or choose a different image.'
+        'The image in "global" has duplicate channel names. '
+        'Rename them with "sdata.set_channel_names(...)", or choose another image.'
     )
     assert widget.selected_image_name == "duplicate_channels_image"
     assert widget.channel_list.choices() == ()
-    assert widget.channel_list.search_field.placeholderText() == "No channels to add"
-    assert not widget.channel_selection_note_label.isHidden()
-    assert widget.channel_selection_note_label.text() == duplicate_channel_names_text
+    # The empty list says why it has no channels to offer.
+    assert widget.channel_list.search_field.placeholderText() == "Duplicate channel names"
+    assert duplicate_channel_names_text in _tooltip_text(widget.calculate_button)
     status_text = unescape(widget.status_card.text())
     assert "Batch Incomplete" in status_text
     assert "global: duplicate channel names" in status_text

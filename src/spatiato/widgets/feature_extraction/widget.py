@@ -65,9 +65,6 @@ from spatiato.widgets.common.theme import (
     WIDGET_BORDER_COLOR,
     WIDGET_PANEL_COLOR,
     WIDGET_TEXT_COLOR,
-    WIDGET_WARNING_BACKGROUND_COLOR,
-    WIDGET_WARNING_BORDER_COLOR,
-    WIDGET_WARNING_TEXT_COLOR,
 )
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
 from spatiato.widgets.feature_extraction.controller import (
@@ -102,15 +99,6 @@ _FEATURE_HINT_INFO_STYLESHEET = (
     "font-weight: 500; "
     "padding: 6px 8px;}"
 )
-_FEATURE_HINT_WARNING_STYLESHEET = (
-    "QLabel {"
-    f"background-color: {WIDGET_WARNING_BACKGROUND_COLOR}; "
-    f"border: 1px solid {WIDGET_WARNING_BORDER_COLOR}; "
-    "border-radius: 8px; "
-    f"color: {WIDGET_WARNING_TEXT_COLOR}; "
-    "font-weight: 600; "
-    "padding: 6px 8px;}"
-)
 _NO_IMAGE_TEXT = "No image"
 _INTENSITY_FEATURES = ("sum", "mean", "var", "min", "max", "kurtosis", "skew")
 _MORPHOLOGY_FEATURES = (
@@ -135,6 +123,23 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(f'"{name}"' for name in names)
 
 
+# A message names at most this many coordinate systems, then "and N more", as the status card.
+_MAX_NAMED_COORDINATE_SYSTEMS = 5
+
+
+def _the_images_in(coordinate_systems: Sequence[str]) -> str:
+    """Return the start of a sentence about the images of `coordinate_systems`, with its verb.
+
+    For example 'The image in "global" has' or 'The images in "a", "b" have'.
+    """
+    if len(coordinate_systems) == 1:
+        return f'The image in "{coordinate_systems[0]}" has'
+    named = _quoted_names(coordinate_systems[:_MAX_NAMED_COORDINATE_SYSTEMS])
+    unnamed_count = len(coordinate_systems) - _MAX_NAMED_COORDINATE_SYSTEMS
+    more = f" and {unnamed_count} more" if unnamed_count > 0 else ""
+    return f"The images in {named}{more} have"
+
+
 def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataImageOption)](
     options: Sequence[OptionT],
     display_name: str,
@@ -153,8 +158,8 @@ _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
 # What an empty Image, Channels or Table field says: why it is empty, and what to do first.
 _IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
 _CHANNELS_NEED_IMAGE_TEXT = "Choose an image first"
-# The images in the cards have no channels the list can offer; the note under the list says why.
-_NO_CHANNELS_TO_ADD_TEXT = "No channels to add"
+# Every image in the cards has duplicate channel names, so the list has no channels to offer.
+_DUPLICATE_CHANNEL_NAMES_TEXT = "Duplicate channel names"
 _TABLE_NEEDS_COORDINATE_SYSTEM_TEXT = "Add a coordinate system first"
 _TABLE_NEEDS_LABELS_TEXT = "Choose a labels element first"
 _COORDINATE_SYSTEM_TOOLTIP = (
@@ -201,39 +206,68 @@ class _FeatureExtractionCardSelection:
 
 @dataclass(frozen=True)
 class _FeatureExtractionBatchChannelState:
-    """Resolved shared-channel compatibility snapshot for the checked cards.
+    """The channels that the images in the checked cards share, which the channel list offers.
 
-    This state answers one narrow question for the widget:
-    given the currently selected images across the checked coordinate-system
-    cards, do they expose one shared ordered channel schema that can drive the
-    batch channel selector?
+    - `reference_coordinate_system` has the first image with unique channel
+      names. Its channels are `channel_names`, for example `("DAPI", "GFP")`
+      or `("0", "1", "2")`. Without such an image, there is neither.
+    - `mismatched_coordinate_systems` have an image with other channel names
+      than the reference image.
+    - `duplicate_channel_coordinate_systems` have an image whose channel names
+      are not unique.
 
-    - `reference_coordinate_system` and `reference_image_option` identify the
-      first selected image that established the shared ordered channel schema.
-    - `channel_names` is that shared ordered schema, for example
-      `("DAPI", "GFP")` or `("0", "1", "2")`.
-    - `incompatible_coordinate_systems` and `incompatible_image_names` record
-      selected images that do not match the shared schema, or whose channel
-      names could not be resolved cleanly.
-    - `error_text` is the shared batch-level feedback message for any channel
-      incompatibility.
-
-    This is separate from `_FeatureExtractionStagedBatchState`: channel
-    compatibility is only one ingredient in staged-batch validity, while this
-    object exists specifically to drive the shared channel selector and related
-    intensity-feature warnings.
+    This is separate from `_FeatureExtractionStagedBatchState`: the images
+    matter only for intensity features, so the staged batch and the status card
+    count an image the list cannot use only while intensity features are chosen.
     """
 
     reference_coordinate_system: str | None
-    reference_image_option: SpatialDataImageOption | None
     channel_names: tuple[str, ...]
-    incompatible_coordinate_systems: tuple[str, ...]
-    incompatible_image_names: tuple[str, ...]
-    error_text: str | None
+    mismatched_coordinate_systems: tuple[str, ...]
+    duplicate_channel_coordinate_systems: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (self.reference_coordinate_system is None) != (not self.channel_names):
+            raise ValueError(
+                "The channel names are those of the reference image, so there are channel names exactly when "
+                f"there is a reference coordinate system; got {self.reference_coordinate_system!r} and "
+                f"{self.channel_names!r}."
+            )
+        if self.mismatched_coordinate_systems and self.reference_coordinate_system is None:
+            raise ValueError(
+                "Images with other channel names need the reference image they differ from; got "
+                f"{self.mismatched_coordinate_systems!r} without a reference coordinate system."
+            )
 
     @property
-    def is_compatible(self) -> bool:
-        return self.error_text is None
+    def incompatible_coordinate_systems(self) -> frozenset[str]:
+        """Return the coordinate systems whose image the channel list cannot use."""
+        return frozenset((*self.mismatched_coordinate_systems, *self.duplicate_channel_coordinate_systems))
+
+    @property
+    def error_text(self) -> str | None:
+        """Say which images the channel list cannot use, and why; `None` when it can use them all."""
+        sentences: list[str] = []
+        if self.mismatched_coordinate_systems:
+            sentences.append(
+                f"{_the_images_in(self.mismatched_coordinate_systems)} other channel names than the one in "
+                f'"{self.reference_coordinate_system}".'
+            )
+        if self.duplicate_channel_coordinate_systems:
+            sentences.append(
+                f"{_the_images_in(self.duplicate_channel_coordinate_systems)} duplicate channel names. "
+                'Rename them with "sdata.set_channel_names(...)", or choose another image.'
+            )
+        return " ".join(sentences) if sentences else None
+
+
+# Without images in the checked cards, the channel list has nothing to offer.
+_NO_BATCH_CHANNELS = _FeatureExtractionBatchChannelState(
+    reference_coordinate_system=None,
+    channel_names=(),
+    mismatched_coordinate_systems=(),
+    duplicate_channel_coordinate_systems=(),
+)
 
 
 @dataclass(frozen=True)
@@ -381,15 +415,7 @@ class FeatureExtractionWidget(QWidget):
         self._image_options: list[SpatialDataImageOption] = []
         self._selected_image_option: SpatialDataImageOption | None = None
         self._channel_selection_memory = _FeatureExtractionChannelSelectionMemory()
-        self._batch_channel_error: str | None = None
-        self._batch_channel_state = _FeatureExtractionBatchChannelState(
-            reference_coordinate_system=None,
-            reference_image_option=None,
-            channel_names=(),
-            incompatible_coordinate_systems=(),
-            incompatible_image_names=(),
-            error_text=None,
-        )
+        self._batch_channel_state = _NO_BATCH_CHANNELS
         self._staged_batch_state = _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=(),
             labels_names=(),
@@ -485,12 +511,6 @@ class FeatureExtractionWidget(QWidget):
         self.channel_list.setObjectName("feature_extraction_channel_list")
         self.channel_list.search_field.setObjectName("feature_extraction_channel_search_field")
         self.channel_list.changed.connect(self._on_channel_list_changed)
-        # Says why the list cannot offer the channels of some or all images in the cards.
-        self.channel_selection_note_label = QLabel()
-        self.channel_selection_note_label.setObjectName("feature_extraction_channel_selection_note")
-        self.channel_selection_note_label.setWordWrap(True)
-        self.channel_selection_note_label.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-        self.channel_selection_note_label.hide()
 
         self.table_input = SearchableChoiceInput(placeholder_text=_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
         self.table_input.setObjectName("feature_extraction_table_input")
@@ -559,7 +579,6 @@ class FeatureExtractionWidget(QWidget):
         shared_controls_layout.addRow(self.features_section_heading)
         shared_controls_layout.addRow(self._create_form_label("Channels"), self.channel_list.search_field)
         shared_controls_layout.addRow(self.channel_list)
-        shared_controls_layout.addRow(self.channel_selection_note_label)
         shared_controls_layout.addRow(
             self._create_form_label("Intensity features"), self.intensity_feature_list.search_field
         )
@@ -738,15 +757,7 @@ class FeatureExtractionWidget(QWidget):
         self._image_options = []
         self._selected_image_option = None
         self._channel_selection_memory.reset()
-        self._batch_channel_error = None
-        self._batch_channel_state = _FeatureExtractionBatchChannelState(
-            reference_coordinate_system=None,
-            reference_image_option=None,
-            channel_names=(),
-            incompatible_coordinate_systems=(),
-            incompatible_image_names=(),
-            error_text=None,
-        )
+        self._batch_channel_state = _NO_BATCH_CHANNELS
         self._staged_batch_state = _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=(),
             labels_names=(),
@@ -1388,8 +1399,6 @@ class FeatureExtractionWidget(QWidget):
         # Setting the list from code emits nothing.
         self.channel_list.set_choices((), values=())
         self.channel_list.set_empty_placeholder_text(_CHANNELS_NEED_IMAGE_TEXT)
-        self.channel_selection_note_label.clear()
-        self.channel_selection_note_label.hide()
 
     def _selected_visible_image_options(self) -> list[tuple[str, SpatialDataImageOption]]:
         selected_images: list[tuple[str, SpatialDataImageOption]] = []
@@ -1400,54 +1409,18 @@ class FeatureExtractionWidget(QWidget):
             selected_images.append((coordinate_system, state.selected_image_option))
         return selected_images
 
-    def _build_batch_channel_error_text(
-        self,
-        *,
-        has_duplicate_channel_names: bool,
-        has_schema_mismatch: bool,
-    ) -> str | None:
-        fragments: list[str] = []
-        if has_schema_mismatch:
-            fragments.append("Channel names of selected images do not match.")
-        if has_duplicate_channel_names:
-            fragments.append(
-                "One or more selected images expose duplicate channel names. "
-                'Rename channels with "sdata.set_channel_names(...)" or choose a different image.'
-            )
-
-        if not fragments:
-            return None
-        return " ".join(fragment if fragment.endswith(".") else f"{fragment}." for fragment in fragments)
-
     def _resolve_batch_channel_state(self) -> _FeatureExtractionBatchChannelState:
         if self.selected_spatialdata is None:
-            return _FeatureExtractionBatchChannelState(
-                reference_coordinate_system=None,
-                reference_image_option=None,
-                channel_names=(),
-                incompatible_coordinate_systems=(),
-                incompatible_image_names=(),
-                error_text=None,
-            )
+            return _NO_BATCH_CHANNELS
 
         selected_images = self._selected_visible_image_options()
         if not selected_images:
-            return _FeatureExtractionBatchChannelState(
-                reference_coordinate_system=None,
-                reference_image_option=None,
-                channel_names=(),
-                incompatible_coordinate_systems=(),
-                incompatible_image_names=(),
-                error_text=None,
-            )
+            return _NO_BATCH_CHANNELS
 
         reference_coordinate_system: str | None = None
-        reference_image_option: SpatialDataImageOption | None = None
         reference_channel_names: tuple[str, ...] = ()
-        incompatible_coordinate_systems: list[str] = []
-        incompatible_image_names: list[str] = []
-        has_duplicate_channel_names = False
-        has_schema_mismatch = False
+        mismatched_coordinate_systems: list[str] = []
+        duplicate_channel_coordinate_systems: list[str] = []
 
         for coordinate_system, image_option in selected_images:
             try:
@@ -1455,9 +1428,8 @@ class FeatureExtractionWidget(QWidget):
                     get_image_channel_names_from_sdata(self.selected_spatialdata, image_option.image_name)
                 )
             except ValueError:
-                incompatible_coordinate_systems.append(coordinate_system)
-                incompatible_image_names.append(image_option.image_name)
-                has_duplicate_channel_names = True
+                # The image has duplicate channel names.
+                duplicate_channel_coordinate_systems.append(coordinate_system)
                 continue
 
             if not channel_names:
@@ -1466,44 +1438,38 @@ class FeatureExtractionWidget(QWidget):
                     "but feature extraction expects images with an explicit channel axis."
                 )
 
-            if reference_image_option is None:
+            if reference_coordinate_system is None:
                 reference_coordinate_system = coordinate_system
-                reference_image_option = image_option
                 reference_channel_names = channel_names
                 continue
 
             if channel_names != reference_channel_names:
-                incompatible_coordinate_systems.append(coordinate_system)
-                incompatible_image_names.append(image_option.image_name)
-                has_schema_mismatch = True
+                mismatched_coordinate_systems.append(coordinate_system)
 
-        error_text = self._build_batch_channel_error_text(
-            has_duplicate_channel_names=has_duplicate_channel_names,
-            has_schema_mismatch=has_schema_mismatch,
-        )
         return _FeatureExtractionBatchChannelState(
             reference_coordinate_system=reference_coordinate_system,
-            reference_image_option=reference_image_option,
             channel_names=reference_channel_names,
-            incompatible_coordinate_systems=tuple(incompatible_coordinate_systems),
-            incompatible_image_names=tuple(incompatible_image_names),
-            error_text=error_text,
+            mismatched_coordinate_systems=tuple(mismatched_coordinate_systems),
+            duplicate_channel_coordinate_systems=tuple(duplicate_channel_coordinate_systems),
         )
 
     def _refresh_batch_channel_options(self) -> None:
-        """Offer the channels of the images in the cards, with the remembered ones added."""
+        """Offer the channels of the images in the cards, with the remembered ones added.
+
+        An image the list cannot use is a problem only for intensity features:
+        the status card says so then, and Calculate's tooltip says why.
+        """
         self._batch_channel_state = self._resolve_batch_channel_state()
-        self._batch_channel_error = self._batch_channel_state.error_text
         channel_names = self._batch_channel_state.channel_names
         selected_channel_names = self._channel_selection_memory.restore_for_schema(channel_names)
 
         # Setting the list from code emits nothing.
         self.channel_list.set_choices(channel_names, values=selected_channel_names)
+        # Only without channels does the list show this. With images in the
+        # cards, it has none to offer only when every image has duplicate channel names.
         self.channel_list.set_empty_placeholder_text(
-            _NO_CHANNELS_TO_ADD_TEXT if self._selected_visible_image_options() else _CHANNELS_NEED_IMAGE_TEXT
+            _DUPLICATE_CHANNEL_NAMES_TEXT if self._selected_visible_image_options() else _CHANNELS_NEED_IMAGE_TEXT
         )
-        self.channel_selection_note_label.setText(self._batch_channel_error or "")
-        self.channel_selection_note_label.setVisible(self._batch_channel_error is not None)
 
     def _on_channel_list_changed(self, channel_names: tuple[str, ...], _selected_row: object) -> None:
         """Remember the channels the user added or removed, and rebind.
@@ -1525,11 +1491,7 @@ class FeatureExtractionWidget(QWidget):
             )
 
         requires_image = self._has_intensity_features_selected()
-        incompatible_coordinate_systems = (
-            set(self._batch_channel_state.incompatible_coordinate_systems)
-            if requires_image and self._batch_channel_error is not None
-            else set()
-        )
+        incompatible_coordinate_systems = self._batch_channel_state.incompatible_coordinate_systems
         labels_names: list[str] = []
         seen_labels_names: set[str] = set()
         candidate_triplets: list[FeatureExtractionTriplet] = []
@@ -1578,8 +1540,8 @@ class FeatureExtractionWidget(QWidget):
             error_text = "Choose a labels element available in every checked coordinate system."
         elif has_missing_required_image:
             error_text = "Choose an image for every extraction target before calculating intensity features."
-        elif requires_image and self._batch_channel_error is not None:
-            error_text = self._batch_channel_error
+        elif requires_image and self._batch_channel_state.error_text is not None:
+            error_text = self._batch_channel_state.error_text
         elif has_empty_channel_selection:
             error_text = "Add at least one channel before calculating intensity features."
 
@@ -1939,8 +1901,8 @@ class FeatureExtractionWidget(QWidget):
         labels_names_by_coordinate_system: dict[str, str | None] = {}
         image_names_by_coordinate_system: dict[str, str | None] = {}
         blocking_reasons_by_coordinate_system: dict[str, str | None] = {}
-        channel_blocking_reason = self._status_card_channel_blocking_reason()
-        incompatible_coordinate_systems = set(self._batch_channel_state.incompatible_coordinate_systems)
+        mismatched_coordinate_systems = set(self._batch_channel_state.mismatched_coordinate_systems)
+        duplicate_channel_coordinate_systems = set(self._batch_channel_state.duplicate_channel_coordinate_systems)
         requires_image = self._has_intensity_features_selected()
         has_empty_channel_selection = requires_image and self._has_empty_intensity_channel_selection()
 
@@ -1960,8 +1922,10 @@ class FeatureExtractionWidget(QWidget):
                 blocking_reason = BLOCKING_REASON_CHOOSE_LABELS
             elif requires_image and selected_image_option is None:
                 blocking_reason = BLOCKING_REASON_CHOOSE_IMAGE
-            elif requires_image and coordinate_system in incompatible_coordinate_systems:
-                blocking_reason = channel_blocking_reason
+            elif requires_image and coordinate_system in duplicate_channel_coordinate_systems:
+                blocking_reason = "duplicate channel names"
+            elif requires_image and coordinate_system in mismatched_coordinate_systems:
+                blocking_reason = "channel names do not match"
             elif has_empty_channel_selection:
                 blocking_reason = BLOCKING_REASON_ADD_CHANNEL
 
@@ -1973,22 +1937,6 @@ class FeatureExtractionWidget(QWidget):
             image_names_by_coordinate_system=image_names_by_coordinate_system,
             blocking_reasons_by_coordinate_system=blocking_reasons_by_coordinate_system,
         )
-
-    def _status_card_channel_blocking_reason(self) -> str | None:
-        if self._batch_channel_error is None:
-            return None
-
-        error_text = self._batch_channel_error.lower()
-        has_schema_mismatch = "do not match" in error_text
-        has_duplicate_channel_names = "duplicate channel names" in error_text
-
-        if has_schema_mismatch and has_duplicate_channel_names:
-            return "incompatible channel names"
-        if has_duplicate_channel_names:
-            return "duplicate channel names"
-        if has_schema_mismatch:
-            return "channel names do not match"
-        return "incompatible channel names"
 
     def _status_card_table_blocker(self) -> str | None:
         if self._table_target_state.create_table:

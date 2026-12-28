@@ -287,10 +287,16 @@ are narrow:
 
 ## Keeping the added channels
 
-The channel list offers the channels of the first image in the cards, in the
-order of the image. A card whose image has other channel names, or channel
-names that repeat, cannot calculate intensity features; the note under the list
-says why. The user adds the channels to calculate intensity features on:
+The channel list offers the channels of the first image in the cards whose
+channel names do not repeat, in the order of the image. A card whose image has
+other channel names, or channel names that repeat, cannot calculate intensity
+features. That is a problem only while intensity features are chosen: then the
+status card names the card, and the tooltip of Calculate names the images and
+says why. When every image in the cards has channel names that repeat, the list
+has no channels to offer, and its field says "Duplicate channel names" instead
+of "Search and add channels".
+
+The user adds the channels to calculate intensity features on:
 
 - **None at first.** Intensity features never run on every channel without a
   choice of the user.

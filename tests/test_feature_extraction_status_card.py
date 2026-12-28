@@ -11,7 +11,7 @@ from spatiato.widgets.feature_extraction.status_card import (
     build_feature_extraction_status_card_spec,
 )
 
-_CHANNEL_PROBLEM = "selected images have incompatible channel names"
+_CHANNEL_PROBLEM = "channel names do not match"
 _READY = _FeatureExtractionControllerStatus(message="Feature extraction: ready to calculate.", kind="success")
 _TABLE_BUSY = 'Table "table" is busy: Annotation is still writing canonical centers.'
 
