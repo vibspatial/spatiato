@@ -10,6 +10,7 @@ from spatiato.core.class_palette import (
     default_class_colors,
     default_labeled_class_color,
     extend_categorical_palette,
+    next_unused_default_color,
     resolve_table_categorical_palette,
     validate_categorical_palette_source,
 )
@@ -41,6 +42,22 @@ def test_default_categorical_colors_are_append_stable(current_length: int) -> No
 def test_default_colors_cycle_after_the_complete_palette() -> None:
     assert default_categorical_colors(103) == [*GODSNOT_102, GODSNOT_102[0]]
     assert default_labeled_class_color(103) == GODSNOT_102[0]
+
+
+def test_next_unused_default_color_takes_the_first_free_default_color() -> None:
+    assert next_unused_default_color([]) == GODSNOT_102[0]
+    assert next_unused_default_color(default_categorical_colors(2)) == GODSNOT_102[2]
+    # After the second class is removed, its color is free again.
+    assert next_unused_default_color([GODSNOT_102[0], GODSNOT_102[2]]) == GODSNOT_102[1]
+
+
+def test_next_unused_default_color_compares_colors_not_spellings() -> None:
+    assert next_unused_default_color(["#ffff00", "#1CE6FFFF"]) == GODSNOT_102[2]
+
+
+def test_next_unused_default_color_cycles_by_position_when_every_default_is_used() -> None:
+    assert next_unused_default_color(list(GODSNOT_102)) == GODSNOT_102[0]
+    assert next_unused_default_color([*GODSNOT_102, GODSNOT_102[0]]) == GODSNOT_102[1]
 
 
 def test_resolve_table_categorical_palette_preserves_valid_stored_colors_without_mutation() -> None:

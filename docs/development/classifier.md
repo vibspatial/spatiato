@@ -441,8 +441,16 @@ calculate its features this way.
   `_read_rows_with_finite_features`, `_update_table_prediction_state`,
   `_clear_predictions_for_row_positions` and `_derive_prediction_palette` in
   [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
-- User class: `set_user_class_for_rows` in
+- Annotations: `set_user_class_for_rows`, `get_annotation_column_names`,
+  `read_annotation_classes`, `count_annotation_classes`,
+  `create_annotation_column`, `add_annotation_class`,
+  `remove_annotation_class`, `rename_annotation_class`,
+  `set_annotation_class_for_rows` and `_annotation_column_problem` in
   [`src/spatiato/core/object_classification/annotation.py`](../../src/spatiato/core/object_classification/annotation.py);
+  `CLASSIFIER_CONFIG_KEY` in
+  [`src/spatiato/core/object_classification/columns.py`](../../src/spatiato/core/object_classification/columns.py);
+  `next_unused_default_color` in
+  [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py);
   Spatial Query's `apply_spatial_annotation` in
   [`src/spatiato/core/spatial_query/annotation.py`](../../src/spatiato/core/spatial_query/annotation.py).
 - Export bundle: `ClassifierExportBundle`, `ClassifierModelSnapshot`,

@@ -1,18 +1,32 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import anndata as ad
+import numpy as np
 import pandas as pd
 import pytest
+from spatialdata import SpatialData
 
-from spatiato.core.class_palette import default_categorical_colors
+from spatiato.core.class_palette import GODSNOT_102, default_categorical_colors
 from spatiato.core.object_classification.annotation import (
     USER_CLASS_COLORS_KEY,
     USER_CLASS_COLUMN,
+    AnnotationStateChange,
     UserClassStateChange,
+    add_annotation_class,
+    count_annotation_classes,
+    create_annotation_column,
+    get_annotation_column_names,
+    read_annotation_classes,
+    remove_annotation_class,
+    rename_annotation_class,
+    set_annotation_class_for_rows,
     set_user_class_for_rows,
 )
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
+
+TABLE_NAME = "table"
 
 
 def _make_table(
@@ -194,3 +208,362 @@ def test_set_user_class_for_rows_rejects_non_boolean_row_mask() -> None:
         assert "`rows` must be a boolean mask" in str(error)
     else:  # pragma: no cover
         raise AssertionError("Expected non-boolean row mask to be rejected.")
+
+
+def _put_column(
+    sdata: SpatialData,
+    column_name: str,
+    classes: Sequence[object],
+    *,
+    values_at: Mapping[int, object] | None = None,
+    colors: Sequence[str] | None = None,
+) -> None:
+    """Put a categorical column with `classes` in the table; rows not in `values_at` are missing."""
+    table = sdata[TABLE_NAME]
+    values: list[object] = [pd.NA] * table.n_obs
+    for position, value in (values_at or {}).items():
+        values[position] = value
+    table.obs[column_name] = pd.Categorical(values, categories=pd.Index(classes))
+    if colors is not None:
+        table.uns[f"{column_name}_colors"] = list(colors)
+
+
+def _rows_at(sdata: SpatialData, *positions: int) -> pd.Series:
+    table = sdata[TABLE_NAME]
+    mask = np.zeros(table.n_obs, dtype=bool)
+    mask[list(positions)] = True
+    return pd.Series(mask, index=table.obs.index)
+
+
+def _annotated(sdata: SpatialData, column_name: str) -> dict[int, str]:
+    """Return the annotated rows of a column, by row position."""
+    values = sdata[TABLE_NAME].obs[column_name]
+    annotated: dict[int, str] = {}
+    for position, value in enumerate(values):
+        if not pd.isna(value):
+            annotated[position] = str(value)
+    return annotated
+
+
+def _colors(sdata: SpatialData, column_name: str) -> list[str]:
+    return list(sdata[TABLE_NAME].uns[f"{column_name}_colors"])
+
+
+def test_get_annotation_column_names_lists_columns_with_class_names(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "other"], values_at={0: "CD8+"})
+    _put_column(sdata_blobs, "no_classes_yet", pd.Index([], dtype="int64"))
+    _put_column(sdata_blobs, USER_CLASS_COLUMN, [1, 2], values_at={0: 1})
+    _put_column(sdata_blobs, "cd14_pred", ["CD14+", "other"], values_at={0: "CD14+"})
+    _put_column(sdata_blobs, "blank", [""])
+    table = sdata_blobs[TABLE_NAME]
+    table.uns[CLASSIFIER_CONFIG_KEY] = {"cd14_pred": {"pred_class_column": "cd14_pred"}}
+    table.obs["score"] = np.linspace(0.0, 1.0, table.n_obs)
+
+    # The region and instance columns, the integer classes, the prediction
+    # column, the empty class name and the float column are left out.
+    assert get_annotation_column_names(sdata_blobs, TABLE_NAME) == ["cd8", "no_classes_yet"]
+
+
+@pytest.mark.parametrize(
+    ("column_name", "reason"),
+    [
+        ("missing", "the table has no such column"),
+        ("region", "it is the region column"),
+        ("instance_id", "it is the instance column"),
+        (USER_CLASS_COLUMN, "its class 1 is not a name"),
+        ("cd14_pred", "it is a prediction column"),
+        ("score", "it is not categorical"),
+    ],
+)
+def test_read_annotation_classes_refuses_columns_that_cannot_be_annotation_columns(
+    sdata_blobs: SpatialData,
+    column_name: str,
+    reason: str,
+) -> None:
+    _put_column(sdata_blobs, USER_CLASS_COLUMN, [1, 2])
+    _put_column(sdata_blobs, "cd14_pred", ["CD14+"])
+    table = sdata_blobs[TABLE_NAME]
+    table.uns[CLASSIFIER_CONFIG_KEY] = {"cd14_pred": {"pred_class_column": "cd14_pred"}}
+    table.obs["score"] = np.linspace(0.0, 1.0, table.n_obs)
+
+    with pytest.raises(ValueError, match=f"cannot be an annotation column: {reason}"):
+        read_annotation_classes(sdata_blobs, TABLE_NAME, column_name)
+
+
+def test_read_and_count_annotation_classes_follow_the_category_order(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["other", "CD8+", "unsure"], values_at={0: "CD8+", 1: "CD8+", 4: "other"})
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["other", "CD8+", "unsure"]
+    assert count_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == {"other": 1, "CD8+": 2, "unsure": 0}
+
+
+def test_create_annotation_column_writes_one_class_and_no_annotation(sdata_blobs: SpatialData) -> None:
+    state_change = create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=True)
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+"]
+    assert _annotated(sdata_blobs, "cd8") == {}
+    assert _colors(sdata_blobs, "cd8") == default_categorical_colors(1)
+    assert get_annotation_column_names(sdata_blobs, TABLE_NAME) == ["cd8"]
+
+
+@pytest.mark.parametrize("column_name", ["region", "cd8"])
+def test_create_annotation_column_refuses_an_existing_column(sdata_blobs: SpatialData, column_name: str) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(ValueError, match=f"already has a column `{column_name}`"):
+        create_annotation_column(sdata_blobs, TABLE_NAME, column_name, "CD8+")
+
+
+def test_create_annotation_column_refuses_the_name_of_a_prediction_column(sdata_blobs: SpatialData) -> None:
+    sdata_blobs[TABLE_NAME].uns[CLASSIFIER_CONFIG_KEY] = {"cd8_pred": {"pred_class_column": "cd8_pred"}}
+
+    with pytest.raises(ValueError, match="belongs to a prediction column"):
+        create_annotation_column(sdata_blobs, TABLE_NAME, "cd8_pred", "CD8+")
+    assert "cd8_pred" not in sdata_blobs[TABLE_NAME].obs
+
+
+@pytest.mark.parametrize(
+    ("column_name", "first_class", "message"),
+    [
+        ("", "CD8+", "A column name cannot be empty"),
+        ("   ", "CD8+", "A column name cannot be empty"),
+        (" cd8", "CD8+", "A column name cannot start or end with whitespace"),
+        ("cd8", "", "A class name cannot be empty"),
+        ("cd8", "CD8+ ", "A class name cannot start or end with whitespace"),
+    ],
+)
+def test_create_annotation_column_refuses_empty_or_padded_names(
+    sdata_blobs: SpatialData,
+    column_name: str,
+    first_class: str,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        create_annotation_column(sdata_blobs, TABLE_NAME, column_name, first_class)
+    assert list(sdata_blobs[TABLE_NAME].obs.columns) == ["instance_id", "region"]
+
+
+def test_create_annotation_column_refuses_a_class_that_is_not_a_string(sdata_blobs: SpatialData) -> None:
+    with pytest.raises(TypeError, match="A class name must be a string"):
+        create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", 1)  # type: ignore[arg-type]
+
+
+def test_add_annotation_class_appends_a_class_and_a_color(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"}, colors=["#123456"])
+
+    state_change = add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "other")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=True)
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+", "other"]
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+"}
+    assert _colors(sdata_blobs, "cd8") == ["#123456", GODSNOT_102[0]]
+
+
+def test_add_annotation_class_gives_a_column_without_classes_its_first_class(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", pd.Index([], dtype="int64"))
+
+    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+"]
+    assert _colors(sdata_blobs, "cd8") == default_categorical_colors(1)
+
+
+def test_add_annotation_class_after_a_removal_takes_the_free_color(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["a", "b", "c"], colors=default_categorical_colors(3))
+    remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "b")
+
+    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "d")
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["a", "c", "d"]
+    assert _colors(sdata_blobs, "cd8") == [GODSNOT_102[0], GODSNOT_102[2], GODSNOT_102[1]]
+
+
+def test_add_annotation_class_refuses_a_class_the_column_has(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(ValueError, match='already has a class "CD8\\+"'):
+        add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+
+
+def test_add_annotation_class_refuses_a_column_with_integer_classes(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, USER_CLASS_COLUMN, [1])
+
+    with pytest.raises(ValueError, match="its class 1 is not a name"):
+        add_annotation_class(sdata_blobs, TABLE_NAME, USER_CLASS_COLUMN, "CD8+")
+    assert list(sdata_blobs[TABLE_NAME].obs[USER_CLASS_COLUMN].cat.categories) == [1]
+
+
+def test_remove_annotation_class_without_rows_keeps_the_annotations(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "unsure", "other"], values_at={0: "CD8+", 2: "other"})
+
+    state_change = remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "unsure")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=True)
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+", "other"]
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+", 2: "other"}
+    assert _colors(sdata_blobs, "cd8") == [GODSNOT_102[0], GODSNOT_102[2]]
+
+
+def test_remove_annotation_class_clears_the_rows_that_have_it(sdata_blobs: SpatialData) -> None:
+    _put_column(
+        sdata_blobs,
+        "cd8",
+        ["CD8+", "other"],
+        values_at={0: "CD8+", 1: "CD8+", 2: "other"},
+        colors=["#111111", "#222222"],
+    )
+
+    remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["other"]
+    assert _annotated(sdata_blobs, "cd8") == {2: "other"}
+    assert _colors(sdata_blobs, "cd8") == ["#222222"]
+
+
+def test_remove_annotation_class_can_remove_the_last_class(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"})
+
+    remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == []
+    assert _annotated(sdata_blobs, "cd8") == {}
+    assert _colors(sdata_blobs, "cd8") == []
+    assert get_annotation_column_names(sdata_blobs, TABLE_NAME) == ["cd8"]
+
+
+def test_remove_annotation_class_refuses_a_class_the_column_does_not_have(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(ValueError, match='has no class "other"'):
+        remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "other")
+
+
+def test_rename_annotation_class_keeps_place_color_and_rows(sdata_blobs: SpatialData) -> None:
+    _put_column(
+        sdata_blobs,
+        "cd8",
+        ["CD8+", "other"],
+        values_at={0: "CD8+", 1: "other"},
+        colors=["#111111", "#222222"],
+    )
+
+    state_change = rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+", "CD8 positive")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=False)
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8 positive", "other"]
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8 positive", 1: "other"}
+    assert _colors(sdata_blobs, "cd8") == ["#111111", "#222222"]
+
+
+def test_rename_annotation_class_to_its_own_name_changes_nothing(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"}, colors=["#111111"])
+
+    state_change = rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+", "CD8+")
+
+    assert state_change == AnnotationStateChange(annotation_changed=False, palette_changed=False)
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+"}
+
+
+def test_rename_annotation_class_refuses_a_name_in_use(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "other"], values_at={0: "CD8+", 1: "other"})
+
+    with pytest.raises(ValueError, match='already has a class "other"'):
+        rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+", "other")
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+", 1: "other"}
+
+
+@pytest.mark.parametrize(
+    ("class_name", "new_class_name", "error", "message"),
+    [
+        ("missing", "x", ValueError, 'has no class "missing"'),
+        ("CD8+", "", ValueError, "A class name cannot be empty"),
+        ("CD8+", " CD8", ValueError, "A class name cannot start or end with whitespace"),
+        ("CD8+", 2, TypeError, "A class name must be a string"),
+    ],
+)
+def test_rename_annotation_class_refuses_invalid_names(
+    sdata_blobs: SpatialData,
+    class_name: str,
+    new_class_name: object,
+    error: type[Exception],
+    message: str,
+) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(error, match=message):
+        rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", class_name, new_class_name)  # type: ignore[arg-type]
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+"]
+
+
+def test_rename_annotation_class_replaces_colors_that_do_not_line_up(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "other"], colors=["#111111"])
+
+    state_change = rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "other", "rest")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=True)
+    assert _colors(sdata_blobs, "cd8") == default_categorical_colors(2)
+
+
+def test_set_annotation_class_for_rows_assigns_and_clears_classes(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "other"], values_at={0: "CD8+"}, colors=["#111111", "#222222"])
+
+    assigned = set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", _rows_at(sdata_blobs, 1, 2), "other")
+    cleared = set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", _rows_at(sdata_blobs, 0), None)
+
+    assert assigned == AnnotationStateChange(annotation_changed=True, palette_changed=False)
+    assert cleared == AnnotationStateChange(annotation_changed=True, palette_changed=False)
+    assert _annotated(sdata_blobs, "cd8") == {1: "other", 2: "other"}
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+", "other"]
+    assert _colors(sdata_blobs, "cd8") == ["#111111", "#222222"]
+
+
+@pytest.mark.parametrize(
+    ("positions", "class_name"),
+    [
+        ((), "CD8+"),
+        ((0,), "CD8+"),
+        ((1,), None),
+    ],
+)
+def test_set_annotation_class_for_rows_without_effect_changes_nothing(
+    sdata_blobs: SpatialData,
+    positions: tuple[int, ...],
+    class_name: str | None,
+) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"}, colors=["#111111"])
+
+    state_change = set_annotation_class_for_rows(
+        sdata_blobs,
+        TABLE_NAME,
+        "cd8",
+        _rows_at(sdata_blobs, *positions),
+        class_name,
+    )
+
+    assert state_change == AnnotationStateChange(annotation_changed=False, palette_changed=False)
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+"}
+
+
+def test_set_annotation_class_for_rows_refuses_a_class_the_column_does_not_have(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(ValueError, match='has no class "other"'):
+        set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", _rows_at(sdata_blobs, 0), "other")
+    assert _annotated(sdata_blobs, "cd8") == {}
+
+
+def test_set_annotation_class_for_rows_replaces_colors_that_do_not_line_up(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], colors=["#111111", "#222222"])
+
+    state_change = set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", _rows_at(sdata_blobs, 3), "CD8+")
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=True)
+    assert _colors(sdata_blobs, "cd8") == default_categorical_colors(1)
+
+
+def test_set_annotation_class_for_rows_refuses_a_row_mask_that_is_not_a_series(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(TypeError, match="`rows` must be a boolean pandas Series"):
+        set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", [True], "CD8+")  # type: ignore[arg-type]

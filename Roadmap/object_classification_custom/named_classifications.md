@@ -2,7 +2,8 @@
 
 Status: data model and widget agreed, with renaming and removing a class. The
 widget's layout was agreed from the Object Classification mockups, step 3 of
-[`ui/ui_cleanup.md`](../ui/ui_cleanup.md).
+[`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 and 2 of the
+[order of the work](#order-of-the-work) are done.
 
 ## Goal
 
@@ -72,15 +73,22 @@ For an annotation column `cd8`:
   column. The categories hold the class list, so a class can exist before an
   object has it. An unlabeled row stays missing (`pd.NA`). scikit-learn trains
   on string labels as they are.
+- **New names** of columns and classes cannot be empty or start or end with
+  whitespace; the widget trims what the user types before it passes it on.
+- **An object gets a class the column has.** A class is added to the list
+  first, then given to objects; assigning a name the column does not have is
+  refused.
 - **The prediction column has the annotation column's classes.** Each
   training gives the prediction column exactly the categories the annotation
   column has at that moment, in the same order. Today
   `_update_table_prediction_state(...)` keeps every category the prediction
   column ever had; a removed class would then stay in it for good.
 - **Colours.** The annotation column's colours line up with its categories. A
-  new class gets the next default colour, as now, and as Spatial Query does
-  for its columns. A prediction takes the colour its class has in the
-  annotation column, so the two columns' colours line up one to one.
+  new class gets the first default colour that no other class of the column
+  has. Today a new class gets the default colour of its position; after a
+  class is removed, that colour can be one another class already has. A
+  prediction takes the colour its class has in the annotation column, so the
+  two columns' colours line up one to one.
 - **Which columns can be the annotation column:** a categorical column whose
   categories are strings, or that has no categories yet; not the region or
   instance column; and not a prediction column, that is, a column with a
@@ -141,6 +149,8 @@ A clean break, without migration:
   in place of the three fixed names.
 - Object Classification marks its model stale when its annotation column
   changes, from either widget, as it does now for `user_class`.
+- A value typed in Spatial Query gets its colour by the same rule as a class
+  added in Object Classification: the first default colour not in use.
 
 ## The Widget
 
@@ -177,16 +187,30 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
 
 1. Mockups of Object Classification with the new fields (step 3 of the UI
    cleanup). Done.
-2. Core: the annotation column and class names
-   (`set_user_class_for_rows(...)` and its validation), and removing and
-   renaming a class.
+2. Core: the annotation column and class names, and removing and renaming a
+   class. Done:
+   - The new functions sit next to `set_user_class_for_rows(...)` in
+     `core/object_classification/annotation.py`. The widget keeps the old
+     function and the integer `user_class` until step 6, so it keeps working.
+   - Renaming changes the annotation column only. The prediction column
+     follows in step 3: until the config entry records the annotation column,
+     nothing links the two columns.
+   - `CLASSIFIER_CONFIG_KEY` moved to `core/object_classification/columns.py`.
+     The annotation module needs it to recognise a prediction column, and
+     importing it from the classifier module, which imports the annotation
+     module, would be an import cycle.
 3. Core: the derived prediction columns, with the annotation column's
    classes, string classes and colours by class name
    (`_update_table_prediction_state(...)`,
-   `validate_object_classification_table_state(...)`) and the config entry.
+   `validate_object_classification_table_state(...)`) and the config entry,
+   which records the annotation column. Renaming a class also renames it in
+   the prediction column. The rule `f"{column}_pred"` goes in `columns.py`.
 4. The export bundle, version 3, and the headless entry points.
-5. Spatial Query: the special case and the reserved names.
-6. The widget, in small steps, with the cleanup items of step 3.
+5. Spatial Query: the special case and the reserved names, and colours of
+   typed values by the rule of the annotation columns.
+6. The widget, in small steps, with the cleanup items of step 3. It moves to
+   the new annotation functions; `set_user_class_for_rows(...)` and
+   `USER_CLASS_COLUMN` are then removed.
 7. Docs: `docs/development/classifier.md`,
    `docs/development/labels_coloring.md`, the README and the notebooks.
 

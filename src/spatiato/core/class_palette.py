@@ -235,6 +235,24 @@ def extend_categorical_palette(
     return colors
 
 
+def next_unused_default_color(colors: Sequence[str]) -> str:
+    """Return the first default color that is not in `colors`.
+
+    Colors are compared by value, so "#ffff00" and "#FFFF00FF" are the same
+    color. When every default color is in `colors`, return the default color
+    of the next position, `default_labeled_class_color(len(colors) + 1)`.
+
+    A new class gets this color rather than the default color of its
+    position: after a class is removed, that color can belong to another
+    class.
+    """
+    used_colors = {to_rgba(color) for color in colors}
+    for color in GODSNOT_102:
+        if to_rgba(color) not in used_colors:
+            return color
+    return default_labeled_class_color(len(colors) + 1)
+
+
 def _is_valid_color(value: str) -> bool:
     try:
         to_rgba(value)

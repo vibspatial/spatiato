@@ -26,6 +26,7 @@ from spatiato.core.feature_matrix_metadata import (
 )
 from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier_export import ClassifierExportBundle
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
 from spatiato.core.spatialdata import get_table, get_table_metadata
 from spatiato.core.table_matrix import read_matrix_rows
 from spatiato.core.validation import normalize_spatialdata_dataframe_column_name
@@ -59,7 +60,6 @@ def prediction_confidence_column(pred_class_column: str) -> str:
 PRED_CLASS_COLUMN = "pred_class"
 PRED_CLASS_COLORS_KEY = f"{PRED_CLASS_COLUMN}_colors"
 PRED_CONFIDENCE_COLUMN = prediction_confidence_column(PRED_CLASS_COLUMN)
-CLASSIFIER_CONFIG_KEY = "classifier_config"
 ClassifierConfigSource = Literal["widget", "apply_classifier"]
 
 
