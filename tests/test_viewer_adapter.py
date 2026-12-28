@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -9,9 +9,12 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _napari_fakes import ActiveLayerSelection, EventEmitter
+from loguru import logger
 from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
 from napari.layers import Image, Labels, Points, Shapes
+from napari.utils._proxies import PublicOnlyProxy
 from napari.utils.colormaps import CyclicLabelColormap
 from shapely.geometry import LineString, Point, Polygon
 from spatialdata.models import PointsModel, ShapesModel, TableModel
@@ -46,31 +49,15 @@ from spatiato.viewer.shapes_styling import (
 )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self, layers: list[object] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def insert(self, index: int, layer: object) -> None:
         # As napari's layer list, emit `inserted` and make the inserted layer
@@ -123,11 +110,6 @@ class UniqueNameDummyViewer(DummyViewer):
                     candidate_name = f"{name} [{suffix}]"
                 layer.name = candidate_name
         return super().add_layer(layer)
-
-
-class UnsupportedViewer:
-    def __init__(self) -> None:
-        self.layers = None
 
 
 class ShapesSpatialDataWithTables(SimpleNamespace):
@@ -780,28 +762,201 @@ def test_viewer_adapter_activate_layer_selects_only_matching_layer() -> None:
     assert viewer.layers.selection.active is image_layer
 
 
-def test_viewer_adapter_emits_active_layer_changed_on_activation() -> None:
-    image_layer = make_image_layer(name="image")
-    viewer = DummyViewer([image_layer])
+def test_viewer_adapter_reports_napari_active_layer_whoever_changes_it() -> None:
+    viewer = ViewerModel()
+    first_layer = Image(np.zeros((4, 4)), name="first")
+    second_layer = Image(np.zeros((4, 4)), name="second")
+    viewer.add_layer(first_layer)
+    viewer.add_layer(second_layer)
     adapter = ViewerAdapter(viewer)
     active_layers: list[object] = []
-
     adapter.active_layer_changed.connect(active_layers.append)
 
-    adapter.activate_layer(image_layer)
+    # napari can report an empty selection on the way from one layer to the
+    # next, so check the last report.
+    assert adapter.activate_layer(first_layer) is True
+    assert active_layers[-1] is first_layer
 
-    assert active_layers == [image_layer]
+    # napari reports only a change: activating the active layer again reports nothing.
+    active_layers.clear()
+    adapter.activate_layer(first_layer)
+    assert active_layers == []
+
+    # A layer made active in napari's layer list is reported too.
+    viewer.layers.selection.active = second_layer
+    assert active_layers[-1] is second_layer
+
+    viewer.layers.selection.clear()
+    assert active_layers[-1] is None
 
 
-def test_viewer_adapter_ensure_labels_loaded_rejects_unsupported_viewer(sdata_blobs) -> None:
-    adapter = ViewerAdapter(UnsupportedViewer())
+def test_viewer_adapter_reports_the_active_layer_inside_napari_plugin_proxy() -> None:
+    viewer = ViewerModel()
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    viewer.layers.selection.active = None
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer))
+    active_layers: list[object] = []
+    adapter.active_layer_changed.connect(active_layers.append)
 
+    viewer.layers.selection.active = image_layer
+
+    assert active_layers[-1] is image_layer
+
+
+def test_viewer_adapter_returns_the_active_layer_inside_napari_plugin_proxy() -> None:
+    viewer = ViewerModel()
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    # napari hands a plugin widget, and so the adapter, its viewer wrapped in a `PublicOnlyProxy`.
+    proxy = PublicOnlyProxy(viewer)
+    adapter = ViewerAdapter(proxy)
+
+    # Read through the proxy, the active layer is a proxy, which `is` does not match.
+    assert proxy.layers.selection.active is not image_layer
+    assert adapter.get_active_layer() is image_layer
+
+    viewer.layers.selection.active = None
+
+    assert adapter.get_active_layer() is None
+    assert ViewerAdapter().get_active_layer() is None
+
+
+def test_viewer_adapter_reports_an_unbound_layer_once_napari_has_finished_inserting_it(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[tuple[object, object]] = []
+    adapter.unbound_layer_inserted.connect(lambda layer: reports.append((layer, adapter.get_active_layer())))
+    layer = Shapes([], name="native")
+
+    viewer.add_layer(layer)
+
+    # napari makes the layer active only after its `inserted` event, so the report waits one turn.
+    assert reports == []
+    qtbot.waitUntil(lambda: reports != [])
+    qtbot.wait(10)
+    assert len(reports) == 1
+    reported_layer, active_layer = reports[0]
+    assert reported_layer is layer
+    assert active_layer is layer
+
+
+def test_viewer_adapter_reports_an_unbound_layer_inside_napari_plugin_proxy(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer))
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+    # The proxy wraps a napari `Shapes` layer read through it; the report carries the layer itself.
+    layer = Shapes([], name="native")
+
+    viewer.add_layer(layer)
+
+    qtbot.waitUntil(lambda: reports != [])
+    assert len(reports) == 1
+    assert reports[0] is layer
+
+
+def test_viewer_adapter_does_not_report_a_layer_it_loads(qtbot, sdata_blobs) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+
+    # The adapter adds the layer to the viewer before it registers it, in the same call.
+    result = adapter.ensure_shapes_loaded(sdata_blobs, "blobs_polygons", "global")
+    qtbot.wait(10)
+
+    assert result.created is True
+    assert reports == []
+
+
+def test_viewer_adapter_does_not_report_a_layer_removed_or_registered_before_the_next_turn(qtbot) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    reports: list[object] = []
+    adapter.unbound_layer_inserted.connect(reports.append)
+    removed_layer = Shapes([], name="removed")
+    registered_layer = Shapes([], name="registered")
+
+    viewer.add_layer(removed_layer)
+    viewer.layers.remove(removed_layer)
+    viewer.add_layer(registered_layer)
+    adapter.register_shapes_layer(registered_layer, shapes_name="registered")
+    qtbot.wait(10)
+
+    assert reports == []
+
+
+def test_viewer_adapter_is_layer_loaded_follows_the_viewer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="native")
+
+    assert adapter.is_layer_loaded(layer) is False
+    viewer.add_layer(layer)
+    assert adapter.is_layer_loaded(layer) is True
+    viewer.layers.remove(layer)
+    assert adapter.is_layer_loaded(layer) is False
+    assert ViewerAdapter().is_layer_loaded(layer) is False
+
+
+def test_viewer_adapter_removes_an_unbound_layer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    kept_layer = Shapes([], name="kept")
+    removed_layer = Shapes([], name="removed")
+    viewer.add_layer(kept_layer)
+    viewer.add_layer(removed_layer)
+
+    adapter.remove_unbound_layer(removed_layer)
+
+    assert list(viewer.layers) == [kept_layer]
+
+
+@pytest.fixture
+def adapter_log_messages() -> Iterator[list[tuple[str, str]]]:
+    """Collect the level and the message of each record the viewer adapter module logs, at every level."""
+    messages: list[tuple[str, str]] = []
+    sink_id = logger.add(
+        lambda message: messages.append((message.record["level"].name, message.record["message"])),
+        level="DEBUG",
+        filter=lambda record: record["name"] == adapter_module.__name__,
+    )
     try:
-        adapter.ensure_labels_loaded(sdata_blobs, "blobs_labels", "global")
-    except ValueError as error:
-        assert "does not expose napari-compatible layer APIs" in str(error)
-    else:  # pragma: no cover - defensive assertion
-        raise AssertionError("Expected ensure_labels_loaded to reject an unsupported viewer.")
+        yield messages
+    finally:
+        logger.remove(sink_id)
+
+
+def test_viewer_adapter_logs_a_removed_layer_without_a_binding_at_debug_level(
+    adapter_log_messages: list[tuple[str, str]],
+) -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="native_regions")
+    viewer.add_layer(layer)
+
+    # A layer without a binding, here one the user made in napari, is normal.
+    viewer.layers.remove(layer)
+
+    assert adapter.is_layer_loaded(layer) is False
+    assert adapter_log_messages == [
+        ("DEBUG", "Removed napari layer `native_regions` had no matching Spatiato layer binding.")
+    ]
+
+
+def test_viewer_adapter_refuses_to_remove_a_bound_layer() -> None:
+    viewer = ViewerModel()
+    adapter = ViewerAdapter(viewer)
+    layer = Shapes([], name="cells")
+    viewer.add_layer(layer)
+    binding = adapter.register_shapes_layer(layer, shapes_name="cells")
+
+    with pytest.raises(ValueError, match="has a Spatiato binding"):
+        adapter.remove_unbound_layer(layer)
+
+    assert list(viewer.layers) == [layer]
+    assert adapter.layer_bindings.get_binding(layer) is binding
 
 
 def test_viewer_adapter_finds_registered_labels_layer(sdata_blobs) -> None:
@@ -4294,12 +4449,15 @@ def test_viewer_adapter_rebuild_styled_shapes_layer_replaces_the_layer_in_its_pl
     assert layers_seen_on_signal == [[primary_layer, replacement_layer, score_layer]]
 
 
-def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer() -> (
-    None
-):
+@pytest.mark.parametrize("through_plugin_proxy", [False, True], ids=["napari-viewer", "plugin-proxy"])
+def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_reorders_nothing_in_a_napari_viewer(
+    through_plugin_proxy: bool,
+) -> None:
     sdata = make_colorable_shapes_sdata()
     viewer = ViewerModel()
-    adapter = ViewerAdapter(viewer)
+    # napari hands a plugin widget, and so the adapter, its viewer wrapped in a
+    # `PublicOnlyProxy`, which wraps every napari object read through it.
+    adapter = ViewerAdapter(PublicOnlyProxy(viewer) if through_plugin_proxy else viewer)
     cell_type_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="cell_type")
     score_spec = ShapeColumnColorSourceSpec(source_kind="shape_column", value_key="score")
     primary_layer = adapter.ensure_shapes_loaded(sdata, "cell_boundaries", "global").layer
@@ -4326,6 +4484,15 @@ def test_viewer_adapter_rebuild_styled_shapes_layer_keeps_the_active_layer_and_r
     assert list(viewer.layers) == [primary_layer, second, score_layer]
     assert viewer.layers.selection.active is second
     assert reorders == []
+
+    # The proxy wraps layers of napari's own classes, such as an image, but not
+    # Spatiato's shapes layers. Such a layer stays active too.
+    image_layer = Image(np.zeros((4, 4)))
+    viewer.add_layer(image_layer)
+    viewer.layers.selection.active = image_layer
+    adapter.rebuild_styled_shapes_layer(sdata, "cell_boundaries", "global", style_spec=cell_type_spec)
+
+    assert viewer.layers.selection.active is image_layer
 
 
 def test_viewer_adapter_rebuild_styled_shapes_layer_follows_a_change_to_points_and_records_no_fill() -> None:

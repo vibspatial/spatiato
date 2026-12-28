@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,12 +9,14 @@ import numpy as np
 import pandas as pd
 import pytest
 import zarr
+from _choice_input import choose
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from harpy.table._metadata import _FEATURE_MATRICES_KEY
 from matplotlib.colors import to_rgba
 from napari.layers import Image, Labels
 from napari.utils.colormaps import DirectLabelColormap
 from qtpy.QtCore import QObject, Signal
-from qtpy.QtWidgets import QCheckBox, QComboBox, QLabel, QScrollArea
+from qtpy.QtWidgets import QCheckBox, QLabel, QScrollArea
 from spatialdata import SpatialData, read_zarr
 from spatialdata.models import TableModel
 from spatialdata.transformations import get_transformation
@@ -55,6 +56,11 @@ from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, MAIN_ACTION_BUTTON_STYLESHEET
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.object_classification.controller import (
     CLASSIFIER_CONFIG_KEY,
     PRED_CLASS_COLORS_KEY,
@@ -64,7 +70,6 @@ from spatiato.widgets.object_classification.controller import (
 from spatiato.widgets.object_classification.widget import (
     ObjectClassificationWidget,
 )
-from spatiato.widgets.shared_styles import STATUS_CARD_PALETTE, WIDGET_MIN_WIDTH
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
 
@@ -108,31 +113,15 @@ def _spatial_query_annotation_event(
     )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self, layers: list[Labels] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: Labels) -> None:
-        self.selection.active = layer
 
 
 class DummyViewer:
@@ -181,6 +170,11 @@ class DummyViewer:
                     coordinate_system=coordinate_system if isinstance(coordinate_system, str) else None,
                 )
 
+    def add_layer(self, layer: Labels) -> Labels:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
+
 
 def make_viewer_with_shared_sdata(sdata: SpatialData, layers: list[Labels] | None = None) -> DummyViewer:
     viewer = DummyViewer(layers=layers, seed_shared_sdata=False)
@@ -189,11 +183,7 @@ def make_viewer_with_shared_sdata(sdata: SpatialData, layers: list[Labels] | Non
 
 
 def select_segmentation(widget: ObjectClassificationWidget, index: int = 0) -> None:
-    widget.segmentation_combo.setCurrentIndex(index)
-
-
-def _combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
+    choose(widget.segmentation_input, widget.segmentation_input.choices()[index])
 
 
 def _tooltip_text(widget: object) -> str:
@@ -412,6 +402,8 @@ def test_widget_can_be_instantiated(qtbot) -> None:
 
     scroll_area = widget.findChild(QScrollArea, "object_classification_scroll_area")
     assert scroll_area is not None
+    # The page keeps one width whether or not it scrolls.
+    assert scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert scroll_area.widgetResizable()
     assert widget is not None
     assert widget.findChild(QLabel, "object_classification_header_logo") is not None
@@ -433,16 +425,10 @@ def test_widget_can_be_instantiated(qtbot) -> None:
     assert widget._auto_train_enabled is False
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.retrain_button)))
     assert "No SpatialData Loaded" in widget.selection_status.text()
-    assert widget.coordinate_system_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
-    assert (
-        widget.segmentation_combo.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
-    assert widget.table_combo.sizeAdjustPolicy() == QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    assert widget.feature_matrix_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
+    assert isinstance(widget.coordinate_system_input, SearchableChoiceInput)
+    assert isinstance(widget.segmentation_input, SearchableChoiceInput)
+    assert isinstance(widget.table_input, SearchableChoiceInput)
+    assert isinstance(widget.feature_matrix_input, SearchableChoiceInput)
     assert widget.training_scope_combo.currentData() == classifier_module.DEFAULT_TRAINING_SCOPE
     assert widget.prediction_scope_combo.currentData() == classifier_module.DEFAULT_PREDICTION_SCOPE
 
@@ -484,15 +470,14 @@ def test_widget_refreshes_when_shared_sdata_changes(qtbot, sdata_blobs: SpatialD
 
     qtbot.addWidget(widget)
 
-    assert widget.segmentation_combo.count() == 0
+    assert len(widget.segmentation_input.choices()) == 0
     assert "No SpatialData Loaded" in widget.selection_status.text()
 
     app_state.set_sdata(sdata_blobs)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_combo.count() == 2
+    assert len(widget.segmentation_input.choices()) == 2
     assert widget.selected_segmentation_name is None
     assert widget.selected_spatialdata is sdata_blobs
     assert widget.selected_table_name is None
@@ -508,7 +493,7 @@ def test_widget_clears_when_shared_sdata_is_cleared(qtbot, sdata_blobs: SpatialD
 
     qtbot.addWidget(widget)
 
-    assert widget.segmentation_combo.count() == 2
+    assert len(widget.segmentation_input.choices()) == 2
 
     app_state.clear_sdata(discard_current=True)
 
@@ -517,14 +502,14 @@ def test_widget_clears_when_shared_sdata_is_cleared(qtbot, sdata_blobs: SpatialD
     assert widget.selected_spatialdata is None
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
-    assert widget.coordinate_system_combo.count() == 0
-    assert not widget.coordinate_system_combo.isEnabled()
-    assert widget.segmentation_combo.count() == 0
-    assert not widget.segmentation_combo.isEnabled()
-    assert widget.table_combo.count() == 0
-    assert not widget.table_combo.isEnabled()
-    assert widget.feature_matrix_combo.count() == 0
-    assert not widget.feature_matrix_combo.isEnabled()
+    assert widget.coordinate_system_input.choices() == ()
+    assert not widget.coordinate_system_input.isEnabled()
+    assert len(widget.segmentation_input.choices()) == 0
+    assert not widget.segmentation_input.isEnabled()
+    assert len(widget.table_input.choices()) == 0
+    assert not widget.table_input.isEnabled()
+    assert len(widget.feature_matrix_input.choices()) == 0
+    assert not widget.feature_matrix_input.isEnabled()
     assert "No SpatialData Loaded" in widget.selection_status.text()
 
 
@@ -535,16 +520,15 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_combo.count() == 2
-    assert [widget.segmentation_combo.itemText(index) for index in range(widget.segmentation_combo.count())] == [
+    assert len(widget.segmentation_input.choices()) == 2
+    assert list(widget.segmentation_input.choices()) == [
         "blobs_labels",
         "blobs_multiscale_labels",
     ]
-    assert widget.table_combo.count() == 0
-    assert widget.feature_matrix_combo.count() == 0
+    assert len(widget.table_input.choices()) == 0
+    assert len(widget.feature_matrix_input.choices()) == 0
     assert widget.color_by_combo.count() == 3
     assert [widget.color_by_combo.itemText(index) for index in range(widget.color_by_combo.count())] == [
         "user_class",
@@ -560,9 +544,12 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     assert "adata" not in layer.metadata
     assert widget.selected_instance_id is None
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.retrain_button)))
-    assert widget.retrain_button.text() == "Train Classifier"
-    assert widget.persistence_controls.write_button.text() == "Write Table State"
-    assert widget.persistence_controls.reload_button.text() == "Reload Table State"
+    assert widget.retrain_button.text() == "Train classifier"
+    assert widget.retrain_button.styleSheet() == MAIN_ACTION_BUTTON_STYLESHEET
+    assert widget.persistence_controls.write_button.text() == "Write table state"
+    assert widget.persistence_controls.reload_button.text() == "Reload table state"
+    assert widget.persistence_controls.write_button.styleSheet() == ACTION_BUTTON_STYLESHEET
+    assert widget.persistence_controls.reload_button.styleSheet() == ACTION_BUTTON_STYLESHEET
     assert not widget.persistence_controls.write_button.isEnabled()
     assert not widget.persistence_controls.reload_button.isEnabled()
     assert not widget.retrain_button.isEnabled()
@@ -585,11 +572,10 @@ def test_widget_populates_segmentation_choices_from_shared_sdata_without_loaded_
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_combo.count() == 2
-    assert [widget.segmentation_combo.itemText(index) for index in range(widget.segmentation_combo.count())] == [
+    assert len(widget.segmentation_input.choices()) == 2
+    assert list(widget.segmentation_input.choices()) == [
         "blobs_labels",
         "blobs_multiscale_labels",
     ]
@@ -631,29 +617,21 @@ def test_widget_filters_segmentation_choices_by_selected_coordinate_system(
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.coordinate_system_combo.count() == 2
-    assert [
-        widget.coordinate_system_combo.itemText(index) for index in range(widget.coordinate_system_combo.count())
-    ] == [
-        "cells",
-        "global",
-    ]
+    assert widget.coordinate_system_input.choices() == ("cells", "global")
     assert widget.selected_coordinate_system == "cells"
-    assert widget.segmentation_combo.count() == 1
-    assert widget.segmentation_combo.itemText(0) == "blobs_multiscale_labels"
+    assert widget.segmentation_input.choices() == ("blobs_multiscale_labels",)
     assert widget.selected_segmentation_name is None
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed) as blocker:
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "global")
 
     assert blocker.args[0].previous_coordinate_system == "cells"
     assert blocker.args[0].coordinate_system == "global"
     assert blocker.args[0].source == "object_classification_widget"
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_combo.count() == 1
-    assert widget.segmentation_combo.itemText(0) == "blobs_labels"
+    assert widget.segmentation_input.choices() == ("blobs_labels",)
     assert widget.selected_segmentation_name is None
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
@@ -693,17 +671,17 @@ def test_widget_coordinate_system_change_updates_viewer_widget(qtbot, monkeypatc
     qtbot.addWidget(viewer_widget)
     qtbot.addWidget(object_widget)
 
-    assert viewer_widget.coordinate_system_combo.currentText() == "global"
-    assert object_widget.coordinate_system_combo.currentText() == "global"
+    assert viewer_widget.coordinate_system_input.value() == "global"
+    assert object_widget.coordinate_system_input.value() == "global"
 
     with qtbot.waitSignal(app_state.coordinate_system_changed) as blocker:
-        object_widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(object_widget.coordinate_system_input, "local")
 
     assert blocker.args[0].previous_coordinate_system == "global"
     assert blocker.args[0].coordinate_system == "local"
     assert blocker.args[0].source == "object_classification_widget"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
 
 
 def test_shared_coordinate_system_switch_prunes_registered_layers_and_keeps_external_layers(qtbot, monkeypatch) -> None:
@@ -760,11 +738,11 @@ def test_shared_coordinate_system_switch_prunes_registered_layers_and_keeps_exte
     )
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        viewer_widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(viewer_widget.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "local"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
     assert list(viewer.layers) == [local_image, external_image, local_labels, external_labels]
     assert app_state.viewer_adapter.layer_bindings.get_binding(global_image) is None
     assert app_state.viewer_adapter.layer_bindings.get_binding(global_labels) is None
@@ -826,7 +804,7 @@ def test_widget_clears_selected_segmentation_on_coordinate_system_change_even_wh
     assert viewer.layers.selection.active is global_layer
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.selected_coordinate_system == "local"
     assert widget.selected_segmentation_name is None
@@ -882,7 +860,7 @@ def test_widget_unbinds_when_selected_segmentation_is_not_valid_in_new_coordinat
     assert widget._annotation_controller.labels_layer is global_layer
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.selected_coordinate_system == "local"
     assert widget.selected_segmentation_name is None
@@ -951,7 +929,7 @@ def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_ne
     assert not widget.class_spinbox.isEnabled()
     assert not widget.apply_class_button.isEnabled()
     assert not widget.clear_class_button.isEnabled()
-    assert not widget.feature_matrix_combo.isEnabled()
+    assert not widget.feature_matrix_input.isEnabled()
     assert not widget.register_feature_matrix_button.isEnabled()
     assert not widget.color_by_combo.isEnabled()
     assert not widget.auto_train_checkbox.isEnabled()
@@ -983,16 +961,15 @@ def test_widget_auto_loads_selected_segmentation_when_shared_sdata_is_set(qtbot,
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    assert widget.segmentation_combo.count() == 0
+    assert len(widget.segmentation_input.choices()) == 0
 
     app_state.set_sdata(sdata_blobs)
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.selected_coordinate_system == "global"
-    assert widget.segmentation_combo.count() == 2
+    assert len(widget.segmentation_input.choices()) == 2
     assert len(viewer.layers) == 0
-    assert widget.table_combo.count() == 0
-    assert widget.feature_matrix_combo.count() == 0
+    assert len(widget.table_input.choices()) == 0
+    assert len(widget.feature_matrix_input.choices()) == 0
     assert widget.selected_segmentation_name is None
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
@@ -1006,14 +983,14 @@ def test_widget_updates_table_dropdown_when_segmentation_changes(qtbot, sdata_bl
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
-    assert widget.table_combo.count() == 0
-    assert not widget.table_combo.isEnabled()
+    assert len(widget.table_input.choices()) == 0
+    assert not widget.table_input.isEnabled()
     assert widget.selected_table_name is None
-    assert widget.feature_matrix_combo.count() == 0
-    assert not widget.feature_matrix_combo.isEnabled()
+    assert len(widget.feature_matrix_input.choices()) == 0
+    assert not widget.feature_matrix_input.isEnabled()
     assert widget.selected_feature_key is None
 
 
@@ -1034,7 +1011,7 @@ def test_widget_warns_when_loaded_segmentation_has_no_annotation_table(qtbot, sd
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
     assert widget.selected_table_name is None
@@ -1075,7 +1052,7 @@ def test_widget_updates_selected_feature_key_when_feature_matrix_changes(qtbot, 
 
     widget._classifier_controller.bind = record_bind  # type: ignore[method-assign]
 
-    widget.feature_matrix_combo.setCurrentIndex(1)
+    choose(widget.feature_matrix_input, "features_2")
 
     assert widget.selected_feature_key == "features_2"
     assert bind_calls == [("selected_segmentation_only", classifier_module.DEFAULT_PREDICTION_SCOPE)]
@@ -1149,6 +1126,7 @@ def test_widget_disables_retrain_button_for_unregistered_feature_matrix_metadata
     assert widget.retrain_button.isEnabled() is False
     assert "Register feature metadata" in _tooltip_text(widget.retrain_button)
     assert "Register feature metadata" in widget.classifier_preparation_status.text()
+    assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.classifier_preparation_status.styleSheet()
 
     widget.auto_train_checkbox.setChecked(True)
     layer.selected_label = 5
@@ -1334,7 +1312,7 @@ def test_widget_feature_matrix_registration_button_warns_for_invalid_matrix(
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    widget.feature_matrix_combo.setCurrentIndex(widget.feature_matrix_combo.findData("bad_features"))
+    choose(widget.feature_matrix_input, "bad_features")
 
     assert widget.selected_feature_key == "bad_features"
     assert widget.register_feature_matrix_button.isEnabled() is False
@@ -1490,9 +1468,8 @@ def test_widget_shows_classifier_preparation_hidden_write_notice_for_table_wide_
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    table_index = widget.table_combo.findData("table_multi")
-    assert table_index >= 0
-    widget.table_combo.setCurrentIndex(table_index)
+    assert "table_multi" in widget.table_input.choices()
+    choose(widget.table_input, "table_multi")
 
     widget.prediction_scope_combo.setCurrentIndex(widget.prediction_scope_combo.findData("all"))
 
@@ -1571,6 +1548,8 @@ def test_widget_disables_retrain_button_when_preparation_is_not_trainable(qtbot,
     assert not widget.retrain_button.isEnabled()
     assert "Need at least two labeled classes" in widget.classifier_preparation_status.text()
     assert "Need at least two labeled classes" in tooltip
+    # Labeling a second class is the next step, not a problem with the input.
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.classifier_preparation_status.styleSheet()
 
 
 def test_widget_refreshes_feature_matrix_selector_when_first_key_is_written(qtbot, sdata_blobs: SpatialData) -> None:
@@ -1603,7 +1582,7 @@ def test_widget_refreshes_feature_matrix_selector_when_first_key_is_written(qtbo
         )
     )
 
-    assert widget.feature_matrix_combo.count() == 1
+    assert len(widget.feature_matrix_input.choices()) == 1
     assert widget.selected_feature_key == "features_new"
     assert widget.persistence_controls.controller.has_unsynced_table_changes is True
     assert mark_dirty_reasons == ["the feature matrix changed"]
@@ -1669,9 +1648,7 @@ def test_widget_ignores_feature_matrix_writes_for_other_tables(qtbot, sdata_blob
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    previous_items = [
-        widget.feature_matrix_combo.itemText(index) for index in range(widget.feature_matrix_combo.count())
-    ]
+    previous_items = list(widget.feature_matrix_input.choices())
 
     app_state.record_table_mutation(
         _feature_table_event(
@@ -1681,9 +1658,7 @@ def test_widget_ignores_feature_matrix_writes_for_other_tables(qtbot, sdata_blob
         )
     )
 
-    assert [
-        widget.feature_matrix_combo.itemText(index) for index in range(widget.feature_matrix_combo.count())
-    ] == previous_items
+    assert list(widget.feature_matrix_input.choices()) == previous_items
     assert widget.selected_feature_key == "features_1"
     assert widget.persistence_controls.controller.has_unsynced_table_changes is False
 
@@ -1695,13 +1670,13 @@ def test_widget_ignores_non_feature_matrix_write_events(qtbot, sdata_blobs: Spat
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    previous_table_items = _combo_texts(widget.table_combo)
-    previous_feature_items = _combo_texts(widget.feature_matrix_combo)
+    previous_table_items = list(widget.table_input.choices())
+    previous_feature_items = list(widget.feature_matrix_input.choices())
 
     widget._on_table_state_changed(object())
 
-    assert _combo_texts(widget.table_combo) == previous_table_items
-    assert _combo_texts(widget.feature_matrix_combo) == previous_feature_items
+    assert list(widget.table_input.choices()) == previous_table_items
+    assert list(widget.feature_matrix_input.choices()) == previous_feature_items
     assert widget.selected_table_name == "table"
     assert widget.selected_feature_key == "features_1"
 
@@ -1718,8 +1693,8 @@ def test_widget_ignores_feature_matrix_writes_for_other_sdata(
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    previous_table_items = _combo_texts(widget.table_combo)
-    previous_feature_items = _combo_texts(widget.feature_matrix_combo)
+    previous_table_items = list(widget.table_input.choices())
+    previous_feature_items = list(widget.feature_matrix_input.choices())
 
     app_state.record_table_mutation(
         _feature_table_event(
@@ -1729,8 +1704,8 @@ def test_widget_ignores_feature_matrix_writes_for_other_sdata(
         )
     )
 
-    assert _combo_texts(widget.table_combo) == previous_table_items
-    assert _combo_texts(widget.feature_matrix_combo) == previous_feature_items
+    assert list(widget.table_input.choices()) == previous_table_items
+    assert list(widget.feature_matrix_input.choices()) == previous_feature_items
     assert widget.selected_table_name == "table"
     assert widget.selected_feature_key == "features_1"
 
@@ -1899,7 +1874,7 @@ def test_widget_refreshes_persistence_for_any_selected_table_event(
     source: str,
     paths: frozenset[TableComponentPath],
 ) -> None:
-    """Keep Write Table State synchronized for every selected-table mutation.
+    """Keep Write table state synchronized for every selected-table mutation.
 
     Persistence readiness is table-wide, so domain-specific event filtering
     must not hide changes produced by other spatiato widgets or components.
@@ -1980,7 +1955,7 @@ def test_widget_disables_write_when_shared_table_event_cleans_selected_table(
     backed_sdata_blobs: SpatialData,
     clean_transition: str,
 ) -> None:
-    """Disable Write Table State after persistence or reload cleans the shared manifest."""
+    """Disable Write table state after persistence or reload cleans the shared manifest."""
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
     app_state = get_or_create_app_state(viewer)
@@ -2029,7 +2004,7 @@ def test_widget_discovers_new_feature_matrix_table_without_stealing_existing_sel
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    previous_feature_items = _combo_texts(widget.feature_matrix_combo)
+    previous_feature_items = list(widget.feature_matrix_input.choices())
     _add_feature_table_for_labels(
         sdata_blobs,
         table_name="new_table",
@@ -2045,9 +2020,9 @@ def test_widget_discovers_new_feature_matrix_table_without_stealing_existing_sel
         )
     )
 
-    assert _combo_texts(widget.table_combo) == ["new_table", "table"]
+    assert list(widget.table_input.choices()) == ["new_table", "table"]
     assert widget.selected_table_name == "table"
-    assert _combo_texts(widget.feature_matrix_combo) == previous_feature_items
+    assert list(widget.feature_matrix_input.choices()) == previous_feature_items
     assert widget.selected_feature_key == "features_1"
     assert widget.persistence_controls.controller.has_unsynced_table_changes is False
 
@@ -2062,7 +2037,7 @@ def test_widget_auto_selects_new_feature_matrix_table_when_no_table_was_availabl
     app_state = get_or_create_app_state(viewer)
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
     mark_dirty_reasons: list[str | None] = []
     monkeypatch.setattr(
         widget._classifier_controller,
@@ -2072,7 +2047,7 @@ def test_widget_auto_selects_new_feature_matrix_table_when_no_table_was_availabl
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
     assert widget.selected_table_name is None
-    assert widget.table_combo.count() == 0
+    assert len(widget.table_input.choices()) == 0
 
     _add_feature_table_for_labels(
         sdata_blobs,
@@ -2088,7 +2063,7 @@ def test_widget_auto_selects_new_feature_matrix_table_when_no_table_was_availabl
         )
     )
 
-    assert _combo_texts(widget.table_combo) == ["new_table"]
+    assert list(widget.table_input.choices()) == ["new_table"]
     assert widget.selected_table_name == "new_table"
     assert widget.selected_feature_key == "features_new"
     assert widget.persistence_controls.controller.has_unsynced_table_changes is True
@@ -2105,7 +2080,7 @@ def test_widget_does_not_report_a_model_for_a_table_created_by_feature_extractio
     app_state = get_or_create_app_state(viewer)
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
     assert widget.selected_table_name is None
@@ -2221,7 +2196,7 @@ def test_widget_auto_loads_selected_segmentation_when_it_is_not_yet_loaded(qtbot
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
     layer.selected_label = 9
 
     assert widget.selected_segmentation_name == "blobs_multiscale_labels"
@@ -2252,7 +2227,7 @@ def test_widget_clears_selected_segmentation_after_manual_layer_removal(qtbot, s
     viewer.layers.selection.active = None
     viewer.layers.events.removed.emit(layer)
 
-    assert widget.segmentation_combo.currentIndex() == -1
+    assert widget.segmentation_input.value() is None
     assert widget.selected_segmentation_name is None
     assert len(viewer.layers) == 0
     assert widget._annotation_controller.labels_layer is None
@@ -2269,7 +2244,7 @@ def test_widget_ignores_unrelated_labels_layer_removal(qtbot, monkeypatch, sdata
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
 
-    widget.segmentation_combo.setCurrentIndex(1)
+    select_segmentation(widget, 1)
     selected_layer = viewer.layers[-1]
 
     bind_calls: list[str | None] = []
@@ -2301,10 +2276,9 @@ def test_widget_handles_tables_without_obsm_entries(qtbot, sdata_blobs: SpatialD
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    assert widget.table_combo.count() == 1
-    assert widget.table_combo.itemText(0) == "table"
-    assert widget.feature_matrix_combo.count() == 0
-    assert not widget.feature_matrix_combo.isEnabled()
+    assert widget.table_input.choices() == ("table",)
+    assert len(widget.feature_matrix_input.choices()) == 0
+    assert not widget.feature_matrix_input.isEnabled()
     assert widget.selected_table_name == "table"
     assert widget.selected_feature_key is None
     assert not widget.warning_status.isHidden()
@@ -3192,10 +3166,7 @@ def test_widget_reloads_table_state_from_backed_zarr(qtbot, backed_sdata_blobs: 
     assert list(table.obs[USER_CLASS_COLUMN].cat.categories) == [7]
     assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [7]
     assert "disk_features" in table.obsm
-    feature_matrix_items = [
-        widget.feature_matrix_combo.itemText(index) for index in range(widget.feature_matrix_combo.count())
-    ]
-    assert feature_matrix_items == ["disk_features", "features_1", "features_2"]
+    assert widget.feature_matrix_input.choices() == ("disk_features", "features_1", "features_2")
     assert widget.selected_feature_key == "features_1"
     assert "Current class: 7." in widget.selection_status.text()
 
@@ -3221,9 +3192,7 @@ def test_spatial_query_reload_prepares_object_classification_for_shared_table(
             has_unsaved_shapes_changes=False,
         )
     )
-    labels_index = spatial_query.labels_combo.findData("blobs_labels")
-    assert labels_index >= 0
-    spatial_query.labels_combo.setCurrentIndex(labels_index)
+    choose(spatial_query.labels_input, "blobs_labels")
     assert object_classification.selected_table_name == spatial_query.selected_table_name == "table"
 
     freeze_calls: list[str] = []
@@ -3255,7 +3224,7 @@ def test_widget_reload_falls_back_when_selected_feature_key_disappears(qtbot, ba
     expected_table_path = Path(backed_sdata_blobs.path) / "tables" / "table"
     table = backed_sdata_blobs["table"]
 
-    widget.feature_matrix_combo.setCurrentIndex(1)
+    choose(widget.feature_matrix_input, "features_2")
 
     assert widget.selected_feature_key == "features_2"
 
@@ -3266,12 +3235,8 @@ def test_widget_reload_falls_back_when_selected_feature_key_disappears(qtbot, ba
 
     widget.persistence_controls.reload_button.click()
 
-    feature_matrix_items = [
-        widget.feature_matrix_combo.itemText(index) for index in range(widget.feature_matrix_combo.count())
-    ]
-
     _assert_persistence_success_feedback(widget, f'Reloaded "table" table state from "{expected_table_path}".')
-    assert feature_matrix_items == ["features_1"]
+    assert widget.feature_matrix_input.choices() == ("features_1",)
     assert widget.selected_feature_key == "features_1"
     assert "features_2" not in table.obsm
 

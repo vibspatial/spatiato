@@ -7,7 +7,7 @@ from typing import Literal
 
 from spatiato.core.spatial_query import SpatialAnnotationSummary
 from spatiato.core.spatial_query.canonical_centers import CanonicalCentersStatus
-from spatiato.widgets.shared_styles import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
 
 _CENTER_CALCULATION_TOOLTIP = (
     "Canonical centers are calculated for every labels element the table annotates, "
@@ -41,11 +41,12 @@ def build_spatial_query_controller_status_card_spec(
     if not isinstance(message, str) or not message:
         raise ValueError("Spatial Query execution status requires a non-empty message.")
     if is_running:
-        title = "Spatial Query Running"
+        title = "Annotating Objects"
     elif kind == "error":
-        title = "Spatial Query Failed"
+        title = "Annotation Failed"
     else:
-        title = "Spatial Query Complete"
+        # Also after a cancel, or when no object lies inside the shapes.
+        title = "Annotation Finished"
     return _SpatialQueryStatusCardSpec(
         title=title,
         lines=(message,),
@@ -134,8 +135,14 @@ def build_spatial_query_status_card_spec(
     layer_styling_error: str | None,
     waiting_for_centers_job: bool = False,
     table_busy_message: str | None = None,
+    annotation_column_error_is_next_step: bool = False,
+    annotation_mutation_error_is_next_step: bool = False,
 ) -> _SpatialQueryStatusCardSpec:
     """Build the unified Spatial Query status from already-derived child state.
+
+    A message that asks for the next choice is an `info` card; a problem with
+    the input is a `warning` card. `annotation_column_error_is_next_step` and
+    `annotation_mutation_error_is_next_step` tell which the two errors are.
 
     `waiting_for_centers_job` is set while a detached centers job still
     writes, without a Run: a new Run waits for it. `table_busy_message` is set
@@ -144,32 +151,32 @@ def build_spatial_query_status_card_spec(
     if not has_spatialdata:
         return _SpatialQueryStatusCardSpec(
             title="No SpatialData Loaded",
-            lines=("Load a SpatialData object before configuring Spatial Query.",),
-            kind="warning",
+            lines=("Load a SpatialData object before annotating objects.",),
+            kind="info",
         )
     if coordinate_system is None:
         return _SpatialQueryStatusCardSpec(
             title="Coordinate System Required",
             lines=("Choose a coordinate system in the Annotation widget.",),
-            kind="warning",
+            kind="info",
         )
     if saved_shapes_name is None:
         return _SpatialQueryStatusCardSpec(
             title="Saved Shapes Required",
-            lines=("Select an existing Shapes element or save the new Shapes annotation first.",),
-            kind="warning",
+            lines=("Select an existing Shapes element or save the new shapes first.",),
+            kind="info",
         )
     if has_unsaved_shapes_changes:
         return _SpatialQueryStatusCardSpec(
             title="Save or Discard Shapes Changes",
-            lines=("Spatial Query uses saved in-memory geometry and cannot run while the selected Shapes is dirty.",),
+            lines=("Objects are annotated with the saved shapes, so save or discard the changes first.",),
             kind="warning",
         )
     if labels_name is None:
         return _SpatialQueryStatusCardSpec(
             title="Labels Required",
             lines=("Choose a supported 2D labels element.",),
-            kind="warning",
+            kind="info",
         )
     if table_name is None:
         return _SpatialQueryStatusCardSpec(
@@ -183,13 +190,13 @@ def build_spatial_query_status_card_spec(
         return _SpatialQueryStatusCardSpec(
             title="Annotation Column Not Ready",
             lines=(annotation_column_error,),
-            kind="warning",
+            kind="info" if annotation_column_error_is_next_step else "warning",
         )
     if annotation_mutation_error is not None:
         return _SpatialQueryStatusCardSpec(
             title="Annotation Value Required",
             lines=(annotation_mutation_error,),
-            kind="warning",
+            kind="info" if annotation_mutation_error_is_next_step else "warning",
         )
     if waiting_for_centers_job:
         return _SpatialQueryStatusCardSpec(
@@ -206,7 +213,7 @@ def build_spatial_query_status_card_spec(
     if layer_styling_error is not None:
         return _SpatialQueryStatusCardSpec(
             title="Layer Styling Warning",
-            lines=(layer_styling_error, "Spatial Query can still run."),
+            lines=(layer_styling_error, "Objects can still be annotated."),
             kind="warning",
         )
 
@@ -216,9 +223,9 @@ def build_spatial_query_status_card_spec(
         table_name,
     )
     return _SpatialQueryStatusCardSpec(
-        title="Spatial Query Ready",
+        title="Ready to Annotate",
         lines=(
-            f'Shapes "{saved_shapes_name}" will query labels "{labels_name}".',
+            f'Objects of "{labels_name}" inside "{saved_shapes_name}" will be annotated.',
             f"Target: {annotation_column_description or 'unknown annotation column'}.",
             annotation_mutation_description or "Annotation action is not configured.",
             centers_line,
@@ -237,13 +244,13 @@ def _build_ready_centers_status(
         return f'Centers for "{labels_name}" will be reused.', "success", None
     if status.state == "absent":
         return (
-            f'Centers for every labels element of table "{table_name}" will be calculated before querying.',
+            f'Centers for every labels element of table "{table_name}" will be calculated first.',
             "info",
             _CENTER_CALCULATION_TOOLTIP,
         )
     # Invalid: harpy's reason, also for an older record, explains why.
     return (
-        f'Centers for every labels element of table "{table_name}" will be recalculated before querying.',
+        f'Centers for every labels element of table "{table_name}" will be recalculated first.',
         "info",
         status.reason,
     )

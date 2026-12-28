@@ -16,22 +16,21 @@ from qtpy.QtWidgets import (
 )
 
 from spatiato._points_value_index import DEFAULT_RENDER_POINT_BUDGET
-from spatiato.widgets.shared_styles import (
+from spatiato.widgets.common.inputs import CompactComboBox, CompactLineEdit, CompleterPopupLineEdit
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
+from spatiato.widgets.common.stylesheets import (
     ACTION_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
     COMPLETER_POPUP_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.theme import (
     WIDGET_BORDER_COLOR,
     WIDGET_PANEL_COLOR,
     WIDGET_PANEL_SUBTLE_COLOR,
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_MUTED_COLOR,
-    CompactComboBox,
-    CompactLineEdit,
-    CompleterPopupLineEdit,
-    StatusCardKind,
-    build_input_control_stylesheet,
-    create_form_label,
-    set_status_card,
 )
 
 if TYPE_CHECKING:
@@ -97,6 +96,10 @@ class PointsValueWidget(QFrame):
 
         form_layout = QFormLayout()
         form_layout.setContentsMargins(0, 0, 0, 0)
+        # Left-align the labels, as the other forms do: on macOS the default aligns them right.
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Stretch the fields on every platform: macOS's default keeps them at their size hint.
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form_layout.setHorizontalSpacing(8)
         form_layout.setVerticalSpacing(6)
 

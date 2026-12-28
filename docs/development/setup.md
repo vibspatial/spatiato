@@ -46,6 +46,30 @@ Run the tests in parallel:
 .venv/bin/pytest -q -n auto
 ```
 
+### Where a test goes
+
+- A test of one widget or one module goes in `tests/`, in the module of the
+  code it tests.
+- A test that drives two or more widgets together, or a user flow across them,
+  goes in [`tests/integration/`](../../tests/integration/). It belongs in the
+  module for the feature those widgets share, for example the table state
+  shared by the table workflows, or the shapes layers shared by the Viewer
+  widget and Shapes Annotation. A feature without a module gets a new one,
+  rather than joining a module about another feature.
+- An integration test runs on napari's own `ViewerModel`, not on a fake
+  viewer: it checks our assumptions about napari, which a fake would build in.
+  A `ViewerModel` needs no OpenGL, and napari's Qt layer list can show its
+  layers when a test clicks them. A unit test may use a fake, to isolate one
+  widget or to set up a case that is hard to reach in napari.
+- Fakes and helpers that several test modules use live in `tests/_*.py`
+  modules, such as `tests/_napari_fakes.py`.
+
+Run only the integration tests with:
+
+```bash
+.venv/bin/pytest -q -n auto tests/integration
+```
+
 ### Real-OpenGL renderer qualification
 
 The tiled-points renderer has one opt-in test on a real canvas,
@@ -85,7 +109,8 @@ set `SPATIATO_RUN_REAL_GL_TESTS`, so the real-OpenGL test is skipped there.
 - [`classifier.md`](classifier.md): object classification, training,
   prediction and export.
 - [`feature_extraction.md`](feature_extraction.md): feature extraction into an
-  existing feature key.
+  existing feature key, how the widget fills in a card, and how it keeps the
+  added channels.
 - [`labels_coloring.md`](labels_coloring.md): coloring and rendering labels
   layers.
 - [`styled_layers.md`](styled_layers.md): loading, restyling and removing

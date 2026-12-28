@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
@@ -11,7 +12,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from napari.layers import Image, Labels, Layer, Points, Shapes
-from qtpy.QtCore import QObject, Signal
+from qtpy.QtCore import QObject, QTimer, Signal
 from shapely import make_valid
 from shapely.errors import GEOSException
 from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon
@@ -838,6 +839,17 @@ class ViewerAdapter(QObject):
     ``replace_primary_shapes_layer(...)`` adds the replacement before it removes
     the old layer, and emits ``shapes_layers_changed`` once, at the end, so a
     consumer never sees both layers.
+
+    Unbound layers
+    --------------
+    ``unbound_layer_inserted`` reports a layer that was inserted into the viewer
+    without a binding, such as one the user created or imported through napari.
+    It waits one event-loop turn after napari's ``inserted`` event, for two
+    reasons. napari makes an inserted layer active only after that event, so a
+    slot that removes or replaces the layer must run later. And Spatiato adds a
+    layer it loads before it registers it, so by then such a layer has its
+    binding and is not reported. A layer that left the viewer in the meantime
+    is not reported either.
     """
 
     # Emitted when the set/order of live primary Labels layers changes.
@@ -856,7 +868,16 @@ class ViewerAdapter(QObject):
     # Emitted when the set/order of live shapes layers (primary or styled)
     # changes, or when the binding object of a loaded shapes layer is replaced.
     shapes_layers_changed = Signal()
+    # Forwards napari's active-layer event, whether Spatiato or napari's layer
+    # list changed the active layer, with the active layer or `None`. napari can
+    # report `None` on the way from one layer to the next, and can report the
+    # same layer twice. The layer is read with `get_active_layer()`, so it is
+    # never a napari plugin proxy.
     active_layer_changed = Signal(object)
+    # Emitted one event-loop turn after napari inserts a layer without a
+    # binding, with that layer, while it is still in the viewer and still has
+    # no binding. A slot may change the viewer's layer list.
+    unbound_layer_inserted = Signal(object)
 
     def __init__(self, viewer: Any | None = None, layer_bindings: LayerBindingRegistry | None = None) -> None:
         super().__init__()
@@ -1019,7 +1040,7 @@ class ViewerAdapter(QObject):
             layer._source_shapes_index_feature_name = source_shapes_index_feature_name
             return layer
 
-        if not self._is_layer_loaded_in_viewer(layer):
+        if not self.is_layer_loaded(layer):
             raise ValueError("Cannot normalize a Shapes layer that is not loaded in the viewer.")
 
         _normalize_native_shapes_layer_transform(layer)
@@ -1058,7 +1079,7 @@ class ViewerAdapter(QObject):
             source_row_id_by_rendered_row=source_row_id_by_rendered_row,
             source_shapes_index_feature_name=source_shapes_index_feature_name,
         )
-        if self._is_layer_loaded_in_viewer(layer):
+        if self.is_layer_loaded(layer):
             self._emit_membership_signal("shapes_layers_changed")
         return binding
 
@@ -1100,7 +1121,7 @@ class ViewerAdapter(QObject):
                 getattr(self, signal_name).emit()
 
     def _handle_registered_binding(self, binding: LayerBinding) -> None:
-        if not self._is_layer_loaded_in_viewer(binding.layer):
+        if not self.is_layer_loaded(binding.layer):
             return
         if _is_primary_labels_binding(binding):
             self.primary_labels_layers_changed.emit()
@@ -1121,37 +1142,40 @@ class ViewerAdapter(QObject):
         return binding
 
     def _connect_layer_events(self) -> None:
-        """Keep the registry synchronized with the viewer's layer list when possible."""
-        layers = getattr(self._viewer, "layers", None)
-        events = getattr(layers, "events", None)
-        if events is None:
+        """Keep the registry synchronized with the viewer's layer list, and follow its active layer."""
+        if self._viewer is None:
             return
+        layers = self._viewer.layers
+        layers.events.inserted.connect(self._on_viewer_layer_inserted)
+        layers.events.removed.connect(self._on_viewer_layer_removed)
+        layers.events.reordered.connect(self._on_viewer_layers_reordered)
+        layers.selection.events.active.connect(self._on_viewer_active_layer_changed)
 
-        for event_name, handler in (
-            ("inserted", self._on_viewer_layer_inserted),
-            ("removed", self._on_viewer_layer_removed),
-            ("reordered", self._on_viewer_layers_reordered),
-        ):
-            event_emitter = getattr(events, event_name, None)
-            connect = getattr(event_emitter, "connect", None)
-            if callable(connect):
-                connect(handler)
+    def _on_viewer_active_layer_changed(self, event: Any) -> None:
+        """Forward napari's active-layer event as `active_layer_changed`."""
+        del event
+        self.active_layer_changed.emit(self.get_active_layer())
 
     def _on_viewer_layer_inserted(self, event: Any) -> None:
-        """React to viewer-layer insertion when binding already exists.
+        """React to a layer inserted into the viewer.
 
-        In the current built-in loading paths, Spatiato usually adds the napari
-        layer to the viewer first and registers it second, so this handler is
-        not the main signal path for primary labels or usable image
-        availability. Keep it so the adapter still behaves correctly for
-        external or future flows where a layer is registered before it is
-        inserted into the viewer.
+        A layer with a binding emits its membership signals. In the built-in
+        loading paths, Spatiato adds the napari layer to the viewer first and
+        registers it second, so these signals come from the registration
+        instead; this handler keeps the adapter correct for flows that register
+        a layer before inserting it.
+
+        A layer without a binding is reported one event-loop turn later, as
+        `unbound_layer_inserted`, if it is still in the viewer and still has no
+        binding then.
         """
         layer = getattr(event, "value", None)
         if not isinstance(layer, Layer):
             logger.warning("Ignoring viewer layer insertion event without a napari Layer payload.")
             return
         binding = self._layer_bindings.get_binding(layer)
+        if binding is None:
+            QTimer.singleShot(0, partial(self._report_unbound_layer_inserted, layer))
         if _is_pickable_primary_labels_layer(layer, binding):
             self.primary_labels_layers_changed.emit()
         if _is_usable_image_binding(binding):
@@ -1160,6 +1184,14 @@ class ViewerAdapter(QObject):
             self._emit_membership_signal("labels_layers_changed")
         if _is_shapes_binding(binding):
             self._emit_membership_signal("shapes_layers_changed")
+
+    def _report_unbound_layer_inserted(self, layer: Layer) -> None:
+        """Emit `unbound_layer_inserted` for `layer` while it is still in the viewer and still has no binding."""
+        if not self.is_layer_loaded(layer):
+            return
+        if self._layer_bindings.get_binding(layer) is not None:
+            return
+        self.unbound_layer_inserted.emit(layer)
 
     def _on_viewer_layer_removed(self, event: Any) -> None:
         """Unregister Spatiato-managed layers when they disappear from the viewer."""
@@ -1174,9 +1206,9 @@ class ViewerAdapter(QObject):
         had_shapes_binding = _is_shapes_binding(binding)
         removed_binding = self.unregister_layer(layer)
         if removed_binding is None:
-            logger.warning(
-                "Removed napari layer `%s` had no matching Spatiato layer binding.", getattr(layer, "name", layer)
-            )
+            # Not a problem: a layer the user made in napari has no binding, nor
+            # one Spatiato replaces or removes before registering it.
+            logger.debug("Removed napari layer `{}` had no matching Spatiato layer binding.", layer.name)
         if had_primary_labels_semantics:
             self.primary_labels_layers_changed.emit()
         if had_usable_image_semantics:
@@ -1203,27 +1235,53 @@ class ViewerAdapter(QObject):
             self._emit_membership_signal("shapes_layers_changed")
 
     def activate_layer(self, layer: Layer | None) -> bool:
-        """Make a layer active in the viewer when supported."""
-        if layer is None:
+        """Make `layer` the active layer in the napari viewer, and return whether it did.
+
+        Nothing is activated when `layer` is `None` or the adapter has no
+        viewer. `active_layer_changed` follows from napari's active-layer
+        event, so it is not emitted when `layer` is already the active layer.
+        """
+        if layer is None or self._viewer is None:
             return False
+        self._viewer.layers.selection.select_only(layer)
+        return True
 
-        layers = getattr(self._viewer, "layers", None)
-        selection = getattr(layers, "selection", None)
-        if selection is None:
-            return False
+    def get_active_layer(self) -> Layer | None:
+        """Return the napari viewer's active layer, or `None` when it has none or the adapter has no viewer.
 
-        select_only = getattr(selection, "select_only", None)
-        if callable(select_only):
-            select_only(layer)
-            self.active_layer_changed.emit(layer)
-            return True
+        Read the active layer here, not from `viewer.layers.selection.active`,
+        wherever it is compared with a layer by identity. In a plugin widget,
+        napari hands out the viewer wrapped in a `PublicOnlyProxy`, and every
+        object of a napari class read through it comes back wrapped too: an
+        `Image`, `Labels` or `Points` layer, but not Spatiato's own shapes layer
+        classes. `is` never matches a proxy, so this returns the layer inside it.
+        """
+        if self._viewer is None:
+            return None
+        active_layer = self._viewer.layers.selection.active
+        return getattr(active_layer, "__wrapped__", active_layer)
 
-        if hasattr(selection, "active"):
-            selection.active = layer
-            self.active_layer_changed.emit(layer)
-            return True
+    def is_layer_loaded(self, layer: Layer) -> bool:
+        """Return whether `layer` is in the napari viewer now, comparing by identity.
 
-        return False
+        No layer is loaded when the adapter has no viewer.
+        """
+        return any(candidate is layer for candidate in self._iter_candidate_layers())
+
+    def remove_unbound_layer(self, layer: Layer) -> None:
+        """Remove a layer that has no binding from the napari viewer.
+
+        Raises
+        ------
+        ValueError
+            If `layer` has a binding: a Spatiato layer is removed by its element,
+            for example with `remove_shapes_layer(...)`, which keeps the binding
+            registry and the membership signals right. Also if `layer` is not
+            in the viewer, or the adapter has no viewer.
+        """
+        if self._layer_bindings.get_binding(layer) is not None:
+            raise ValueError(f"Layer `{layer.name}` has a Spatiato binding: remove it by its element instead.")
+        _remove_layer_from_viewer(self._viewer, layer)
 
     def get_loaded_primary_labels_layer(
         self,
@@ -1605,7 +1663,7 @@ class ViewerAdapter(QObject):
             )
         except Exception:
             runtime.close()
-            if self._is_layer_loaded_in_viewer(layer):
+            if self.is_layer_loaded(layer):
                 _remove_layer_from_viewer(self._viewer, layer)
             raise
         return TiledPointsLoadResult(binding=binding, created=True)
@@ -2263,7 +2321,7 @@ class ViewerAdapter(QObject):
 
         # Napari makes an inserted layer active. Put back the layer that was
         # active, so a save or reload does not move the user's focus to this layer.
-        active_layer = self._get_active_layer()
+        active_layer = self.get_active_layer()
         index = self._get_layer_index_in_viewer(previous_layer)
         try:
             #   insert new layer    → no signal: the layer has no binding yet. Inserting at the index,
@@ -2508,13 +2566,9 @@ class ViewerAdapter(QObject):
                 binding.runtime.close()
 
     def _iter_candidate_layers(self) -> Iterable[Layer]:
-        layers = getattr(self._viewer, "layers", None)
-        if layers is not None:
-            return tuple(layers)
-        return ()
-
-    def _is_layer_loaded_in_viewer(self, layer: Layer) -> bool:
-        return any(candidate is layer for candidate in self._iter_candidate_layers())
+        if self._viewer is None:
+            return ()
+        return tuple(self._viewer.layers)
 
     def _get_layer_index_in_viewer(self, layer: Layer) -> int:
         """Return the index of `layer` in the viewer's layer list, comparing by identity."""
@@ -2523,16 +2577,9 @@ class ViewerAdapter(QObject):
                 return index
         raise ValueError(f"Layer `{getattr(layer, 'name', layer)}` is not loaded in the viewer.")
 
-    def _get_active_layer(self) -> Layer | None:
-        """Return the viewer's active layer, or `None` when it has none or reports none."""
-        layers = getattr(self._viewer, "layers", None)
-        selection = getattr(layers, "selection", None)
-        active_layer = getattr(selection, "active", None)
-        return active_layer if isinstance(active_layer, Layer) else None
-
     def _reactivate_layer(self, layer: Layer | None) -> None:
         """Make `layer` active again, unless it is already active or no longer in the viewer."""
-        if layer is None or self._get_active_layer() is layer or not self._is_layer_loaded_in_viewer(layer):
+        if layer is None or self.get_active_layer() is layer or not self.is_layer_loaded(layer):
             return
         self.activate_layer(layer)
 
@@ -2676,56 +2723,22 @@ def _get_preserved_points_face_color(layer: Points | None, *, selection: PointsV
 
 
 def _capture_viewer_camera_state(viewer: Any | None) -> _ViewerCameraState | None:
-    camera = getattr(viewer, "camera", None)
-    if camera is None:
+    if viewer is None:
         return None
-
-    missing = object()
-    center = getattr(camera, "center", missing)
-    zoom = getattr(camera, "zoom", missing)
-    if center is missing or zoom is missing:
-        return None
-    return _ViewerCameraState(center=center, zoom=zoom)
+    return _ViewerCameraState(center=viewer.camera.center, zoom=viewer.camera.zoom)
 
 
 def _restore_viewer_camera_state(viewer: Any | None, camera_state: _ViewerCameraState | None) -> None:
-    if camera_state is None:
+    if viewer is None or camera_state is None:
         return
-
-    camera = getattr(viewer, "camera", None)
-    if camera is None:
-        return
-
-    try:
-        camera.center = camera_state.center
-        camera.zoom = camera_state.zoom
-    except (AttributeError, RuntimeError, TypeError, ValueError):  # pragma: no cover - defensive viewer fallback
-        logger.debug("Could not restore viewer camera after replacing the points layer.", exc_info=True)
+    viewer.camera.center = camera_state.center
+    viewer.camera.zoom = camera_state.zoom
 
 
 def _add_layer_to_viewer(viewer: Any | None, layer: Layer) -> None:
     if viewer is None:
         raise ValueError("A napari viewer is required to load layers into the viewer.")
-
-    add_layer = getattr(viewer, "add_layer", None)
-    if callable(add_layer):
-        add_layer(layer)
-        return
-
-    layers = getattr(viewer, "layers", None)
-    if layers is None:
-        raise ValueError("The provided viewer does not expose napari-compatible layer APIs.")
-
-    append = getattr(layers, "append", None)
-    if callable(append):
-        append(layer)
-        events = getattr(layers, "events", None)
-        inserted = getattr(events, "inserted", None)
-        if inserted is not None and hasattr(inserted, "emit"):
-            inserted.emit(layer)
-        return
-
-    raise ValueError("The provided viewer does not support adding layers.")
+    viewer.add_layer(layer)
 
 
 def _insert_layer_into_viewer(viewer: Any | None, index: int, layer: Layer) -> None:
@@ -2737,31 +2750,13 @@ def _insert_layer_into_viewer(viewer: Any | None, index: int, layer: Layer) -> N
     """
     if viewer is None:
         raise ValueError("A napari viewer is required to load layers into the viewer.")
-
-    layers = getattr(viewer, "layers", None)
-    if layers is None:
-        raise ValueError("The provided viewer does not expose napari-compatible layer APIs.")
-
-    insert = getattr(layers, "insert", None)
-    if not callable(insert):
-        raise ValueError("The provided viewer does not support inserting layers.")
-    insert(index, layer)
+    viewer.layers.insert(index, layer)
 
 
 def _remove_layer_from_viewer(viewer: Any | None, layer: Layer) -> None:
     if viewer is None:
         raise ValueError("A napari viewer is required to remove layers from the viewer.")
-
-    layers = getattr(viewer, "layers", None)
-    if layers is None:
-        raise ValueError("The provided viewer does not expose napari-compatible layer APIs.")
-
-    remove = getattr(layers, "remove", None)
-    if callable(remove):
-        remove(layer)
-        return
-
-    raise ValueError("The provided viewer does not support removing layers.")
+    viewer.layers.remove(layer)
 
 
 def _remove_layer_after_failed_registration(viewer: Any | None, layer: Layer) -> None:

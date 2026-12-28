@@ -248,10 +248,7 @@ def prepare_spatial_annotation(
         prepared_values = current_column.iloc[row_positions].copy(deep=True)
     else:
         if normalized_column_name in _OBJECT_CLASSIFICATION_COLUMNS:
-            raise ValueError(
-                f"New annotation column `{normalized_column_name}` is reserved for Object Classification "
-                "and cannot be created by Spatial Query."
-            )
+            raise ValueError(f"New annotation column `{normalized_column_name}` is reserved for Object Classification.")
         if normalized_column_name in table.obs.columns:
             raise ValueError(f"New annotation column `{normalized_column_name}` already exists.")
         prepared_values = pd.Series(
@@ -366,8 +363,7 @@ def apply_spatial_annotation(
     else:
         if preparation.column_name in _OBJECT_CLASSIFICATION_COLUMNS:
             raise ValueError(
-                f"New annotation column `{preparation.column_name}` is reserved for Object Classification "
-                "and cannot be created by Spatial Query."
+                f"New annotation column `{preparation.column_name}` is reserved for Object Classification."
             )
         if preparation.column_name in table.obs.columns:
             raise ValueError(f"New annotation column `{preparation.column_name}` already exists.")
@@ -439,9 +435,7 @@ def validate_and_resolve_spatial_annotation_value_kind(
 ) -> SpatialAnnotationValueKind:
     """Validate a categorical annotation column and return its value kind."""
     if column_name in _CLASSIFIER_OWNED_COLUMNS:
-        raise ValueError(
-            f"Existing annotation column `{column_name}` is classifier-owned and cannot be modified by Spatial Query."
-        )
+        raise ValueError(f"Existing annotation column `{column_name}` is classifier-owned and cannot be annotated.")
     if not isinstance(values, pd.Series):
         raise TypeError("Spatial annotation values must be a pandas Series.")
     if not isinstance(values.dtype, pd.CategoricalDtype):

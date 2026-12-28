@@ -6,14 +6,14 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QColorDialog, QPushButton, QWidget
 
-from spatiato.widgets.shared_styles import (
-    WIDGET_ACCENT_BORDER_COLOR,
-    WIDGET_BORDER_STRONG_COLOR,
-    format_tooltip,
-)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_ACCENT_BORDER_COLOR, WIDGET_BORDER_STRONG_COLOR
 
 _OVERLAY_COLOR_BUTTON_WIDTH = 34
+# The height of the eye and remove buttons of a layer row, so that a row with a swatch
+# is as high as any other.
 _OVERLAY_COLOR_BUTTON_HEIGHT = 22
+_OVERLAY_COLOR_BUTTON_BORDER = 1
 _OVERLAY_COLOR_BUTTON_RADIUS = 6
 _MAX_GRADIENT_PREVIEW_STOPS = 7
 _OVERLAY_COLOR_NAMES_BY_HEX = {
@@ -53,6 +53,8 @@ class OverlayColorButton(QPushButton):
     """Render an overlay colormap and emit accepted solid-color user intent."""
 
     color_selected = Signal(str)
+    # Emitted when the swatch shows another colour or colormap, whether the user or the code changed it.
+    displayed_color_changed = Signal()
 
     def __init__(self, color: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,12 +78,15 @@ class OverlayColorButton(QPushButton):
 
     def set_color(self, color: str) -> None:
         """Render one solid color without emitting user intent."""
+        displayed_before = (self._color, self._gradient_name)
         self._color = _normalize_hex_color(color)
         self._gradient_name = None
         label = _overlay_color_label(self._color)
         self.setAccessibleName(f"Channel color {label} {self._color}")
         self.setToolTip(format_tooltip(f"Click to choose channel color. Current color: {label} ({self._color})."))
         self._set_background_stylesheet(self._color)
+        if (self._color, self._gradient_name) != displayed_before:
+            self.displayed_color_changed.emit()
 
     def set_colormap_preview(self, name: str, colors: Sequence[str]) -> None:
         """Render a named gradient without changing the solid picker seed."""
@@ -92,21 +97,28 @@ class OverlayColorButton(QPushButton):
         sampled_colors = _sample_gradient_colors(normalized_colors)
         stop_count = len(sampled_colors)
         stops = ", ".join(f"stop: {index / (stop_count - 1):.4f} {color}" for index, color in enumerate(sampled_colors))
+        displayed_before = self._gradient_name
         self._gradient_name = name
         self.setAccessibleName(f"Channel colormap {name}")
         self.setToolTip(format_tooltip(f"Click to choose a solid channel color. Current colormap: {name}."))
         self._set_background_stylesheet(f"qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, {stops})")
+        if self._gradient_name != displayed_before:
+            self.displayed_color_changed.emit()
 
     def _set_background_stylesheet(self, background: str) -> None:
+        # A style sheet's sizes are those of the box inside the border, and a style
+        # sheet's sizes replace the fixed size, so they leave room for the border.
+        content_width = _OVERLAY_COLOR_BUTTON_WIDTH - 2 * _OVERLAY_COLOR_BUTTON_BORDER
+        content_height = _OVERLAY_COLOR_BUTTON_HEIGHT - 2 * _OVERLAY_COLOR_BUTTON_BORDER
         self.setStyleSheet(
             "QPushButton {"
             f"background: {background}; "
-            f"border: 1px solid {WIDGET_BORDER_STRONG_COLOR}; "
+            f"border: {_OVERLAY_COLOR_BUTTON_BORDER}px solid {WIDGET_BORDER_STRONG_COLOR}; "
             f"border-radius: {_OVERLAY_COLOR_BUTTON_RADIUS}px; "
-            f"min-height: {_OVERLAY_COLOR_BUTTON_HEIGHT}px; "
-            f"max-height: {_OVERLAY_COLOR_BUTTON_HEIGHT}px; "
-            f"min-width: {_OVERLAY_COLOR_BUTTON_WIDTH}px; "
-            f"max-width: {_OVERLAY_COLOR_BUTTON_WIDTH}px; "
+            f"min-height: {content_height}px; "
+            f"max-height: {content_height}px; "
+            f"min-width: {content_width}px; "
+            f"max-width: {content_width}px; "
             "padding: 0px;}"
             f"QPushButton:hover {{ border: 2px solid {WIDGET_ACCENT_BORDER_COLOR}; }}"
             f"QPushButton:focus {{ border: 2px solid {WIDGET_ACCENT_BORDER_COLOR}; }}"

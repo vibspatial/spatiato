@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 
 import spatiato.viewer.adapter as adapter_module
 from spatiato.core.multi_scale_cache_points_zarr.reader import _read_cache_dataset_info
@@ -15,27 +15,11 @@ from spatiato.viewer.tiled_points.application import (
 )
 
 
-class _Emitter:
-    def __init__(self) -> None:
-        self.callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self.callbacks.append(callback)
-
-    def emit(self, value: object) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in tuple(self.callbacks):
-            callback(event)
-
-
 class _Layers(list[object]):
     def __init__(self) -> None:
         super().__init__()
-        self.events = SimpleNamespace(inserted=_Emitter(), removed=_Emitter(), reordered=_Emitter())
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
+        self.events = SimpleNamespace(inserted=EventEmitter(), removed=EventEmitter(), reordered=EventEmitter())
+        self.selection = ActiveLayerSelection()
 
     def remove(self, layer: object) -> None:
         super().remove(layer)

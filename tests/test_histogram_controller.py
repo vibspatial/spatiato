@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from qtpy.QtCore import QObject, Signal
 from spatialdata import SpatialData
 
@@ -72,7 +73,7 @@ def test_histogram_controller_starts_idle() -> None:
     controller = HistogramController()
 
     assert controller.status_message("missing") == HISTOGRAM_IDLE_STATUS
-    assert controller.status_kind("missing") == "warning"
+    assert controller.status_kind("missing") == "info"
     assert controller.can_calculate("missing") is False
     assert controller.is_running("missing") is False
 
@@ -86,15 +87,35 @@ def test_histogram_controller_bind_invalid_state_blocks_calculate() -> None:
         None,
         None,
         None,
-        validation_error="No SpatialData loaded.",
+        validation_error="Channel 'CD99' is not available.",
     )
 
     assert changed is True
     assert state_changes == ["card"]
     assert controller.can_calculate("card") is False
     assert controller.status_kind("card") == "warning"
+    assert controller.status_message("card") == "Channel 'CD99' is not available."
+    assert controller.calculate("card") is False
+
+
+def test_histogram_controller_bind_next_step_blocks_calculate_as_info() -> None:
+    controller = HistogramController()
+
+    changed = controller.bind("card", None, None, None, next_step="No SpatialData loaded.")
+
+    assert changed is True
+    assert controller.can_calculate("card") is False
+    assert controller.status_kind("card") == "info"
     assert controller.status_message("card") == "No SpatialData loaded."
     assert controller.calculate("card") is False
+    assert controller.status_kind("card") == "info"
+
+
+def test_histogram_controller_bind_rejects_validation_error_with_next_step() -> None:
+    controller = HistogramController()
+
+    with pytest.raises(ValueError, match="validation error or a next step"):
+        controller.bind("card", None, None, None, validation_error="Bad scale.", next_step="Choose an image.")
 
 
 def test_histogram_controller_calculate_launches_job_for_bound_card(sdata_blobs: SpatialData) -> None:

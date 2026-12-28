@@ -51,12 +51,22 @@ class HistogramJobResult:
 
 @dataclass(frozen=True)
 class HistogramCardBindingState:
-    """Structured card state bound into the controller."""
+    """Structured card state bound into the controller.
+
+    `validation_error` is a problem with the card's input, such as an unknown
+    channel; `next_step` is the choice the card still waits for, such as an
+    image. Either blocks the calculation, and at most one is set.
+    """
 
     sdata: SpatialData | None
     target: HistogramTarget | None
     settings: HistogramSettings | None
     validation_error: str | None = None
+    next_step: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.validation_error is not None and self.next_step is not None:
+            raise ValueError("A histogram card binding has a validation error or a next step, not both.")
 
     @property
     def can_calculate(self) -> bool:
@@ -65,6 +75,7 @@ class HistogramCardBindingState:
             and self.target is not None
             and self.settings is not None
             and self.validation_error is None
+            and self.next_step is None
         )
 
 
@@ -101,14 +112,15 @@ class HistogramController:
         target: HistogramTarget | None,
         settings: HistogramSettings | None,
         validation_error: str | None = None,
+        next_step: str | None = None,
     ) -> bool:
         """Bind a card to its latest structured UI state."""
-        normalized_error = _normalize_validation_error(validation_error)
         next_state = HistogramCardBindingState(
             sdata=sdata,
             target=target,
             settings=settings,
-            validation_error=normalized_error,
+            validation_error=_normalize_status_message(validation_error),
+            next_step=_normalize_status_message(next_step),
         )
         previous_state = self._bindings.get(card_id)
         changed = previous_state is None or not _binding_states_match(previous_state, next_state)
@@ -179,23 +191,26 @@ class HistogramController:
         return self._status_messages.get(card_id, HISTOGRAM_IDLE_STATUS)
 
     def status_kind(self, card_id: str) -> HistogramStatusKind:
-        return self._status_kinds.get(card_id, "warning")
+        return self._status_kinds.get(card_id, "info")
 
     def _prepare_histogram_job(self, card_id: str) -> HistogramJob | None:
         state = self._bindings.get(card_id)
         if state is None:
-            self._set_status(card_id, HISTOGRAM_IDLE_STATUS, kind="warning")
+            self._set_status(card_id, HISTOGRAM_IDLE_STATUS, kind="info")
             return None
 
         if state.validation_error is not None:
             self._set_status(card_id, state.validation_error, kind="warning")
             return None
+        if state.next_step is not None:
+            self._set_status(card_id, state.next_step, kind="info")
+            return None
 
         if state.sdata is None:
-            self._set_status(card_id, "No SpatialData loaded.", kind="warning")
+            self._set_status(card_id, "No SpatialData loaded.", kind="info")
             return None
         if state.target is None:
-            self._set_status(card_id, "Choose a histogram target.", kind="warning")
+            self._set_status(card_id, "Choose a histogram target.", kind="info")
             return None
         if state.settings is None:
             self._set_status(card_id, "Choose valid histogram settings.", kind="warning")
@@ -217,18 +232,21 @@ class HistogramController:
     def _update_idle_status(self, card_id: str, *, was_running: bool = False, had_result: bool = False) -> None:
         state = self._bindings.get(card_id)
         if state is None:
-            self._set_status(card_id, HISTOGRAM_IDLE_STATUS, kind="warning")
+            self._set_status(card_id, HISTOGRAM_IDLE_STATUS, kind="info")
             return
 
         if state.validation_error is not None:
             self._set_status(card_id, state.validation_error, kind="warning")
             return
+        if state.next_step is not None:
+            self._set_status(card_id, state.next_step, kind="info")
+            return
 
         if state.sdata is None:
-            self._set_status(card_id, "No SpatialData loaded.", kind="warning")
+            self._set_status(card_id, "No SpatialData loaded.", kind="info")
             return
         if state.target is None:
-            self._set_status(card_id, "Choose a histogram target.", kind="warning")
+            self._set_status(card_id, "Choose a histogram target.", kind="info")
             return
         if state.settings is None:
             self._set_status(card_id, "Choose valid histogram settings.", kind="warning")
@@ -284,11 +302,11 @@ class HistogramController:
         worker.quit()
 
 
-def _normalize_validation_error(validation_error: str | None) -> str | None:
-    if validation_error is None:
+def _normalize_status_message(message: str | None) -> str | None:
+    if message is None:
         return None
 
-    normalized = str(validation_error).strip()
+    normalized = str(message).strip()
     return normalized or None
 
 
@@ -298,4 +316,5 @@ def _binding_states_match(left: HistogramCardBindingState, right: HistogramCardB
         and left.target == right.target
         and left.settings == right.settings
         and left.validation_error == right.validation_error
+        and left.next_step == right.next_step
     )

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import partial
+from typing import TYPE_CHECKING
 
-from qtpy.QtCore import QSignalBlocker, QStringListModel, Qt, Signal
+from qtpy.QtCore import QStringListModel, Qt, Signal
 from qtpy.QtWidgets import (
-    QCheckBox,
     QCompleter,
     QFrame,
     QHBoxLayout,
@@ -19,30 +19,33 @@ from qtpy.QtWidgets import (
 
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS, ImageDisplayMode
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.image_layer_row import (
     _binding_channel_index,
     _binding_channel_name,
     _ImageLayerRow,
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    CHECKBOX_STYLESHEET,
+from spatiato.widgets.common.inputs import CompleterPopupLineEdit
+from spatiato.widgets.common.layer_row import _LoadLayerRow
+from spatiato.widgets.common.root_style import set_small_text
+from spatiato.widgets.common.segmented_control import SegmentedControl
+from spatiato.widgets.common.stylesheets import (
     COMPLETER_POPUP_STYLESHEET,
-    WIDGET_WARNING_TEXT_COLOR,
-    CompleterPopupLineEdit,
-    _ElidedLabel,
-    build_input_control_stylesheet,
-    format_tooltip,
-)
-from spatiato.widgets.viewer.styles import (
-    CARD_TITLE_STYLESHEET,
-    DETAIL_PANEL_STYLESHEET,
-    EMPTY_STATE_STYLESHEET,
+    SUBSECTION_BUTTON_STYLESHEET,
     SUBSECTION_LABEL_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import WIDGET_WARNING_TEXT_COLOR
+from spatiato.widgets.viewer.styles import (
+    ELEMENT_CARD_STYLESHEET,
+    EMPTY_STATE_STYLESHEET,
     TRANSPARENT_PANEL_STYLESHEET,
 )
+
+if TYPE_CHECKING:
+    from napari.layers import Layer
 
 _CHANNEL_WARNING_STYLESHEET = f"color: {WIDGET_WARNING_TEXT_COLOR}; font-weight: 600;"
 _MAX_VISIBLE_OVERLAY_CHANNELS = 10
@@ -56,8 +59,8 @@ class _ImageCardWidget(QFrame):
     napari layers. Instead, its signals carry stack and focused overlay intent
     to ``ViewerWidget``:
 
-    - ``stack_load_requested`` carries the image name when the user invokes the
-      explicit ``Load in viewer`` action while no Stack is loaded;
+    - ``stack_load_requested`` carries the image name when the user clicks
+      "Load" while no Stack is loaded;
     - ``overlay_channel_add_requested`` carries the image name, channel index,
       and initial color immediately after the composer accepts one channel.
       Overlay loading has no aggregate apply action;
@@ -71,6 +74,12 @@ class _ImageCardWidget(QFrame):
     - ``stack_remove_requested``, ``stack_visibility_requested``, and
       ``stack_color_requested`` carry focused intent for the one reconciled
       Stack row.
+    - ``layer_activation_requested`` carries the binding of the Stack or
+      Overlay row the user clicked, to make its layer napari's active layer.
+
+    The Viewer passes napari's active layer to `set_active_layer(...)`
+    whenever it changes, and the card highlights the row of that layer, also a
+    row built later.
 
     When connecting a live row's intent signals, the card uses ``partial`` to
     capture that row's construction-time binding as ``expected_binding``. Each
@@ -98,6 +107,7 @@ class _ImageCardWidget(QFrame):
     stack_remove_requested = Signal(str)
     stack_visibility_requested = Signal(str, bool)
     stack_color_requested = Signal(str, str)
+    layer_activation_requested = Signal(object)
 
     def __init__(
         self,
@@ -116,6 +126,7 @@ class _ImageCardWidget(QFrame):
         self._stack_row: _ImageLayerRow | None = None
         self._membership_initialized = False
         self._membership_error: str | None = None
+        self._active_layer: Layer | None = None
         self._channel_names_by_casefold: dict[str, list[tuple[int, str]]] = {}
         for channel_index, channel_name in enumerate(channel_names):
             self._channel_names_by_casefold.setdefault(channel_name.casefold(), []).append(
@@ -124,33 +135,22 @@ class _ImageCardWidget(QFrame):
 
         self.setObjectName(f"viewer_widget_image_card_{image_name}")
         self.setProperty("spatiatoViewerDetailPanel", True)
-        self.setStyleSheet(DETAIL_PANEL_STYLESHEET)
+        self.setStyleSheet(ELEMENT_CARD_STYLESHEET)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(8, 8, 8, 10)
         layout.setSpacing(8)
 
-        self.title_label = _ElidedLabel(image_name, self)
-        self.title_label.setObjectName(f"viewer_widget_image_card_title_{image_name}")
-        self.title_label.setStyleSheet(CARD_TITLE_STYLESHEET)
-        self.title_label.hide()
+        # The display mode is one of two, so the card shows it as two segments of one control.
+        self.display_mode_control = SegmentedControl(accessible_name=f"Display mode for image {image_name}")
+        self.display_mode_control.setObjectName(f"viewer_widget_display_mode_{image_name}")
 
-        mode_layout = QHBoxLayout()
-        mode_layout.setContentsMargins(0, 0, 0, 0)
-        mode_layout.setSpacing(16)
-
-        self.overlay_toggle = QCheckBox("overlay")
+        self.overlay_toggle = self.display_mode_control.add_segment("Overlay")
         self.overlay_toggle.setObjectName(f"viewer_widget_overlay_toggle_{image_name}")
-        self.overlay_toggle.setStyleSheet(CHECKBOX_STYLESHEET)
         self.overlay_toggle.setChecked(True)
 
-        self.stack_toggle = QCheckBox("stack")
+        self.stack_toggle = self.display_mode_control.add_segment("Stack")
         self.stack_toggle.setObjectName(f"viewer_widget_stack_toggle_{image_name}")
-        self.stack_toggle.setStyleSheet(CHECKBOX_STYLESHEET)
-
-        mode_layout.addWidget(self.overlay_toggle)
-        mode_layout.addWidget(self.stack_toggle)
-        mode_layout.addStretch(1)
 
         self.channel_warning_label = QLabel()
         self.channel_warning_label.setObjectName(f"viewer_widget_channel_warning_{image_name}")
@@ -163,12 +163,13 @@ class _ImageCardWidget(QFrame):
         self.channel_panel.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.channel_panel.setVisible(False)
         channel_layout = QVBoxLayout(self.channel_panel)
-        channel_layout.setContentsMargins(24, 10, 0, 0)
+        channel_layout.setContentsMargins(0, 4, 0, 0)
         channel_layout.setSpacing(8)
 
         self.channel_section_label = QLabel("Channels")
         self.channel_section_label.setObjectName(f"viewer_widget_channel_section_label_{image_name}")
         self.channel_section_label.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+        set_small_text(self.channel_section_label)
         channel_layout.addWidget(self.channel_section_label)
 
         self.channel_search_input = CompleterPopupLineEdit()
@@ -196,10 +197,13 @@ class _ImageCardWidget(QFrame):
         self.selected_count_label = QLabel("0 channels")
         self.selected_count_label.setObjectName(f"viewer_widget_selected_channel_count_{image_name}")
         self.selected_count_label.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+        set_small_text(self.selected_count_label)
 
         self.remove_all_channels_button = QPushButton("Remove all")
         self.remove_all_channels_button.setObjectName(f"viewer_widget_remove_all_channels_button_{image_name}")
         self.remove_all_channels_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_all_channels_button.setStyleSheet(SUBSECTION_BUTTON_STYLESHEET)
+        set_small_text(self.remove_all_channels_button)
         self.remove_all_channels_button.setToolTip(format_tooltip("Remove all overlay channels for this image"))
         self.remove_all_channels_button.setVisible(False)
 
@@ -227,7 +231,7 @@ class _ImageCardWidget(QFrame):
         self.channel_list_widget.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.channel_list_layout = QVBoxLayout(self.channel_list_widget)
         self.channel_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.channel_list_layout.setSpacing(6)
+        self.channel_list_layout.setSpacing(2)
         self.channel_scroll_area.setWidget(self.channel_list_widget)
         channel_layout.addWidget(self.channel_scroll_area)
 
@@ -235,29 +239,31 @@ class _ImageCardWidget(QFrame):
         self.stack_row_container.setObjectName(f"viewer_widget_stack_row_container_{image_name}")
         self.stack_row_container.setStyleSheet(TRANSPARENT_PANEL_STYLESHEET)
         self.stack_row_layout = QVBoxLayout(self.stack_row_container)
-        self.stack_row_layout.setContentsMargins(24, 10, 0, 0)
+        self.stack_row_layout.setContentsMargins(0, 4, 0, 0)
         self.stack_row_layout.setSpacing(0)
         self.stack_row_container.hide()
 
-        self.stack_load_button = QPushButton("Load in viewer")
+        # While the Stack is not loaded, a row in the shape of its layer row stands in for it.
+        self.stack_load_row = _LoadLayerRow(
+            accessibility_label=f"stack for image {image_name}",
+            text="Stack not in viewer",
+            parent=self.stack_row_container,
+        )
+        self.stack_load_button = self.stack_load_row.load_button
         self.stack_load_button.setObjectName(f"viewer_widget_load_image_stack_button_{image_name}")
-        self.stack_load_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stack_load_button.setMinimumHeight(28)
-        self.stack_load_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
-        self.stack_load_button.setToolTip("")
+        self.stack_row_layout.addWidget(self.stack_load_row)
 
-        self.stack_load_button.clicked.connect(self._emit_stack_load_request)
-        self.overlay_toggle.toggled.connect(self._on_overlay_toggled)
-        self.stack_toggle.toggled.connect(self._on_stack_toggled)
+        self.stack_load_row.load_requested.connect(self._emit_stack_load_request)
+        self.overlay_toggle.toggled.connect(self._on_display_mode_toggled)
+        self.stack_toggle.toggled.connect(self._on_display_mode_toggled)
         self._channel_completer.activated[str].connect(self._request_channel_from_text)
         self.channel_search_input.returnPressed.connect(self._request_channel_from_input)
         self.remove_all_channels_button.clicked.connect(self._emit_remove_all_requested)
 
-        layout.addLayout(mode_layout)
+        layout.addWidget(self.display_mode_control)
         layout.addWidget(self.channel_warning_label)
         layout.addWidget(self.channel_panel)
         layout.addWidget(self.stack_row_container)
-        layout.addWidget(self.stack_load_button)
 
         self._refresh_overlay_availability()
         self._refresh_search_model()
@@ -361,6 +367,7 @@ class _ImageCardWidget(QFrame):
                 row.remove_requested.connect(partial(self._emit_stack_remove_requested, stack_binding))
                 row.visibility_change_requested.connect(partial(self._emit_stack_visibility_requested, stack_binding))
                 row.color_change_requested.connect(partial(self._emit_stack_color_requested, stack_binding))
+                row.activation_requested.connect(partial(self._emit_stack_activation_requested, stack_binding))
                 self._stack_row = row
                 self.stack_row_layout.addWidget(row)
             else:
@@ -410,6 +417,7 @@ class _ImageCardWidget(QFrame):
                         binding,
                     )
                 )
+                row.activation_requested.connect(partial(self._emit_overlay_channel_activation_requested, binding))
                 self._overlay_rows_by_channel_index[channel_index] = row
             else:
                 row.refresh_presentation()
@@ -420,6 +428,7 @@ class _ImageCardWidget(QFrame):
             self.channel_list_layout.addWidget(self._overlay_rows_by_channel_index[channel_index])
 
         self._overlay_channel_order = next_channel_indices
+        self._apply_active_layer()
         self._refresh_search_model()
         self._refresh_membership_presentation()
 
@@ -456,6 +465,11 @@ class _ImageCardWidget(QFrame):
             self._stack_row.dispose()
         for row in self._overlay_rows_by_channel_index.values():
             row.dispose()
+
+    def set_active_layer(self, layer: Layer | None) -> None:
+        """Highlight the row of `layer`, napari's active layer, and no other; `None` highlights none."""
+        self._active_layer = layer
+        self._apply_active_layer()
 
     def set_image_membership_error(self, message: str | None) -> None:
         """Set or clear a card-scoped binding invariant error."""
@@ -514,47 +528,29 @@ class _ImageCardWidget(QFrame):
         if not toggle.isChecked():
             toggle.setChecked(True)
 
-    def _on_overlay_toggled(self, checked: bool) -> None:
+    def _on_display_mode_toggled(self, checked: bool) -> None:
+        # The control unchecks one segment before it checks the other, so the
+        # presentation is refreshed once, for the checked segment.
         if checked:
-            with QSignalBlocker(self.stack_toggle):
-                self.stack_toggle.setChecked(False)
             self._refresh_mode_presentation()
-            return
-
-        if not self.stack_toggle.isChecked():
-            with QSignalBlocker(self.overlay_toggle):
-                self.overlay_toggle.setChecked(True)
-        self._refresh_mode_presentation()
-
-    def _on_stack_toggled(self, checked: bool) -> None:
-        if checked:
-            with QSignalBlocker(self.overlay_toggle):
-                self.overlay_toggle.setChecked(False)
-            self._refresh_mode_presentation()
-            return
-
-        if not self.overlay_toggle.isChecked():
-            with QSignalBlocker(self.stack_toggle):
-                self.stack_toggle.setChecked(True)
-        self._refresh_mode_presentation()
 
     def _refresh_mode_presentation(self) -> None:
         """Render editor content from selected mode and live Stack membership.
 
         Selected mode | Stack loaded | Visible content
         Overlay       | either       | Overlay channel panel
-        Stack         | no           | Load in viewer button
+        Stack         | no           | "Stack not in viewer" row with "Load"
         Stack         | yes          | Live Stack row
 
         A Stack layer can be added or removed through napari while the selected
         mode remains unchanged. Refresh this presentation after membership
         updates as well as after mode-toggle events, so Stack switches
-        correctly between its pending button and live row.
+        correctly between its load row and live row.
         """
         stack_selected = self.stack_toggle.isChecked()
         self.channel_panel.setVisible(not stack_selected)
-        self.stack_row_container.setVisible(stack_selected and self._stack_row is not None)
-        self.stack_load_button.setVisible(stack_selected and self._stack_row is None)
+        self.stack_row_container.setVisible(stack_selected)
+        self.stack_load_row.setVisible(self._stack_row is None)
 
     def display_mode(self) -> str:
         return "overlay" if self.overlay_toggle.isChecked() else "stack"
@@ -640,6 +636,24 @@ class _ImageCardWidget(QFrame):
             channel_index,
             color,
         )
+
+    def _emit_overlay_channel_activation_requested(self, expected_binding: ImageLayerBinding) -> None:
+        row = self._overlay_rows_by_channel_index.get(_binding_channel_index(expected_binding))
+        if row is None or row.binding is not expected_binding:
+            return
+        self.layer_activation_requested.emit(expected_binding)
+
+    def _emit_stack_activation_requested(self, expected_binding: ImageLayerBinding) -> None:
+        if self._stack_row is None or self._stack_row.binding is not expected_binding:
+            return
+        self.layer_activation_requested.emit(expected_binding)
+
+    def _apply_active_layer(self) -> None:
+        rows = list(self._overlay_rows_by_channel_index.values())
+        if self._stack_row is not None:
+            rows.append(self._stack_row)
+        for row in rows:
+            row.set_active(self._active_layer is not None and row.binding.layer is self._active_layer)
 
     def _emit_stack_remove_requested(self, expected_binding: ImageLayerBinding) -> None:
         if self._stack_row is None or self._stack_row.binding is not expected_binding:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from spatiato.widgets.shared_styles import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
 
 
 @dataclass(frozen=True)
@@ -17,8 +17,18 @@ class _HistogramStatusCardSpec:
 
 
 def build_histogram_incomplete_card_spec(message: str) -> _HistogramStatusCardSpec:
+    """Return the card of a histogram that waits for the user's next choice."""
     return _HistogramStatusCardSpec(
         title="Histogram Incomplete",
+        lines=(message,),
+        kind="info",
+    )
+
+
+def build_histogram_invalid_card_spec(message: str) -> _HistogramStatusCardSpec:
+    """Return the card of a histogram whose input cannot be used."""
+    return _HistogramStatusCardSpec(
+        title="Histogram Not Ready",
         lines=(message,),
         kind="warning",
     )

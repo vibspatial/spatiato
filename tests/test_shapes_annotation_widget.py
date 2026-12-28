@@ -12,6 +12,9 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
+from _napari_fakes import AutoActivatingDummyViewer, NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
+from _napari_layer_list import click_layer_list_row, is_selected_in_napari_and_layer_list, show_layer_list
 from _shapes_regression_fixtures import (
     TRIANGULATION_REGRESSION_FAILED_MOVE_COORDINATE,
     TRIANGULATION_REGRESSION_HOLE_ANCHOR_INDICES,
@@ -20,14 +23,14 @@ from _shapes_regression_fixtures import (
     make_triangulation_regression_pre_drag_vertices,
 )
 from matplotlib.colors import to_rgba
+from napari.components import ViewerModel
 from napari.layers import Image, Points, Shapes
 from napari.layers.base._base_constants import ActionType
 from napari.layers.shapes._shapes_constants import Mode
 from napari.utils.key_bindings import KeymapHandler, coerce_keybinding
 from napari_builtins.io import csv_to_layer_data, napari_write_shapes
-from qtpy.QtWidgets import QComboBox
 from shapely.geometry import Polygon
-from spatialdata import SpatialData, read_zarr
+from spatialdata import SpatialData, deepcopy, read_zarr
 from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity, set_transformation
 
@@ -65,6 +68,7 @@ from spatiato.viewer.shapes_styling import (
 )
 from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.annotation.widget import AnnotationWidget
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 
 _SPACE_PAN_TIP_TEXT = (
@@ -74,97 +78,6 @@ _SPACE_PAN_TIP_TEXT = (
 
 def _rgba(color: str) -> np.ndarray:
     return np.asarray(to_rgba(color), dtype=float)
-
-
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
-class DummySelection:
-    def __init__(self) -> None:
-        self.events = SimpleNamespace(active=DummyEventEmitter())
-        self._active: object | None = None
-
-    @property
-    def active(self) -> object | None:
-        return self._active
-
-    @active.setter
-    def active(self, layer: object | None) -> None:
-        self._active = layer
-        self.events.active.emit(layer)
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
-class ProxyActiveDummySelection(DummySelection):
-    @DummySelection.active.setter
-    def active(self, layer: object | None) -> None:
-        self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
-        self.events.active.emit(layer)
-
-
-class DummyLayers(list):
-    def __init__(self, *, selection: DummySelection | None = None) -> None:
-        super().__init__()
-        self.selection = DummySelection() if selection is None else selection
-        self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
-        )
-
-    def remove(self, layer: object) -> None:
-        super().remove(layer)
-        self.events.removed.emit(layer)
-
-
-class DummyViewer:
-    def __init__(self) -> None:
-        self.layers = DummyLayers()
-
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        return layer
-
-
-class AutoActivatingDummyViewer(DummyViewer):
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        self.layers.selection.active = layer
-        return layer
-
-
-class ProxyActiveAutoActivatingDummyViewer(AutoActivatingDummyViewer):
-    def __init__(self) -> None:
-        self.layers = DummyLayers(selection=ProxyActiveDummySelection())
-
-
-def _combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
-
-
-def _combo_data(combo: QComboBox) -> list[object]:
-    return [combo.itemData(index) for index in range(combo.count())]
-
-
-def _combo_index_for_text(combo: QComboBox, text: str) -> int:
-    for index in range(combo.count()):
-        if combo.itemText(index) == text:
-            return index
-    return -1
 
 
 def _status_text(widget: ShapesAnnotation) -> str:
@@ -249,7 +162,7 @@ def _patch_coordinate_system_names(monkeypatch, coordinate_systems: list[str]) -
     )
 
 
-def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None) -> ShapesAnnotation:
+def _create_embedded_shapes_annotation(qtbot, viewer: NonActivatingDummyViewer | None = None) -> ShapesAnnotation:
     parent = AnnotationWidget(viewer)
     qtbot.addWidget(parent)
     child = parent.shapes_annotation
@@ -259,7 +172,7 @@ def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None)
     return child
 
 
-def _create_ready_annotation_widget(qtbot, viewer: DummyViewer, sdata: SpatialData) -> ShapesAnnotation:
+def _create_ready_annotation_widget(qtbot, viewer: NonActivatingDummyViewer, sdata: SpatialData) -> ShapesAnnotation:
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -516,14 +429,14 @@ def _add_dummy_table_annotating_shapes(sdata: SpatialData, *, shapes_name: str, 
 
 
 def test_shapes_annotation_child_constructs_without_shared_selectors_or_transition_participation(qtbot) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = ShapesAnnotation(viewer)
     qtbot.addWidget(widget)
 
     assert widget.selected_spatialdata is None
     assert widget.selected_coordinate_system is None
-    assert not hasattr(widget, "coordinate_system_combo")
-    assert not hasattr(widget, "shapes_combo")
+    assert not hasattr(widget, "coordinate_system_input")
+    assert not hasattr(widget, "shapes_input")
     assert widget.app_state._coordinate_system_change_participant is None
     assert widget.app_state._primary_shapes_layer_removal_participant is None
 
@@ -532,7 +445,7 @@ def test_shapes_annotation_reload_is_disabled_without_an_existing_shapes_selecti
     qtbot,
     backed_sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -542,17 +455,12 @@ def test_shapes_annotation_reload_is_disabled_without_an_existing_shapes_selecti
     )
     assert widget.reload_shapes_button.isEnabled() is False
 
-    widget._test_parent.shapes_combo.setCurrentIndex(-1)
-
-    assert widget._test_parent.annotation_context.shapes_target is None
-    assert widget.reload_shapes_button.isEnabled() is False
-
 
 def test_shapes_annotation_child_reapplies_context_for_active_create_new_session(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = widget._annotation_layer
@@ -569,7 +477,7 @@ def test_shapes_annotation_child_rejects_context_for_another_coordinate_system(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     context = replace(widget._test_parent.annotation_context, coordinate_system="another-coordinate-system")
 
@@ -577,21 +485,35 @@ def test_shapes_annotation_child_rejects_context_for_another_coordinate_system(
         widget.apply_annotation_context(context)
 
 
-def test_shapes_annotation_widget_connects_to_napari_active_layer_event(qtbot) -> None:
-    viewer = DummyViewer()
+def test_shapes_annotation_widget_follows_the_active_layer_through_the_viewer_adapter(qtbot, monkeypatch) -> None:
+    viewer = NonActivatingDummyViewer()
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    layer = Shapes([], ndim=2)
+    routed_layers: list[object] = []
+    monkeypatch.setattr(widget, "_maybe_adopt_active_shapes_layer", routed_layers.append)
+
+    # The widget listens to the adapter, not to napari's selection directly.
+    assert all(
+        getattr(callback, "__self__", None) is not widget
+        for callback in viewer.layers.selection.events.active._callbacks
+    )
+
+    widget.app_state.viewer_adapter.active_layer_changed.emit(layer)
+
+    assert routed_layers == [layer]
+
+
+def test_shapes_annotation_widget_connects_to_no_napari_layer_list_event(qtbot) -> None:
+    viewer = NonActivatingDummyViewer()
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    callbacks = viewer.layers.selection.events.active._callbacks
-
-    assert any(
-        getattr(callback, "__self__", None) is widget
-        and getattr(callback, "__name__", "") == "_on_active_layer_changed"
-        for callback in callbacks
-    )
+    # The widget follows the layer list through the viewer adapter's signals.
+    for emitter in (viewer.layers.events.inserted, viewer.layers.events.removed, viewer.layers.events.reordered):
+        assert all(getattr(callback, "__self__", None) is not widget for callback in emitter._callbacks)
 
 
 def test_shapes_annotation_widget_active_layer_event_routes_to_placeholder(qtbot, monkeypatch) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     layer = Shapes([], ndim=2)
     routed_layers: list[object] = []
@@ -605,17 +527,17 @@ def test_shapes_annotation_widget_active_layer_event_routes_to_placeholder(qtbot
 def test_shapes_annotation_widget_active_layer_event_ignores_current_layer_and_reentrant_calls(
     qtbot, monkeypatch
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     layer = Shapes([], ndim=2)
     routed_layers: list[object] = []
     monkeypatch.setattr(widget, "_maybe_adopt_active_shapes_layer", routed_layers.append)
 
     widget._annotation_layer = layer
-    widget._on_active_layer_changed(SimpleNamespace(value=layer))
+    widget._on_active_layer_changed(layer)
     widget._annotation_layer = None
     widget._is_handling_active_layer_change = True
-    widget._on_active_layer_changed(SimpleNamespace(value=layer))
+    widget._on_active_layer_changed(layer)
 
     assert routed_layers == []
 
@@ -624,7 +546,7 @@ def test_shapes_annotation_widget_active_primary_shapes_candidate_accepts_compat
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     layer = _register_shapes_candidate_layer(widget, sdata_blobs)
 
@@ -640,7 +562,7 @@ def test_shapes_annotation_widget_active_primary_shapes_candidate_rejects_incomp
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     style_spec = ShapeColumnColorSourceSpec(
         source_kind="shape_column",
@@ -692,7 +614,7 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_opens_an
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -716,7 +638,7 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_opens_an
         widget._annotation_context.shapes_target
         == shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("blobs_polygons")
     )
-    assert widget._test_parent.shapes_combo.currentText() == "blobs_polygons"
+    assert widget._test_parent.shapes_input.value() == "blobs_polygons"
     assert widget.save_shapes_button.isEnabled() is False
     assert widget.create_holes_button.isEnabled() is True
     assert "Existing Shapes Opened" in _status_text(widget)
@@ -732,7 +654,7 @@ def test_shapes_annotation_widget_adopts_auto_active_primary_shapes_after_regist
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
     assert widget._annotation_layer is None
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
 
     load_result = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "blobs_polygons", "global")
     layer = load_result.layer
@@ -743,7 +665,7 @@ def test_shapes_annotation_widget_adopts_auto_active_primary_shapes_after_regist
     assert widget._annotation_edit_guard.layer is layer
     assert widget._annotation_session is not None
     assert widget._annotation_session.shapes_name == "blobs_polygons"
-    assert widget._test_parent.shapes_combo.currentText() == "blobs_polygons"
+    assert widget._test_parent.shapes_input.value() == "blobs_polygons"
     assert widget.save_shapes_button.isEnabled() is False
     assert widget.create_holes_button.isEnabled() is True
 
@@ -765,7 +687,7 @@ def test_shapes_annotation_widget_adopts_proxy_active_primary_shapes_after_regis
     assert widget._annotation_edit_guard.layer is layer
     assert widget._annotation_session is not None
     assert widget._annotation_session.shapes_name == "blobs_polygons"
-    assert widget._test_parent.shapes_combo.currentText() == "blobs_polygons"
+    assert widget._test_parent.shapes_input.value() == "blobs_polygons"
 
 
 def test_shapes_annotation_widget_space_pan_predicate_requires_active_widget_owned_layer(
@@ -836,7 +758,7 @@ def test_shapes_annotation_widget_primary_shapes_registration_ignores_inactive_l
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -847,7 +769,7 @@ def test_shapes_annotation_widget_primary_shapes_registration_ignores_inactive_l
     assert viewer.layers.selection.active is None
     assert widget._annotation_layer is None
     assert widget._annotation_session is None
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
 
 
 def test_shapes_annotation_widget_active_registration_ignores_incompatible_primary_shapes(
@@ -900,14 +822,12 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_switches
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     first_layer = widget._annotation_layer
     assert isinstance(first_layer, Shapes)
     assert widget._annotation_edit_guard.layer is first_layer
@@ -932,7 +852,7 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_switches
         widget._annotation_context.shapes_target
         == shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("other_polygons")
     )
-    assert widget._test_parent.shapes_combo.currentText() == "other_polygons"
+    assert widget._test_parent.shapes_input.value() == "other_polygons"
     assert list(viewer.layers) == [first_layer, other_layer]
     assert "_drag_modes" not in vars(first_layer)
     assert "_drag_modes" in vars(other_layer)
@@ -946,14 +866,12 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_ca
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     first_layer = widget._annotation_layer
     assert isinstance(first_layer, Shapes)
     _add_polygon(first_layer, offset=100)
@@ -981,11 +899,54 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_ca
         widget._annotation_context.shapes_target
         == shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("blobs_polygons")
     )
-    assert widget._test_parent.shapes_combo.currentText() == "blobs_polygons"
+    assert widget._test_parent.shapes_input.value() == "blobs_polygons"
     assert "_drag_modes" in vars(first_layer)
     assert "_drag_modes" not in vars(other_layer)
     assert widget.save_shapes_button.isEnabled() is True
     assert widget.create_holes_button.isEnabled() is True
+
+
+def test_shapes_annotation_widget_layer_list_click_dirty_cancel_keeps_the_old_row_selected(
+    qtbot,
+    monkeypatch,
+    sdata_blobs: SpatialData,
+) -> None:
+    sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
+    viewer = ViewerModel()
+    layer_list = show_layer_list(qtbot, viewer)
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
+    first_layer = widget._annotation_layer
+    assert isinstance(first_layer, Shapes)
+    _add_polygon(first_layer, offset=100)
+    assert widget._annotation_layer_has_unsaved_changes() is True
+    discard_contexts: list[str] = []
+
+    def cancel_discard(*, reason: str) -> bool:
+        discard_contexts.append(reason)
+        return False
+
+    monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
+
+    # napari makes a layer active when it inserts it, so loading the other
+    # element asks once already.
+    other_layer = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global").layer
+    assert discard_contexts == ["shapes_target"]
+    qtbot.waitUntil(lambda: is_selected_in_napari_and_layer_list(viewer, layer_list, first_layer))
+
+    click_layer_list_row(layer_list, other_layer)
+
+    # The click makes the other layer active while Qt is still handling it.
+    # The widget makes the first layer active again only after Qt has
+    # finished the click, so the list highlights the first layer as well.
+    assert discard_contexts == ["shapes_target", "shapes_target"]
+    qtbot.waitUntil(lambda: is_selected_in_napari_and_layer_list(viewer, layer_list, first_layer))
+    assert widget._annotation_layer is first_layer
+    assert widget._annotation_session is not None
+    assert widget._annotation_session.shapes_name == "blobs_polygons"
 
 
 def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_confirm_adopts_layer(
@@ -994,14 +955,12 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_co
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     first_layer = widget._annotation_layer
     assert isinstance(first_layer, Shapes)
     _add_polygon(first_layer, offset=100)
@@ -1029,7 +988,7 @@ def test_shapes_annotation_widget_active_primary_shapes_layer_selection_dirty_co
         widget._annotation_context.shapes_target
         == shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("other_polygons")
     )
-    assert widget._test_parent.shapes_combo.currentText() == "other_polygons"
+    assert widget._test_parent.shapes_input.value() == "other_polygons"
     assert "_drag_modes" not in vars(first_layer)
     assert "_drag_modes" in vars(other_layer)
     assert widget.save_shapes_button.isEnabled() is False
@@ -1042,12 +1001,12 @@ def test_shapes_annotation_widget_asks_before_the_viewer_removes_its_layer_with_
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     parent = widget._test_parent
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_polygons"))
+    choose(parent.shapes_input, "blobs_polygons")
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     other_layer = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global").layer
@@ -3974,7 +3933,7 @@ def test_annotation_layer_edit_guard_vertex_remove_helper_error_warns_without_mu
 
 
 def test_shapes_annotation_widget_shares_app_state(qtbot) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
 
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
@@ -4020,7 +3979,7 @@ def test_shapes_annotation_widget_geometry_event_reuses_one_snapshot_without_rel
     sdata_blobs: SpatialData,
 ) -> None:
     """One completed edit updates Save and parent dirty state without disk-facing refresh."""
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = widget._annotation_layer
@@ -4050,13 +4009,11 @@ def test_shapes_annotation_widget_exact_geometry_restoration_disables_save(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     original_data = [np.asarray(vertices).copy() for vertices in layer.data]
@@ -4078,11 +4035,18 @@ def test_shapes_annotation_widget_validates_empty_invalid_and_duplicate_names(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    assert "Shapes element name must not be empty" in _status_text(widget)
+    assert widget.name_edit.text() == "new_shapes"
+    assert widget.create_layer_button.isEnabled() is True
+
+    # An emptied name is the user's next step, not a problem.
+    widget.name_edit.clear()
+    assert widget.create_layer_button.isEnabled() is False
+    assert "Enter Shapes Name" in _status_text(widget)
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_label.styleSheet()
 
     widget.name_edit.setText("bad/name")
     assert widget.create_layer_button.isEnabled() is False
@@ -4106,7 +4070,7 @@ def test_shapes_annotation_widget_status_cards_shorten_long_identifiers(
     coordinate_system = "global_long_name_" + "x" * 80
     shapes_name = "annotation_shapes_long_name_" + "y" * 80
     _patch_coordinate_system_names(monkeypatch, [coordinate_system])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -4161,7 +4125,7 @@ def test_shapes_annotation_widget_create_layer_adds_registered_active_empty_shap
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
 
     assert widget.create_layer_button.isEnabled() is True
@@ -4213,7 +4177,7 @@ def test_shapes_annotation_widget_invalid_drag_warning_clears_after_release(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = widget._annotation_layer
@@ -4251,7 +4215,7 @@ def test_shapes_annotation_widget_already_invalid_drag_warning_clears_after_reje
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = widget._annotation_layer
@@ -4285,7 +4249,7 @@ def test_shapes_annotation_widget_already_invalid_drag_warning_clears_after_reje
 
 
 def test_shapes_annotation_widget_annotation_edit_warning_uses_generic_title(qtbot) -> None:
-    widget = _create_embedded_shapes_annotation(qtbot, DummyViewer())
+    widget = _create_embedded_shapes_annotation(qtbot, NonActivatingDummyViewer())
 
     widget._set_annotation_edit_warning("Deletion would make the polygon invalid.")
 
@@ -4300,7 +4264,7 @@ def test_shapes_annotation_widget_successful_vertex_delete_clears_stale_edit_war
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = widget._annotation_layer
@@ -4346,13 +4310,11 @@ def test_shapes_annotation_widget_open_existing_target_loads_edit_session_layer(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
 
     assert len(viewer.layers) == 1
     layer = viewer.layers[0]
@@ -4385,14 +4347,12 @@ def test_shapes_annotation_widget_open_existing_target_adopts_loaded_primary_lay
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     load_result = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "blobs_polygons", "global")
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
 
     assert len(viewer.layers) == 1
     assert widget._annotation_layer is load_result.layer
@@ -4405,16 +4365,14 @@ def test_shapes_annotation_widget_adopts_selected_target_loaded_from_viewer(
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     target = shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("blobs_polygons")
     original_open = widget._open_existing_annotation_layer
     monkeypatch.setattr(widget, "_open_existing_annotation_layer", lambda: None)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     monkeypatch.setattr(widget, "_open_existing_annotation_layer", original_open)
 
     assert widget._annotation_context.shapes_target == target
@@ -4438,16 +4396,14 @@ def test_shapes_annotation_widget_ignores_viewer_loaded_nonmatching_target(
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     original_open = widget._open_existing_annotation_layer
     monkeypatch.setattr(widget, "_open_existing_annotation_layer", lambda: None)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     monkeypatch.setattr(widget, "_open_existing_annotation_layer", original_open)
 
     load_result = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global")
@@ -4462,14 +4418,12 @@ def test_shapes_annotation_widget_viewer_load_does_not_steal_active_session(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     annotation_layer = widget._annotation_layer
 
     load_result = app_state.viewer_adapter.ensure_shapes_loaded(sdata_blobs, "other_polygons", "global")
@@ -4485,12 +4439,12 @@ def test_shapes_annotation_widget_lists_multipolygon_source_without_eager_valida
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    assert _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_multipolygons") >= 0
+    assert "blobs_multipolygons" in widget._test_parent.shapes_input.choices()
     assert list(viewer.layers) == []
     assert widget._annotation_layer is None
     assert widget._annotation_session is None
@@ -4501,7 +4455,7 @@ def test_shapes_annotation_widget_validates_only_the_selected_existing_target(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -4525,7 +4479,7 @@ def test_shapes_annotation_widget_validates_only_the_selected_existing_target(
         record_validation,
     )
 
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_polygons"))
+    choose(parent.shapes_input, "blobs_polygons")
 
     assert len(validated_sources) == 1
     assert validated_sources[0] is selected_source
@@ -4542,13 +4496,13 @@ def test_shapes_annotation_widget_rejects_invalid_target_before_releasing_sessio
     monkeypatch: pytest.MonkeyPatch,
     backed_sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     parent = widget._test_parent
     valid_shapes_name = "blobs_polygons"
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, valid_shapes_name))
+    choose(parent.shapes_input, valid_shapes_name)
     layer = widget._annotation_layer
     session = widget._annotation_session
     assert isinstance(layer, Shapes)
@@ -4556,12 +4510,12 @@ def test_shapes_annotation_widget_rejects_invalid_target_before_releasing_sessio
 
     # Invalid geometry remains visible because selector refresh is names-only.
     # Validation happens now, before the accepted session can be released.
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_multipolygons"))
+    choose(parent.shapes_input, "blobs_multipolygons")
 
     assert parent.annotation_context.shapes_target == (
         shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing(valid_shapes_name)
     )
-    assert parent.shapes_combo.currentText() == valid_shapes_name
+    assert parent.shapes_input.value() == valid_shapes_name
     assert widget._annotation_layer is layer
     assert widget._annotation_session is session
     assert "Could Not Open Shapes" in _status_text(widget)
@@ -4587,7 +4541,7 @@ def test_shapes_annotation_widget_edit_existing_save_updates_shapes_element_and_
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -4596,9 +4550,7 @@ def test_shapes_annotation_widget_edit_existing_save_updates_shapes_element_and_
     emitted_events: list[object] = []
     widget.app_state.shapes_element_written.connect(emitted_events.append)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget.save_shapes_button.isEnabled() is False
@@ -4632,14 +4584,12 @@ def test_shapes_annotation_widget_identity_default_guard_keeps_new_generated_row
 ) -> None:
     shapes_name = "generated_regions"
     sdata = _make_generated_annotation_ids_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget._annotation_session is not None
@@ -4676,14 +4626,12 @@ def test_shapes_annotation_widget_identity_default_guard_uses_fallback_source_fe
     sdata_blobs: SpatialData,
 ) -> None:
     shapes_name = "blobs_polygons"
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget._annotation_session is not None
@@ -4708,14 +4656,12 @@ def test_shapes_annotation_widget_identity_default_guard_disconnects_from_cleare
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     _assert_identity_feature_default_missing(layer, "index")
@@ -4737,14 +4683,12 @@ def test_shapes_annotation_widget_edit_existing_preserves_polygon_holes_on_save(
     shapes_name = "hole_regions"
     polygon_1, polygon_2 = _polygon_hole_roundtrip_fixture()
     sdata = _make_polygon_hole_roundtrip_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget.save_shapes_button.isEnabled() is False
@@ -4773,14 +4717,12 @@ def test_shapes_annotation_widget_edit_existing_preserves_non_anchor_hole_vertex
     shapes_name = "hole_regions"
     original_polygon_1, polygon_2 = _polygon_hole_roundtrip_fixture()
     sdata = _make_polygon_hole_roundtrip_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
 
@@ -4806,7 +4748,7 @@ def test_shapes_annotation_widget_edit_existing_preserves_non_anchor_hole_vertex
     np.testing.assert_allclose(saved["score"].to_numpy(), np.asarray([1.25, 2.5]))
     _assert_polygon_hole_geometries_preserved(saved, expected_polygon_1, polygon_2)
 
-    reloaded_viewer = DummyViewer()
+    reloaded_viewer = NonActivatingDummyViewer()
     reloaded_layer = (
         get_or_create_app_state(reloaded_viewer)
         .viewer_adapter.ensure_shapes_loaded(
@@ -4825,14 +4767,12 @@ def test_shapes_annotation_widget_edit_existing_preserves_non_anchor_hole_vertex
 def test_shapes_annotation_widget_create_holes_invalid_selection_warns_without_mutation(qtbot) -> None:
     shapes_name = "create_holes_regions"
     sdata, _shell, _child, _unselected = _make_create_holes_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget.create_holes_button.isEnabled() is True
@@ -4858,14 +4798,12 @@ def test_shapes_annotation_widget_create_holes_render_failure_restores_layer_and
     configure_shapes_triangulation_backend("bermuda")
     shapes_name = "create_holes_regions"
     sdata, _shell, _child, _unselected = _make_create_holes_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     layer.mode = Mode.DIRECT
@@ -4902,14 +4840,12 @@ def test_shapes_annotation_widget_create_holes_render_failure_restores_layer_and
 def test_shapes_annotation_widget_create_holes_mutates_layer_and_marks_dirty(qtbot) -> None:
     shapes_name = "create_holes_regions"
     sdata, shell, child, unselected = _make_create_holes_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget._annotation_layer_has_unsaved_changes() is False
@@ -4936,14 +4872,12 @@ def test_shapes_annotation_widget_create_holes_saves_and_reloads(qtbot) -> None:
     """Integration test for the create-holes, save, and reload path."""
     shapes_name = "create_holes_regions"
     sdata, shell, child, unselected = _make_create_holes_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     layer.selected_data = {0, 1}
@@ -4962,7 +4896,7 @@ def test_shapes_annotation_widget_create_holes_saves_and_reloads(qtbot) -> None:
     assert saved.geometry.iloc[1].equals(unselected)
     assert "Shapes Saved" in _status_text(widget)
 
-    reloaded_viewer = DummyViewer()
+    reloaded_viewer = NonActivatingDummyViewer()
     reloaded_layer = (
         get_or_create_app_state(reloaded_viewer)
         .viewer_adapter.ensure_shapes_loaded(
@@ -4985,14 +4919,12 @@ def test_shapes_annotation_widget_create_holes_table_linked_warning_is_explicit(
     sdata, _shell, _child, _unselected = _make_create_holes_sdata(shapes_name=shapes_name)
     table = _add_dummy_table_annotating_shapes(sdata, shapes_name=shapes_name, table_name=table_name)
     original_obs = table.obs.copy(deep=True)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     assert widget._annotation_session is not None
@@ -5016,14 +4948,12 @@ def test_shapes_annotation_widget_edit_existing_shell_anchor_edit_saves_and_relo
     shapes_name = "hole_regions"
     original_polygon_1, polygon_2 = _polygon_hole_roundtrip_fixture()
     sdata = _make_polygon_hole_roundtrip_sdata(shapes_name=shapes_name)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     assert isinstance(layer, Shapes)
     original_vertices = np.asarray(layer.data[0], dtype=float)
@@ -5051,7 +4981,7 @@ def test_shapes_annotation_widget_edit_existing_shell_anchor_edit_saves_and_relo
     np.testing.assert_allclose(saved["score"].to_numpy(), np.asarray([1.25, 2.5]))
     _assert_polygon_hole_geometries_preserved(saved, expected_polygon_1, polygon_2)
 
-    reloaded_viewer = DummyViewer()
+    reloaded_viewer = NonActivatingDummyViewer()
     reloaded_layer = (
         get_or_create_app_state(reloaded_viewer)
         .viewer_adapter.ensure_shapes_loaded(
@@ -5081,7 +5011,7 @@ def test_shapes_annotation_widget_adopted_native_hole_anchor_edit_saves_and_relo
         shape_type=["polygon", "polygon"],
         name=shapes_name,
     )
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5125,9 +5055,9 @@ def test_shapes_annotation_widget_adopted_native_hole_anchor_edit_saves_and_relo
     assert widget._annotation_session is not None
     assert widget._annotation_session.mode == "edit_existing"
     assert widget._annotation_session.shapes_name == shapes_name
-    assert widget._test_parent.shapes_combo.currentText() == shapes_name
+    assert widget._test_parent.shapes_input.value() == shapes_name
 
-    reloaded_viewer = DummyViewer()
+    reloaded_viewer = NonActivatingDummyViewer()
     reloaded_layer = (
         get_or_create_app_state(reloaded_viewer)
         .viewer_adapter.ensure_shapes_loaded(
@@ -5152,14 +5082,12 @@ def test_shapes_annotation_widget_table_linked_edit_warns_without_mutating_table
     table_name = "shapes_annotation_table"
     table = _add_dummy_table_annotating_shapes(sdata_blobs, shapes_name=shapes_name, table_name=table_name)
     original_obs = table.obs.copy(deep=True)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
 
     assert widget._annotation_session is not None
     assert widget._annotation_session.table_linked is True
@@ -5186,7 +5114,7 @@ def test_shapes_annotation_widget_clears_annotation_state_when_sdata_is_cleared(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -5209,7 +5137,7 @@ def test_shapes_annotation_widget_manual_annotation_layer_deletion_clears_state(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -5224,7 +5152,7 @@ def test_shapes_annotation_widget_manual_annotation_layer_deletion_clears_state(
     assert (
         widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
     )
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert widget.name_edit.isEnabled() is True
     assert widget.create_layer_button.isEnabled() is True
     assert widget.save_shapes_button.isEnabled() is False
@@ -5235,14 +5163,12 @@ def test_shapes_annotation_widget_manual_existing_layer_deletion_resets_selector
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     existing_shapes_name = "blobs_polygons"
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
     removed_layer = widget._annotation_layer
 
     assert removed_layer is not None
@@ -5257,13 +5183,11 @@ def test_shapes_annotation_widget_manual_existing_layer_deletion_resets_selector
     assert (
         widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
     )
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
-    assert _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name) >= 0
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
+    assert existing_shapes_name in widget._test_parent.shapes_input.choices()
     assert widget.save_shapes_button.isEnabled() is False
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
 
     assert widget._annotation_layer is not None
     assert widget._annotation_layer is not removed_layer
@@ -5272,21 +5196,27 @@ def test_shapes_annotation_widget_manual_existing_layer_deletion_resets_selector
     assert widget.save_shapes_button.isEnabled() is False
 
 
-def test_shapes_annotation_widget_removal_listener_defensively_unregisters_annotation_layer(
+def test_shapes_annotation_widget_ends_the_session_when_its_layer_is_removed_from_a_napari_viewer(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = ViewerModel()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
-    layer = viewer.layers[0]
+    layer = widget._annotation_layer
+    assert layer is not None
 
-    widget._on_viewer_layer_removed(SimpleNamespace(value=layer))
+    # The widget hears of the removal from the adapter's
+    # `shapes_layers_changed`, after the adapter has unregistered the layer.
+    viewer.layers.remove(layer)
 
+    assert list(viewer.layers) == []
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is None
     assert widget._annotation_layer is None
-    assert widget._annotation_shapes_name is None
-    assert widget._annotation_coordinate_system is None
+    assert widget._annotation_session is None
+    assert (
+        widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
+    )
     assert widget.name_edit.isEnabled() is True
     assert widget.create_layer_button.isEnabled() is True
     assert widget.save_shapes_button.isEnabled() is False
@@ -5296,7 +5226,7 @@ def test_shapes_annotation_widget_ignores_unrelated_layer_removal(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     annotation_layer = viewer.layers[0]
@@ -5323,7 +5253,7 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5336,12 +5266,10 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
 
     viewer.add_layer(native_layer)
 
-    # Native adoption is deferred from the layer-inserted event with
-    # `QTimer.singleShot(0, ...)`:
-    # napari inserts layer -> layers.events.inserted emitted ->
-    # `_on_viewer_layer_inserted(...)` -> `QTimer.singleShot(0, ...)` ->
-    # later `_maybe_adopt_native_shapes_layer(...)`. The adopted layer should
-    # also be the Spatiato replacement, not the original plain napari Shapes layer.
+    # The adapter reports the native layer one event-loop turn after napari
+    # inserts it, as `unbound_layer_inserted`, so adoption waits that turn
+    # too. The adopted layer should also be the Spatiato replacement, not the
+    # original plain napari Shapes layer.
     qtbot.waitUntil(
         lambda: (
             widget._annotation_session is not None
@@ -5370,7 +5298,7 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
     assert (
         widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
     )
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert widget.name_edit.text() == "native_shapes"
     assert adopted_layer.name == "native_shapes"
     np.testing.assert_allclose(adopted_layer.affine.affine_matrix, np.eye(3))
@@ -5384,11 +5312,34 @@ def test_shapes_annotation_widget_adopts_native_empty_shapes_layer(
     assert widget.save_shapes_button.isEnabled() is False
 
 
+def test_shapes_annotation_widget_adopts_a_native_shapes_layer_added_to_a_napari_viewer(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = ViewerModel()
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    native_layer = Shapes([], shape_type="polygon", name="native_shapes")
+
+    # napari makes the layer active only after its `inserted` event. Adoption
+    # replaces the layer, so it has to wait until napari has finished.
+    viewer.add_layer(native_layer)
+
+    qtbot.waitUntil(lambda: widget._annotation_layer is not None)
+    adopted_layer = widget._annotation_layer
+    assert adopted_layer is not native_layer
+    assert list(viewer.layers) == [adopted_layer]
+    assert viewer.layers.selection.active is adopted_layer
+    assert widget._annotation_session is not None
+    assert widget._annotation_session.shapes_name == "native_shapes"
+
+
 def test_shapes_annotation_widget_saves_adopted_native_nonempty_shapes_layer(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5412,7 +5363,7 @@ def test_shapes_annotation_widget_saves_adopted_native_nonempty_shapes_layer(
     assert widget._annotation_session is not None
     assert widget._annotation_session.mode == "edit_existing"
     assert widget._annotation_session.shapes_name == "native_import"
-    assert widget._test_parent.shapes_combo.currentText() == "native_import"
+    assert widget._test_parent.shapes_input.value() == "native_import"
     assert widget.name_edit.text() == ""
 
 
@@ -5436,7 +5387,7 @@ def test_shapes_annotation_widget_saves_native_csv_layer_with_polygon_hole(
     assert loaded is not None
     data, meta, _layer_type = loaded
     native_layer = Shapes(data, **meta, name="native_hole_import")
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5457,7 +5408,7 @@ def test_shapes_annotation_widget_saves_native_csv_layer_with_polygon_hole(
     assert widget._annotation_session is not None
     assert widget._annotation_session.mode == "edit_existing"
     assert widget._annotation_session.shapes_name == "native_hole_import"
-    assert widget._test_parent.shapes_combo.currentText() == "native_hole_import"
+    assert widget._test_parent.shapes_input.value() == "native_hole_import"
     assert "Shapes Saved" in _status_text(widget)
 
 
@@ -5465,7 +5416,7 @@ def test_shapes_annotation_widget_saves_reloads_adopted_translated_native_shapes
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5534,7 +5485,7 @@ def test_shapes_annotation_widget_native_name_falls_back_and_suffixes_collision(
 ) -> None:
     sdata_blobs.shapes["new_shapes"] = sdata_blobs.shapes["blobs_polygons"].copy()
     sdata_blobs.shapes["New_Shapes_1"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5557,7 +5508,7 @@ def test_shapes_annotation_widget_deferred_native_adoption_ignores_spatiato_load
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -5592,10 +5543,18 @@ def test_shapes_annotation_widget_native_adoption_cancel_removes_pending_import_
         return False
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
+    # Connected after the widget, so it reads the active layer as soon as the
+    # adoption has returned.
+    active_after_adoption: list[object] = []
+    widget.app_state.viewer_adapter.unbound_layer_inserted.connect(
+        lambda _layer: active_after_adoption.append(viewer.layers.selection.active)
+    )
 
     viewer.add_layer(native_layer)
 
-    qtbot.waitUntil(lambda: native_layer not in viewer.layers and viewer.layers.selection.active is annotation_layer)
+    qtbot.waitUntil(lambda: active_after_adoption != [])
+    assert active_after_adoption == [annotation_layer]
+    assert native_layer not in viewer.layers
     assert confirm_calls == ["shapes_target"]
     assert widget._annotation_layer is annotation_layer
     assert widget._annotation_session is not None
@@ -5655,7 +5614,7 @@ def test_shapes_annotation_widget_coordinate_discard_guard_avoids_duplicate_clea
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     _add_polygon(viewer.layers[0])
@@ -5677,7 +5636,7 @@ def test_shapes_annotation_widget_coordinate_discard_guard_avoids_duplicate_clea
     monkeypatch.setattr(widget, "_remove_annotation_layer", remove_annotation_layer)
     monkeypatch.setattr(widget, "_clear_annotation_state", clear_annotation_state)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert layer_transition_guard_values == [True]
     assert clear_call_count == 1
@@ -5690,7 +5649,7 @@ def test_shapes_annotation_widget_discard_saved_annotation_layer_reloads_clean_p
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     dirty_layer = viewer.layers[0]
@@ -5728,15 +5687,13 @@ def test_shapes_annotation_widget_backed_edit_existing_discard_reloads_clean_pri
     qtbot,
     backed_sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     shapes_name = "blobs_polygons"
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     dirty_layer = widget._annotation_layer
     assert isinstance(dirty_layer, Shapes)
     initial_row_count = len(dirty_layer.data)
@@ -5771,14 +5728,12 @@ def test_shapes_annotation_widget_cancelled_shapes_reload_is_a_strict_no_op(
     monkeypatch: pytest.MonkeyPatch,
     backed_sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     shapes_name = "blobs_polygons"
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     session = widget._annotation_session
     live_element = backed_sdata_blobs.shapes[shapes_name]
@@ -5816,14 +5771,12 @@ def test_shapes_annotation_widget_reload_replaces_live_layer_and_publishes_one_e
     backed_sdata_blobs: SpatialData,
     dirty_session: bool,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     shapes_name = "blobs_polygons"
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     previous_layer = widget._annotation_layer
     assert isinstance(previous_layer, Shapes)
 
@@ -5885,14 +5838,12 @@ def test_shapes_annotation_widget_failed_shapes_reload_preserves_dirty_session(
     monkeypatch: pytest.MonkeyPatch,
     backed_sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(backed_sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     shapes_name = "blobs_polygons"
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, shapes_name)
     layer = widget._annotation_layer
     session = widget._annotation_session
     live_element = backed_sdata_blobs.shapes[shapes_name]
@@ -5928,7 +5879,7 @@ def test_shapes_annotation_widget_save_calls_core_with_locked_request_and_report
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -5996,7 +5947,7 @@ def test_shapes_annotation_widget_repeated_save_uses_edit_helper_after_create_su
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     _add_polygon(viewer.layers[0])
@@ -6059,7 +6010,7 @@ def test_shapes_annotation_widget_failed_first_save_keeps_later_overwrite_false(
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     _add_polygon(viewer.layers[0])
@@ -6102,7 +6053,7 @@ def test_shapes_annotation_widget_empty_layer_save_is_disabled_and_does_not_writ
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
 
@@ -6117,7 +6068,7 @@ def test_shapes_annotation_widget_save_writes_real_shapes_element(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -6144,24 +6095,70 @@ def test_shapes_annotation_widget_save_writes_real_shapes_element(
         widget._annotation_context.shapes_target
         == shapes_annotation_widget_module._ShapesAnnotationTarget.edit_existing("new_regions")
     )
-    assert widget._test_parent.shapes_combo.currentText() == "new_regions"
+    assert widget._test_parent.shapes_input.value() == "new_regions"
     assert widget.name_edit.isHidden() is True
     assert widget.name_edit.text() == ""
     assert "Shapes Saved" in _status_text(widget)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "Create shapes...")
-    )
+    choose(widget._test_parent.shapes_input, "Create shapes...")
 
+    # The typed name was consumed by the saved element, so a free name comes back.
     assert widget.name_edit.isHidden() is False
+    assert widget.name_edit.text() == "new_shapes"
+
+
+def test_shapes_annotation_widget_suggests_the_next_free_name_after_saving_the_suggested_one(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = NonActivatingDummyViewer()
+    get_or_create_app_state(viewer).set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    assert widget.name_edit.text() == "new_shapes"
+    widget.create_layer_button.click()
+    _add_polygon(viewer.layers[0])
+    widget.save_shapes_button.click()
+    assert "new_shapes" in sdata_blobs.shapes
+
+    choose(widget._test_parent.shapes_input, "Create shapes...")
+
+    assert widget.name_edit.text() == "new_shapes_1"
+    assert widget.create_layer_button.isEnabled() is True
+
+
+def test_shapes_annotation_widget_keeps_a_typed_name_and_renews_a_suggested_one_for_new_spatialdata(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = NonActivatingDummyViewer()
+    app_state = get_or_create_app_state(viewer)
+    app_state.set_sdata(sdata_blobs)
+    widget = _create_embedded_shapes_annotation(qtbot, viewer)
+    taken_sdata = SpatialData(shapes={"New_Shapes": deepcopy(sdata_blobs.shapes["blobs_polygons"])})
+
+    # Element names are compared without case, as SpatialData does.
+    app_state.set_sdata(taken_sdata, discard_current=True)
+
+    assert widget.name_edit.text() == "new_shapes_1"
+
+    widget.name_edit.setText("tumor_regions")
+    app_state.set_sdata(sdata_blobs, discard_current=True)
+
+    assert widget.name_edit.text() == "tumor_regions"
+
+    # A name the user cleared stays empty too.
+    widget.name_edit.clear()
+    app_state.set_sdata(taken_sdata, discard_current=True)
+
     assert widget.name_edit.text() == ""
+    assert "Enter Shapes Name" in _status_text(widget)
 
 
 def test_shapes_annotation_widget_save_syncs_binding_without_primary_registration_event(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     emitted_bindings: list[object] = []
     widget.app_state.viewer_adapter.primary_shapes_layer_registered.connect(emitted_bindings.append)
@@ -6182,7 +6179,7 @@ def test_shapes_annotation_widget_saved_create_new_layer_can_be_reopened_after_t
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -6195,15 +6192,11 @@ def test_shapes_annotation_widget_saved_create_new_layer_can_be_reopened_after_t
     assert isinstance(binding, ShapesLayerBinding)
     assert list(binding.source_row_id_by_rendered_row) == [0, 1]
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     assert widget._annotation_session is not None
     assert widget._annotation_session.shapes_name == "blobs_polygons"
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "new_regions")
-    )
+    choose(widget._test_parent.shapes_input, "new_regions")
 
     assert widget._annotation_layer is layer
     assert widget._annotation_session is not None
@@ -6216,7 +6209,7 @@ def test_shapes_annotation_widget_keeps_ownership_when_viewer_adds_saved_primary
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -6240,7 +6233,7 @@ def test_shapes_annotation_widget_binding_mismatch_disables_save_without_calling
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]

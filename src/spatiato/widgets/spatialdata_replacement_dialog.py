@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from qtpy.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from spatiato.widgets.shared_styles import (
-    SECONDARY_BUTTON_STYLESHEET,
-    WARNING_BUTTON_STYLESHEET,
-    set_status_card,
-)
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import SECONDARY_BUTTON_STYLESHEET, WARNING_BUTTON_STYLESHEET
 
 
 def confirm_spatialdata_replacement(parent: QWidget | None = None) -> bool:

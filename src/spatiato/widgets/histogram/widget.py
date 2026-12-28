@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
-from qtpy.QtCore import QSignalBlocker, QSize, QStringListModel, Qt
+from qtpy.QtCore import QSignalBlocker, QSize, Qt
 from qtpy.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
-    QCompleter,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -42,31 +42,36 @@ from spatiato.core.spatialdata import (
 )
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS
-from spatiato.widgets.histogram.controller import HistogramController
-from spatiato.widgets.histogram.plot_widget import _HistogramPlotWidget
-from spatiato.widgets.histogram.status_card import (
-    _HistogramStatusCardSpec,
-    build_histogram_calculated_card_spec,
-    build_histogram_error_card_spec,
-    build_histogram_incomplete_card_spec,
-    build_histogram_ready_card_spec,
-    build_histogram_running_card_spec,
+from spatiato.widgets.common.icons import (
+    DISCLOSURE_CHEVRON_SIZE,
+    PLUS_ICON_SIZE,
+    create_disclosure_chevron_icon,
+    create_header_logo,
+    create_plus_icon,
 )
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.image_layer_row import (
     _binding_channel_index,
     _binding_channel_name,
     _ImageLayerRow,
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.overlay_color_button import OverlayColorButton
-from spatiato.widgets.shared_styles import (
+from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.layer_row import _LoadLayerRow
+from spatiato.widgets.common.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import (
     ACTION_BUTTON_STYLESHEET,
-    CALCULATE_BUTTON_STYLESHEET,
     CHECKBOX_STYLESHEET,
-    COMPLETER_POPUP_STYLESHEET,
-    DISCLOSURE_CHEVRON_SIZE,
+    MAIN_ACTION_BUTTON_STYLESHEET,
     SECONDARY_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_SOFT_COLOR,
     WIDGET_BORDER_COLOR,
@@ -79,16 +84,17 @@ from spatiato.widgets.shared_styles import (
     WIDGET_TEXT_COLOR,
     WIDGET_TEXT_MUTED_COLOR,
     WIDGET_WARNING_TEXT_COLOR,
-    CompactComboBox,
-    CompleterPopupLineEdit,
-    apply_scroll_content_surface,
-    apply_widget_surface,
-    build_input_control_stylesheet,
-    create_disclosure_chevron_icon,
-    create_form_label,
-    create_header_logo,
-    format_tooltip,
-    set_status_card,
+)
+from spatiato.widgets.histogram.controller import HistogramController
+from spatiato.widgets.histogram.plot_widget import _HistogramPlotWidget
+from spatiato.widgets.histogram.status_card import (
+    _HistogramStatusCardSpec,
+    build_histogram_calculated_card_spec,
+    build_histogram_error_card_spec,
+    build_histogram_incomplete_card_spec,
+    build_histogram_invalid_card_spec,
+    build_histogram_ready_card_spec,
+    build_histogram_running_card_spec,
 )
 
 if TYPE_CHECKING:
@@ -111,7 +117,6 @@ _SETTINGS_TOGGLE_STYLESHEET = (
     f"border: 1px solid {WIDGET_BORDER_COLOR}; "
     "border-radius: 8px; "
     f"color: {WIDGET_TEXT_COLOR}; "
-    "font-size: 13px; "
     "font-weight: 600; "
     "padding: 3px 10px; "
     "min-height: 26px; "
@@ -134,11 +139,12 @@ _EMPTY_STATE_STYLESHEET = (
     "border-radius: 8px; "
     "padding: 12px;"
 )
-_SETTING_SCALE_CONTROL_WIDTH = 150
-_SETTING_NUMERIC_CONTROL_WIDTH = 112
-_SETTING_BINS_CONTROL_WIDTH = 96
+# One width for every field in the settings form, so that their right edges line up.
+_SETTING_CONTROL_WIDTH = 112
 _DEFAULT_SCALE = "scale0"
-_DEFAULT_SETTINGS = HistogramSettings()
+# Log counts by default: the background peak of an image dominates a linear count axis and hides
+# the bright tail, where the upper contrast limit goes.
+_DEFAULT_SETTINGS = HistogramSettings(log_y=True)
 
 
 @dataclass
@@ -170,6 +176,26 @@ class _HistogramOverlayMatch:
             )
 
 
+@dataclass(frozen=True)
+class _HistogramTargetResolution:
+    """Describe the image channel a card points at, or why it points at none.
+
+    ``message`` says why there is no target. ``message_is_next_step`` tells
+    whether that is the user's next choice, such as an image to choose, rather
+    than a problem with the input, such as a channel that cannot be used.
+    """
+
+    target: HistogramTarget | None
+    message: str | None = None
+    message_is_next_step: bool = False
+
+    def __post_init__(self) -> None:
+        if (self.target is None) == (self.message is None):
+            raise ValueError("A histogram target resolution needs either a target or a message.")
+        if self.message_is_next_step and self.message is None:
+            raise ValueError("Only a message can be a next step.")
+
+
 @dataclass
 class _HistogramCard:
     """Own one Histogram target's UI and optional fixed-binding overlay row.
@@ -177,13 +203,13 @@ class _HistogramCard:
     The card's Viewer section is reconciled from
     ``_HistogramOverlayMatch.state``:
 
-    - ``missing`` shows ``pending_overlay_controls``, containing the initial
-      color picker and `Load in viewer` button;
-    - ``unique`` replaces the pending controls with ``overlay_row``, which
-      presents visibility, channel name, colormap, and removal controls;
-    - ``ambiguous`` replaces the editing controls with
-      ``overlay_state_label``;
-    - ``invalid`` shows the pending controls in a disabled state.
+    - ``missing`` shows ``overlay_load_row``, the "Not in viewer" row with the
+      color the layer will load in and its "Load" button;
+    - ``unique`` replaces the load row with ``overlay_row``, which presents
+      visibility, channel name, colormap, and removal controls, in the same
+      places;
+    - ``ambiguous`` replaces both rows with ``overlay_state_label``;
+    - ``invalid`` shows the load row with its color and "Load" disabled.
 
     ``viewer_controls`` and ``viewer_controls_layout`` provide the stable
     container into which the live overlay row is inserted. ``overlay_row``
@@ -192,9 +218,9 @@ class _HistogramCard:
     ``HistogramWidget`` owns membership reconciliation and validated layer
     mutations.
 
-    ``channel_search_input`` may contain transient search text.
-    ``accepted_channel_name`` is the persistent selection used for Histogram
-    and overlay target resolution; typing alone never changes that target.
+    The value of ``channel_input`` is the channel used for Histogram and
+    overlay target resolution. Text typed into the field does not change that
+    target until the user accepts a channel.
 
     Contrast synchronization remains separate because it belongs to the
     calculated Histogram plot rather than the overlay row.
@@ -202,14 +228,12 @@ class _HistogramCard:
 
     card_id: str
     container: QFrame
-    coordinate_system_combo: CompactComboBox
-    image_combo: CompactComboBox
-    channel_search_input: CompleterPopupLineEdit
-    channel_completer_model: QStringListModel
-    accepted_channel_name: str | None
+    coordinate_system_input: SearchableChoiceInput
+    image_input: SearchableChoiceInput
+    channel_input: SearchableChoiceInput
     viewer_controls: QWidget
     viewer_controls_layout: QVBoxLayout
-    pending_overlay_controls: QWidget
+    overlay_load_row: _LoadLayerRow
     overlay_state_label: QLabel
     overlay_color_button: OverlayColorButton
     load_overlay_button: QPushButton
@@ -236,11 +260,6 @@ class _HistogramCard:
     contrast_sync_state: _HistogramContrastSyncState | None = None
     contrast_sync_message: str | None = None
 
-    @property
-    def channel_names(self) -> tuple[str, ...]:
-        """Return the channels currently exposed by the completer model."""
-        return tuple(self.channel_completer_model.stringList())
-
 
 class HistogramWidget(QWidget):
     """Qt shell for explicit per-card image histogram and overlay requests.
@@ -251,15 +270,16 @@ class HistogramWidget(QWidget):
     ``_ImageLayerRow`` listens directly to its
     bound layer's visibility and colormap events. User intent signals are handled
     by ``HistogramWidget``, which validates the current live binding before
-    changing its visibility or colormap, or requesting its removal through
-    ``ViewerAdapter``. Histogram cards never exchange presentation events with
-    Viewer cards.
+    changing its visibility or colormap, or asking ``ViewerAdapter`` to make it
+    napari's active layer or to remove it. Adapter ``active_layer_changed``
+    events highlight the row of napari's active layer in every card. Histogram
+    cards never exchange presentation events with Viewer cards.
     """
 
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("histogram_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
 
         self._app_state = get_or_create_app_state(napari_viewer)
@@ -278,6 +298,7 @@ class HistogramWidget(QWidget):
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("histogram_scroll_content")
@@ -291,18 +312,14 @@ class HistogramWidget(QWidget):
 
         header_logo = create_header_logo("histogram_header_logo")
 
-        action_row = QWidget()
-        action_row.setObjectName("histogram_add_action_row")
-        action_layout = QHBoxLayout(action_row)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.setSpacing(8)
-        self.add_button = QPushButton("Add")
+        self.add_button = QPushButton("Add histogram")
         self.add_button.setObjectName("histogram_add_button")
+        self.add_button.setIcon(create_plus_icon())
+        self.add_button.setIconSize(QSize(PLUS_ICON_SIZE, PLUS_ICON_SIZE))
         self.add_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
+        self.add_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.add_button.clicked.connect(self.add_histogram_card)
-        action_layout.addWidget(self.add_button)
-        action_layout.addStretch(1)
 
         self.empty_state_label = QLabel("No histograms")
         self.empty_state_label.setObjectName("histogram_empty_state")
@@ -319,7 +336,7 @@ class HistogramWidget(QWidget):
         self.cards_layout.setSpacing(10)
 
         content_layout.addWidget(header_logo)
-        content_layout.addWidget(action_row)
+        content_layout.addWidget(self.add_button)
         content_layout.addWidget(self.empty_state_label)
         content_layout.addWidget(self.cards_container)
         content_layout.addStretch(1)
@@ -327,6 +344,7 @@ class HistogramWidget(QWidget):
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.coordinate_system_changed.connect(self._on_coordinate_system_changed)
         self._app_state.viewer_adapter.image_layers_changed.connect(self._on_image_layers_changed)
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
         self._update_empty_state()
 
     @property
@@ -414,59 +432,20 @@ class HistogramWidget(QWidget):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
 
-        coordinate_system_combo = self._create_combo(
-            f"histogram_coordinate_system_combo_{card_id}",
-            placeholder="Choose coordinate system",
+        coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        coordinate_system_input.setObjectName(f"histogram_coordinate_system_input_{card_id}")
+        coordinate_system_input.value_changed.connect(
+            lambda _coordinate_system, current_card_id=card_id: self._on_card_coordinate_system_changed(current_card_id)
         )
-        coordinate_system_combo.currentIndexChanged.connect(
-            lambda _index, current_card_id=card_id: self._on_card_coordinate_system_changed(current_card_id)
+        image_input = SearchableChoiceInput(placeholder_text="Choose image")
+        image_input.setObjectName(f"histogram_image_input_{card_id}")
+        image_input.value_changed.connect(
+            lambda _image_name, current_card_id=card_id: self._on_card_image_changed(current_card_id)
         )
-        image_combo = self._create_combo(f"histogram_image_combo_{card_id}", placeholder="Choose image")
-        image_combo.currentIndexChanged.connect(
-            lambda _index, current_card_id=card_id: self._on_card_image_changed(current_card_id)
-        )
-        channel_search_input = CompleterPopupLineEdit()
-        channel_search_input.setObjectName(f"histogram_channel_search_input_{card_id}")
-        channel_search_input.setPlaceholderText("Search or select channel")
-        channel_search_input.setStyleSheet(build_input_control_stylesheet("QLineEdit"))
-        channel_search_input.setMinimumWidth(0)
-        channel_search_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        channel_search_input.set_completion_popup_on_entry_enabled(True)
-
-        channel_completer_model = QStringListModel(channel_search_input)
-        channel_completer = QCompleter(channel_completer_model, channel_search_input)
-        channel_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-        channel_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        channel_completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        channel_completer.setMaxVisibleItems(10)
-        channel_completer.popup().setStyleSheet(COMPLETER_POPUP_STYLESHEET)
-        channel_search_input.setCompleter(channel_completer)
-        channel_completer.activated[str].connect(
-            lambda text, current_card_id=card_id: self._accept_card_channel_text(current_card_id, text)
-        )
-        channel_search_input.returnPressed.connect(
-            lambda current_card_id=card_id, current_input=channel_search_input: self._accept_card_channel_text(
-                current_card_id,
-                current_input.text(),
-            )
-        )
-        channel_search_input.editingFinished.connect(
-            lambda current_card_id=card_id: self._restore_card_channel_text_by_id(current_card_id)
-        )
-
-        overlay_color_button = OverlayColorButton(DEFAULT_OVERLAY_COLORS[0])
-        overlay_color_button.setObjectName(f"histogram_overlay_color_button_{card_id}")
-        overlay_color_button.setEnabled(False)
-
-        load_overlay_button = QPushButton("Load in viewer")
-        load_overlay_button.setObjectName(f"histogram_load_overlay_button_{card_id}")
-        load_overlay_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        load_overlay_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
-        load_overlay_button.setToolTip(format_tooltip("Load selected channel as a napari overlay layer"))
-        load_overlay_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        load_overlay_button.setEnabled(False)
-        load_overlay_button.clicked.connect(
-            lambda _checked=False, current_card_id=card_id: self._load_card_overlay(current_card_id)
+        channel_input = SearchableChoiceInput(placeholder_text="Search or select channel")
+        channel_input.setObjectName(f"histogram_channel_input_{card_id}")
+        channel_input.value_changed.connect(
+            lambda _channel_name, current_card_id=card_id: self._on_card_channel_changed(current_card_id)
         )
 
         viewer_controls = QWidget()
@@ -477,13 +456,29 @@ class HistogramWidget(QWidget):
         viewer_controls_layout.setContentsMargins(0, 0, 0, 0)
         viewer_controls_layout.setSpacing(8)
 
-        pending_overlay_controls = QWidget(viewer_controls)
-        pending_overlay_controls.setObjectName(f"histogram_pending_overlay_controls_{card_id}")
-        pending_overlay_controls_layout = QHBoxLayout(pending_overlay_controls)
-        pending_overlay_controls_layout.setContentsMargins(0, 0, 0, 0)
-        pending_overlay_controls_layout.setSpacing(8)
-        pending_overlay_controls_layout.addWidget(load_overlay_button, 1)
-        pending_overlay_controls_layout.addWidget(overlay_color_button)
+        overlay_color_button = OverlayColorButton(DEFAULT_OVERLAY_COLORS[0])
+        overlay_color_button.setObjectName(f"histogram_overlay_color_button_{card_id}")
+        overlay_color_button.setEnabled(False)
+        overlay_color_button.displayed_color_changed.connect(
+            lambda current_card_id=card_id: self._on_card_swatch_changed(current_card_id)
+        )
+
+        # While the channel is not loaded, the Viewer's "Not in viewer … Load" row stands in
+        # for its layer row. Without the empty slot for the eye button, which in this narrow
+        # field would look like a gap and leave too little room for the text.
+        overlay_load_row = _LoadLayerRow(
+            accessibility_label="selected channel",
+            controls=(overlay_color_button,),
+            reserve_eye_slot=False,
+            parent=viewer_controls,
+        )
+        overlay_load_row.setObjectName(f"histogram_overlay_load_row_{card_id}")
+        overlay_load_row.load_requested.connect(
+            lambda current_card_id=card_id: self._load_card_overlay(current_card_id)
+        )
+        load_overlay_button = overlay_load_row.load_button
+        load_overlay_button.setObjectName(f"histogram_load_overlay_button_{card_id}")
+        load_overlay_button.setEnabled(False)
 
         overlay_state_label = QLabel(viewer_controls)
         overlay_state_label.setObjectName(f"histogram_overlay_state_label_{card_id}")
@@ -497,12 +492,12 @@ class HistogramWidget(QWidget):
         )
         overlay_state_label.setVisible(False)
 
-        viewer_controls_layout.addWidget(pending_overlay_controls)
+        viewer_controls_layout.addWidget(overlay_load_row)
         viewer_controls_layout.addWidget(overlay_state_label)
 
-        form.addRow(create_form_label("Coordinate system"), coordinate_system_combo)
-        form.addRow(create_form_label("Image"), image_combo)
-        form.addRow(create_form_label("Channel"), channel_search_input)
+        form.addRow(create_form_label("Coordinate system"), coordinate_system_input)
+        form.addRow(create_form_label("Image"), image_input)
+        form.addRow(create_form_label("Channel"), channel_input)
         form.addRow(create_form_label("Viewer"), viewer_controls)
 
         settings_toggle = QToolButton()
@@ -528,7 +523,7 @@ class HistogramWidget(QWidget):
         settings_layout.setVerticalSpacing(8)
 
         scale_combo = self._create_combo(f"histogram_scale_combo_{card_id}", placeholder=_DEFAULT_SCALE)
-        self._set_compact_setting_control(scale_combo, _SETTING_SCALE_CONTROL_WIDTH)
+        self._set_compact_setting_control(scale_combo, _SETTING_CONTROL_WIDTH)
         scale_combo.currentIndexChanged.connect(
             lambda _index, current_card_id=card_id: self._on_card_target_or_settings_changed(current_card_id)
         )
@@ -538,10 +533,20 @@ class HistogramWidget(QWidget):
         bins_spin.setRange(1, 1_000_000)
         bins_spin.setValue(_DEFAULT_SETTINGS.bins)
         bins_spin.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self._set_compact_setting_control(bins_spin, _SETTING_BINS_CONTROL_WIDTH)
+        # A plain number field, as the fields below it: steps of one bin are of no use, and the
+        # keyboard arrows and the scroll wheel still step the value.
+        bins_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         bins_spin.valueChanged.connect(
             lambda _value, current_card_id=card_id: self._on_card_target_or_settings_changed(current_card_id)
         )
+        # napari's style sheet gives spin boxes a minimum width, which Qt sets again each time the
+        # style is applied, over a fixed width. The box therefore fills a holder of the column's width.
+        bins_field = QWidget()
+        bins_field.setObjectName(f"histogram_bins_field_{card_id}")
+        self._set_compact_setting_control(bins_field, _SETTING_CONTROL_WIDTH)
+        bins_field_layout = QHBoxLayout(bins_field)
+        bins_field_layout.setContentsMargins(0, 0, 0, 0)
+        bins_field_layout.addWidget(bins_spin)
 
         value_range_low_edit = self._create_line_edit(f"histogram_value_range_low_edit_{card_id}", "auto")
         value_range_high_edit = self._create_line_edit(f"histogram_value_range_high_edit_{card_id}", "auto")
@@ -553,13 +558,14 @@ class HistogramWidget(QWidget):
             percentile_min_edit,
             percentile_max_edit,
         ):
-            self._set_compact_setting_control(numeric_edit, _SETTING_NUMERIC_CONTROL_WIDTH)
+            self._set_compact_setting_control(numeric_edit, _SETTING_CONTROL_WIDTH)
 
         density_checkbox = self._create_checkbox(f"histogram_density_checkbox_{card_id}", "Density")
         exclude_nan_checkbox = self._create_checkbox(f"histogram_exclude_nan_checkbox_{card_id}", "Exclude NaN")
         exclude_nan_checkbox.setChecked(_DEFAULT_SETTINGS.exclude_nan)
         exclude_zeros_checkbox = self._create_checkbox(f"histogram_exclude_zeros_checkbox_{card_id}", "Exclude zeros")
         log_y_checkbox = self._create_checkbox(f"histogram_log_y_checkbox_{card_id}", "Log scale")
+        log_y_checkbox.setChecked(_DEFAULT_SETTINGS.log_y)
         checkbox_panel = QWidget()
         checkbox_panel.setObjectName(f"histogram_filter_panel_{card_id}")
         checkbox_panel.setStyleSheet(_SETTINGS_PANEL_STYLESHEET)
@@ -595,7 +601,7 @@ class HistogramWidget(QWidget):
         )
 
         settings_layout.addRow(create_form_label("Scale"), scale_combo)
-        settings_layout.addRow(create_form_label("Bins"), bins_spin)
+        settings_layout.addRow(create_form_label("Bins"), bins_field)
         settings_layout.addRow(create_form_label("Range min"), value_range_low_edit)
         settings_layout.addRow(create_form_label("Range max"), value_range_high_edit)
         settings_layout.addRow(create_form_label("Percentile min"), percentile_min_edit)
@@ -619,7 +625,7 @@ class HistogramWidget(QWidget):
         calculate_button = QPushButton("Show histogram")
         calculate_button.setObjectName(f"histogram_calculate_button_{card_id}")
         calculate_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        calculate_button.setStyleSheet(CALCULATE_BUTTON_STYLESHEET)
+        calculate_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
         calculate_button.setEnabled(False)
         calculate_button.clicked.connect(
             lambda _checked=False, current_card_id=card_id: self._calculate_histogram(current_card_id)
@@ -629,7 +635,7 @@ class HistogramWidget(QWidget):
         sync_percentiles_button = QPushButton("Sync contrast limits")
         sync_percentiles_button.setObjectName(f"histogram_sync_percentiles_button_{card_id}")
         sync_percentiles_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        sync_percentiles_button.setStyleSheet(CALCULATE_BUTTON_STYLESHEET)
+        sync_percentiles_button.setStyleSheet(ACTION_BUTTON_STYLESHEET)
         sync_percentiles_button.setEnabled(False)
         sync_percentiles_button.clicked.connect(
             lambda _checked=False, current_card_id=card_id: self._sync_percentiles_to_contrast_limits(current_card_id)
@@ -657,14 +663,12 @@ class HistogramWidget(QWidget):
         histogram_card = _HistogramCard(
             card_id=card_id,
             container=container,
-            coordinate_system_combo=coordinate_system_combo,
-            image_combo=image_combo,
-            channel_search_input=channel_search_input,
-            channel_completer_model=channel_completer_model,
-            accepted_channel_name=None,
+            coordinate_system_input=coordinate_system_input,
+            image_input=image_input,
+            channel_input=channel_input,
             viewer_controls=viewer_controls,
             viewer_controls_layout=viewer_controls_layout,
-            pending_overlay_controls=pending_overlay_controls,
+            overlay_load_row=overlay_load_row,
             overlay_state_label=overlay_state_label,
             overlay_color_button=overlay_color_button,
             load_overlay_button=load_overlay_button,
@@ -688,6 +692,7 @@ class HistogramWidget(QWidget):
             reset_settings_button=reset_settings_button,
         )
         self._refresh_settings_summary(histogram_card)
+        self._refresh_card_plot_color(histogram_card)
         return histogram_card
 
     def _create_combo(self, object_name: str, *, placeholder: str) -> CompactComboBox:
@@ -706,8 +711,9 @@ class HistogramWidget(QWidget):
 
     @staticmethod
     def _set_compact_setting_control(widget: QWidget, width: int) -> None:
-        widget.setMinimumWidth(0)
-        widget.setMaximumWidth(width)
+        # An exact width, so that a field with a narrower size hint, such as the bins holder, still
+        # ends with the others.
+        widget.setFixedWidth(width)
         widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def _create_checkbox(self, object_name: str, text: str) -> QCheckBox:
@@ -733,7 +739,7 @@ class HistogramWidget(QWidget):
             return
 
         for histogram_card in self._cards.values():
-            if self._current_text_data(histogram_card.coordinate_system_combo) is None:
+            if histogram_card.coordinate_system_input.value() is None:
                 self._refresh_card_selectors(
                     histogram_card, preferred_coordinate_system=self._app_state.coordinate_system
                 )
@@ -756,55 +762,13 @@ class HistogramWidget(QWidget):
         self._refresh_card_scale_options(histogram_card, select_default=True)
         self._update_card_state(card_id)
 
-    def _accept_card_channel_text(self, card_id: str, text: str) -> None:
-        histogram_card = self._cards.get(card_id)
-        if histogram_card is None or not histogram_card.channel_search_input.isEnabled():
-            return
-
-        channel_name = self._resolve_card_channel_text(histogram_card, text)
-        if channel_name is None:
-            self._restore_card_channel_text(histogram_card)
-            return
-        if channel_name == histogram_card.accepted_channel_name:
-            histogram_card.channel_search_input.setText(channel_name)
-            return
-
-        # A row belongs to the previously accepted target. Disconnect it before
-        # changing target identity; reconciliation may construct a replacement.
+    def _on_card_channel_changed(self, card_id: str) -> None:
+        histogram_card = self._get_card(card_id)
+        # The row belongs to the previous channel; reconciliation may build one for the new channel.
         self._dispose_card_overlay_row(histogram_card)
-        histogram_card.accepted_channel_name = channel_name
-        histogram_card.channel_search_input.setText(channel_name)
         histogram_card.viewer_action_message = None
         self._refresh_overlay_color_default(histogram_card)
         self._on_card_target_or_settings_changed(card_id)
-
-    @staticmethod
-    def _resolve_card_channel_text(histogram_card: _HistogramCard, text: str) -> str | None:
-        normalized_text = text.strip()
-        if not normalized_text:
-            return None
-
-        for channel_name in histogram_card.channel_names:
-            if channel_name == normalized_text:
-                return channel_name
-
-        matches = [
-            channel_name
-            for channel_name in histogram_card.channel_names
-            if channel_name.casefold() == normalized_text.casefold()
-        ]
-        return matches[0] if len(matches) == 1 else None
-
-    def _restore_card_channel_text_by_id(self, card_id: str) -> None:
-        histogram_card = self._cards.get(card_id)
-        if histogram_card is not None:
-            self._restore_card_channel_text(histogram_card)
-
-    @staticmethod
-    def _restore_card_channel_text(histogram_card: _HistogramCard) -> None:
-        accepted_text = histogram_card.accepted_channel_name or ""
-        if histogram_card.channel_search_input.text() != accepted_text:
-            histogram_card.channel_search_input.setText(accepted_text)
 
     def _on_card_target_or_settings_changed(self, card_id: str) -> None:
         histogram_card = self._get_card(card_id)
@@ -823,39 +787,38 @@ class HistogramWidget(QWidget):
             if self.selected_spatialdata is None
             else get_coordinate_system_names_from_sdata(self.selected_spatialdata)
         )
-        current_coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
+        current_coordinate_system = histogram_card.coordinate_system_input.value()
         selected_coordinate_system = None
         if preferred_coordinate_system in coordinate_systems:
             selected_coordinate_system = preferred_coordinate_system
         elif current_coordinate_system in coordinate_systems:
             selected_coordinate_system = current_coordinate_system
 
-        self._set_combo_items(histogram_card.coordinate_system_combo, coordinate_systems, selected_coordinate_system)
+        histogram_card.coordinate_system_input.set_choices(coordinate_systems, value=selected_coordinate_system)
         self._refresh_card_image_options(histogram_card)
         self._refresh_card_channel_options(histogram_card)
         self._refresh_card_scale_options(histogram_card, select_default=select_default_scale)
 
     def _refresh_card_image_options(self, histogram_card: _HistogramCard) -> None:
         sdata = self.selected_spatialdata
-        coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
-        current_image_name = self._current_text_data(histogram_card.image_combo)
-        items: list[tuple[str, str]] = []
+        coordinate_system = histogram_card.coordinate_system_input.value()
+        image_names: list[str] = []
         if sdata is not None and coordinate_system is not None:
-            items = [
-                (option.display_name, option.image_name)
+            image_names = [
+                option.image_name
                 for option in get_spatialdata_image_options_for_coordinate_system_from_sdata(
                     sdata=sdata,
                     coordinate_system=coordinate_system,
                 )
             ]
 
-        valid_image_names = {image_name for _display_name, image_name in items}
-        selected_image_name = current_image_name if current_image_name in valid_image_names else None
-        self._set_combo_items(histogram_card.image_combo, items, selected_image_name)
+        current_image_name = histogram_card.image_input.value()
+        selected_image_name = current_image_name if current_image_name in image_names else None
+        histogram_card.image_input.set_choices(image_names, value=selected_image_name)
 
     def _refresh_card_channel_options(self, histogram_card: _HistogramCard) -> None:
         sdata = self.selected_spatialdata
-        image_name = self._current_text_data(histogram_card.image_combo)
+        image_name = histogram_card.image_input.value()
         channel_names: list[str] = []
         channel_error: str | None = None
 
@@ -868,16 +831,14 @@ class HistogramWidget(QWidget):
                 if not channel_names:
                     channel_error = f"Image `{image_name}` does not expose channel names."
 
-        if (
-            histogram_card.accepted_channel_name is not None
-            and histogram_card.accepted_channel_name not in channel_names
-        ):
+        current_channel_name = histogram_card.channel_input.value()
+        selected_channel_name = current_channel_name if current_channel_name in channel_names else None
+        if current_channel_name is not None and selected_channel_name is None:
+            # The row belongs to the channel that is no longer available.
             self._dispose_card_overlay_row(histogram_card)
-            histogram_card.accepted_channel_name = None
 
-        histogram_card.channel_completer_model.setStringList(channel_names)
-        histogram_card.channel_search_input.setEnabled(bool(channel_names) and channel_error is None)
-        self._restore_card_channel_text(histogram_card)
+        histogram_card.channel_input.set_choices(channel_names, value=selected_channel_name)
+        histogram_card.channel_input.setEnabled(bool(channel_names) and channel_error is None)
         self._card_channel_errors[histogram_card.card_id] = channel_error or ""
         self._refresh_overlay_color_default(histogram_card)
 
@@ -888,7 +849,7 @@ class HistogramWidget(QWidget):
         select_default: bool = False,
     ) -> None:
         sdata = self.selected_spatialdata
-        image_name = self._current_text_data(histogram_card.image_combo)
+        image_name = histogram_card.image_input.value()
         current_scale = self._current_text_data(histogram_card.scale_combo)
         scales = [_DEFAULT_SCALE]
         default_scale: str | None = _DEFAULT_SCALE
@@ -915,12 +876,12 @@ class HistogramWidget(QWidget):
         self._refresh_settings_summary(histogram_card)
 
     def _refresh_overlay_color_default(self, histogram_card: _HistogramCard) -> None:
-        channel_name = histogram_card.accepted_channel_name
+        channel_name = histogram_card.channel_input.value()
         if channel_name is None:
             histogram_card.overlay_color_button.set_color(DEFAULT_OVERLAY_COLORS[0])
             return
 
-        channel_index = histogram_card.channel_names.index(channel_name)
+        channel_index = histogram_card.channel_input.choices().index(channel_name)
         histogram_card.overlay_color_button.set_color(
             DEFAULT_OVERLAY_COLORS[channel_index % len(DEFAULT_OVERLAY_COLORS)]
         )
@@ -928,16 +889,13 @@ class HistogramWidget(QWidget):
     def _set_combo_items(
         self,
         combo: CompactComboBox,
-        items: list[str] | list[tuple[str, str]],
+        items: list[str],
         selected_data: str | None,
     ) -> None:
         with QSignalBlocker(combo):
             combo.clear()
             for item in items:
-                if isinstance(item, tuple):
-                    combo.addItem(item[0], item[1])
-                else:
-                    combo.addItem(item, item)
+                combo.addItem(item, item)
 
             selected_index = -1
             if selected_data is not None:
@@ -991,7 +949,7 @@ class HistogramWidget(QWidget):
         return -1
 
     def _refresh_settings_summary(self, histogram_card: _HistogramCard) -> None:
-        histogram_card.settings_toggle.setText("Histogram Settings")
+        histogram_card.settings_toggle.setText("Histogram settings")
         histogram_card.settings_toggle.setToolTip(
             format_tooltip("\n".join(self._settings_tooltip_lines(histogram_card)))
         )
@@ -1053,7 +1011,10 @@ class HistogramWidget(QWidget):
 
     def _bind_card_state(self, card_id: str) -> None:
         histogram_card = self._get_card(card_id)
-        target, validation_error = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
+        next_step = resolution.message if resolution.message_is_next_step else None
+        validation_error = None if resolution.message_is_next_step else resolution.message
         settings = None
         if target is not None:
             try:
@@ -1061,14 +1022,15 @@ class HistogramWidget(QWidget):
             except ValueError as error:
                 validation_error = str(error)
 
-        # Bind invalid states too, so the controller clears stale calculable
-        # requests/results and owns the current warning message for the card.
+        # Bind incomplete and invalid states too, so the controller clears stale
+        # calculable requests/results and owns the current message for the card.
         self._histogram_controller.bind(
             card_id,
             self.selected_spatialdata,
             target,
             settings,
             validation_error=validation_error,
+            next_step=next_step,
         )
 
     def _refresh_card_after_controller_update(self, card_id: str) -> None:
@@ -1094,11 +1056,13 @@ class HistogramWidget(QWidget):
         if self._histogram_controller.is_running(card_id):
             spec = build_histogram_running_card_spec(message)
         elif kind == "warning":
-            spec = build_histogram_incomplete_card_spec(message)
+            spec = build_histogram_invalid_card_spec(message)
         elif kind == "error":
             spec = build_histogram_error_card_spec(message)
         elif kind == "success":
             spec = build_histogram_calculated_card_spec(message)
+        elif not self._histogram_controller.can_calculate(card_id):
+            spec = build_histogram_incomplete_card_spec(message)
         else:
             spec = build_histogram_ready_card_spec(message)
         extra_lines: list[str] = []
@@ -1150,11 +1114,12 @@ class HistogramWidget(QWidget):
 
     def _resolve_card_overlay_match(self, histogram_card: _HistogramCard) -> _HistogramOverlayMatch:
         sdata = self.selected_spatialdata
-        target, validation_message = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
         if sdata is None or target is None:
             return _HistogramOverlayMatch(
                 state="invalid",
-                message=validation_message or "Choose a valid image channel.",
+                message=resolution.message or "Choose a valid image channel.",
             )
 
         adapter = self._app_state.viewer_adapter
@@ -1241,25 +1206,40 @@ class HistogramWidget(QWidget):
                         binding,
                     )
                 )
+                row.color_button.displayed_color_changed.connect(
+                    partial(self._on_card_swatch_changed, histogram_card.card_id)
+                )
+                row.activation_requested.connect(
+                    partial(
+                        self._activate_card_overlay_layer,
+                        histogram_card.card_id,
+                        binding,
+                    )
+                )
                 histogram_card.overlay_row = row
                 histogram_card.viewer_controls_layout.addWidget(row)
+                self._apply_active_layer_to_card_row(
+                    histogram_card,
+                    self._app_state.viewer_adapter.get_active_layer(),
+                )
+                self._refresh_card_plot_color(histogram_card)
 
-            histogram_card.pending_overlay_controls.setVisible(False)
+            histogram_card.overlay_load_row.setVisible(False)
             histogram_card.overlay_state_label.setVisible(False)
             return
 
         cache_color = match.state in {"missing", "ambiguous"} and self._card_row_matches_current_target(histogram_card)
         self._dispose_card_overlay_row(histogram_card, cache_color=cache_color)
         if match.state == "ambiguous":
-            histogram_card.pending_overlay_controls.setVisible(False)
+            histogram_card.overlay_load_row.setVisible(False)
             histogram_card.overlay_state_label.setText(match.message or "Multiple matching overlay layers.")
             histogram_card.overlay_state_label.setVisible(True)
             return
 
-        # Both "missing" and "invalid" use the pending presentation. Its
-        # controls are enabled only for "missing".
+        # Both "missing" and "invalid" show the load row. Its colour and
+        # "Load" are enabled only for "missing".
         histogram_card.overlay_state_label.setVisible(False)
-        histogram_card.pending_overlay_controls.setVisible(True)
+        histogram_card.overlay_load_row.setVisible(True)
 
     def _dispose_card_overlay_row(
         self,
@@ -1277,11 +1257,27 @@ class HistogramWidget(QWidget):
         row.dispose()
         histogram_card.viewer_controls_layout.removeWidget(row)
         row.deleteLater()
+        self._refresh_card_plot_color(histogram_card)
+
+    def _on_card_swatch_changed(self, card_id: str) -> None:
+        histogram_card = self._cards.get(card_id)
+        if histogram_card is None:
+            return
+
+        self._refresh_card_plot_color(histogram_card)
+
+    def _refresh_card_plot_color(self, histogram_card: _HistogramCard) -> None:
+        """Draw the histogram in its channel's colour: the loaded layer's, else the colour it would load in."""
+        row = histogram_card.overlay_row
+        swatch = histogram_card.overlay_color_button if row is None else row.color_button
+        # A layer shown with a multi-colour colormap, such as viridis, has no single colour.
+        color = None if swatch.gradient_name is not None else swatch.current_color
+        histogram_card.plot_widget.set_channel_color(color)
 
     def _card_row_matches_current_target(self, histogram_card: _HistogramCard) -> bool:
         row = histogram_card.overlay_row
         sdata = self.selected_spatialdata
-        target, _message = self._resolve_card_target(histogram_card)
+        target = self._resolve_card_target(histogram_card).target
         if row is None or sdata is None or target is None:
             return False
 
@@ -1407,6 +1403,44 @@ class HistogramWidget(QWidget):
 
         histogram_card.viewer_action_message = None
         self._update_card_status(card_id)
+
+    def _activate_card_overlay_layer(
+        self,
+        card_id: str,
+        expected_binding: ImageLayerBinding,
+    ) -> None:
+        """Make the layer of a clicked row napari's active layer.
+
+        napari's active-layer event then highlights the row, through
+        `_on_active_layer_changed`.
+        """
+        histogram_card = self._cards.get(card_id)
+        if histogram_card is None:
+            return
+
+        binding = self._resolve_exact_card_overlay_binding(
+            histogram_card,
+            expected_binding,
+        )
+        if binding is None:
+            self._update_card_status(card_id)
+            return
+
+        self._app_state.viewer_adapter.activate_layer(binding.layer)
+
+    def _on_active_layer_changed(self, active_layer: napari.layers.Layer | None) -> None:
+        """Highlight the row of napari's new active layer in every card."""
+        for histogram_card in self._cards.values():
+            self._apply_active_layer_to_card_row(histogram_card, active_layer)
+
+    @staticmethod
+    def _apply_active_layer_to_card_row(
+        histogram_card: _HistogramCard,
+        active_layer: napari.layers.Layer | None,
+    ) -> None:
+        row = histogram_card.overlay_row
+        if row is not None:
+            row.set_active(active_layer is not None and row.binding.layer is active_layer)
 
     def _remove_card_overlay_channel(
         self,
@@ -1636,43 +1670,44 @@ class HistogramWidget(QWidget):
 
         return (low, high), None
 
-    def _resolve_card_target(self, histogram_card: _HistogramCard) -> tuple[HistogramTarget | None, str | None]:
+    def _resolve_card_target(self, histogram_card: _HistogramCard) -> _HistogramTargetResolution:
         if self.selected_spatialdata is None:
-            return None, "No SpatialData loaded."
+            return _HistogramTargetResolution(None, "No SpatialData loaded.", message_is_next_step=True)
 
-        coordinate_system = self._current_text_data(histogram_card.coordinate_system_combo)
+        coordinate_system = histogram_card.coordinate_system_input.value()
         if coordinate_system is None:
-            return None, "Choose a coordinate system."
+            return _HistogramTargetResolution(None, "Choose a coordinate system.", message_is_next_step=True)
 
-        image_name = self._current_text_data(histogram_card.image_combo)
+        image_name = histogram_card.image_input.value()
         if image_name is None:
-            return None, "Choose an image."
+            return _HistogramTargetResolution(None, "Choose an image.", message_is_next_step=True)
 
         scale_error = self._card_scale_errors.get(histogram_card.card_id)
         if scale_error:
-            return None, scale_error
+            return _HistogramTargetResolution(None, scale_error)
 
         channel_error = self._card_channel_errors.get(histogram_card.card_id)
         if channel_error:
-            return None, channel_error
+            return _HistogramTargetResolution(None, channel_error)
 
-        channel_name = histogram_card.accepted_channel_name
+        channel_name = histogram_card.channel_input.value()
         if channel_name is None:
-            return None, "Choose a channel."
+            return _HistogramTargetResolution(None, "Choose a channel.", message_is_next_step=True)
 
         target = HistogramTarget(
             coordinate_system=coordinate_system,
             image_name=image_name,
             channel_name=channel_name,
         )
-        return target, None
+        return _HistogramTargetResolution(target)
 
     def _load_card_overlay(self, card_id: str) -> None:
         histogram_card = self._get_card(card_id)
-        target, validation_error = self._resolve_card_target(histogram_card)
+        resolution = self._resolve_card_target(histogram_card)
+        target = resolution.target
         if target is None or self.selected_spatialdata is None:
             histogram_card.viewer_action_message = (
-                validation_error or "Choose an image and channel before loading an overlay."
+                resolution.message or "Choose an image and channel before loading an overlay."
             )
             self._update_card_status(card_id)
             return
@@ -1705,7 +1740,7 @@ class HistogramWidget(QWidget):
         cached_result = self._histogram_controller.result_for_card(card_id)
         if cached_result is not None and not self._histogram_controller.is_running(card_id):
             histogram_card = self._get_card(card_id)
-            histogram_card.plot_widget.reset_view(cached_result)
+            histogram_card.plot_widget.reset_view()
             self._refresh_card_contrast_sync(histogram_card, cached_result)
             self._update_card_status(card_id)
             return

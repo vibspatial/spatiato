@@ -5,9 +5,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _choice_input import choose
+from _napari_fakes import ActiveLayerSelection, EventEmitter
+from napari.components import ViewerModel
 from napari.layers import Image
+from napari.utils._proxies import PublicOnlyProxy
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QComboBox, QCompleter, QLabel, QWidget
+from qtpy.QtWidgets import QAbstractSpinBox, QComboBox, QLabel, QSizePolicy, QWidget
 from spatialdata import SpatialData
 
 import spatiato.core.histogram as histogram_module
@@ -15,30 +19,17 @@ import spatiato.widgets.histogram.widget as histogram_widget_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato.core.histogram import HistogramResult
 from spatiato.core.spatialdata import get_spatialdata_image_options_for_coordinate_system_from_sdata
+from spatiato.widgets.common.layer_row import _LoadLayerRow
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.histogram.controller import HistogramJob, HistogramJobResult
+from spatiato.widgets.histogram.styles import HISTOGRAM_DEFAULT_CURVE_COLOR
 from spatiato.widgets.histogram.widget import HistogramWidget
 
 
 def test_histogram_overlay_match_rejects_unknown_state() -> None:
     with pytest.raises(ValueError, match="must be one of"):
         histogram_widget_module._HistogramOverlayMatch(state="stale")
-
-
-class DummyViewer:
-    pass
-
-
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[object] = []
-
-    def connect(self, callback) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
 
 
 class DummyMouseDragEvent:
@@ -56,15 +47,12 @@ class DummyMouseDragEvent:
 class DummyLayers(list):
     def __init__(self, layers: list[object] | None = None) -> None:
         super().__init__(layers or [])
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def remove(self, layer: object) -> None:
         super().remove(layer)
@@ -104,10 +92,6 @@ class _DeferredWorker(QObject):
         self.finished.emit()
 
 
-def combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
-
-
 def set_combo_data(combo: QComboBox, data: str) -> None:
     for index in range(combo.count()):
         if combo.itemData(index) == data:
@@ -117,9 +101,8 @@ def set_combo_data(combo: QComboBox, data: str) -> None:
 
 
 def accept_channel(card, channel_name: str) -> None:
-    card.channel_search_input.setText(channel_name)
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == channel_name
+    choose(card.channel_input, channel_name)
+    assert card.channel_input.value() == channel_name
 
 
 def tooltip_text(widget) -> str:
@@ -127,7 +110,7 @@ def tooltip_text(widget) -> str:
 
 
 def make_widget_with_sdata(qtbot, sdata: SpatialData) -> HistogramWidget:
-    viewer = DummyViewer()
+    viewer = LayerListDummyViewer()
     get_or_create_app_state(viewer).set_sdata(sdata)
     widget = HistogramWidget(viewer)
     qtbot.addWidget(widget)
@@ -144,7 +127,7 @@ def make_widget_with_viewer_and_sdata(qtbot, viewer: object, sdata: SpatialData)
 def add_valid_histogram_card(widget: HistogramWidget) -> tuple[str, object]:
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     accept_channel(card, "0")
     return card_id, card
 
@@ -232,22 +215,21 @@ def test_histogram_widget_instantiates_without_viewer(qtbot) -> None:
     qtbot.addWidget(widget)
 
     assert widget.app_state.sdata is None
+    # The page keeps one width whether or not it scrolls.
+    assert widget.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.card_count == 0
     assert not widget.empty_state_label.isHidden()
-    assert widget.add_button.text() == "Add"
+    assert widget.add_button.text() == "Add histogram"
+    assert not widget.add_button.icon().isNull()
+    assert widget.add_button.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
     assert widget.findChild(QLabel, "histogram_header_logo") is not None
     assert widget.findChild(QLabel, "histogram_title") is None
-    action_row = widget.findChild(QWidget, "histogram_add_action_row")
-    assert action_row is not None
-    assert action_row.layout().itemAt(0).widget() is widget.add_button
-    assert action_row.layout().itemAt(1).spacerItem() is not None
-    assert widget.scroll_content.layout().indexOf(action_row) < widget.scroll_content.layout().indexOf(
-        widget.cards_container
-    )
+    content_layout = widget.scroll_content.layout()
+    assert content_layout.indexOf(widget.add_button) < content_layout.indexOf(widget.cards_container)
 
 
 def test_histogram_widget_attaches_to_shared_app_state(qtbot) -> None:
-    viewer = DummyViewer()
+    viewer = LayerListDummyViewer()
     app_state = get_or_create_app_state(viewer)
 
     widget = HistogramWidget(viewer)
@@ -280,10 +262,21 @@ def test_histogram_cards_can_be_added_and_removed_without_mutating_sdata(qtbot, 
     assert widget.findChild(QWidget, f"histogram_viewer_controls_{card_id}").styleSheet() == (
         histogram_widget_module._CARD_SUBCONTAINER_STYLESHEET
     )
-    assert card.load_overlay_button.text() == "Load in viewer"
+    # As in the Viewer, a channel that is not loaded shows a row in the shape of its
+    # layer row: "Not in viewer", the colour it will load in, and "Load".
+    assert isinstance(card.overlay_load_row, _LoadLayerRow)
+    assert card.overlay_load_row.status_label.full_text() == "Not in viewer"
+    assert card.load_overlay_button is card.overlay_load_row.load_button
+    assert card.load_overlay_button.text() == "Load"
+    assert card.overlay_load_row.isAncestorOf(card.overlay_color_button)
+    # The Tab key reaches the colour before "Load".
+    next_focusable = card.overlay_color_button.nextInFocusChain()
+    while next_focusable.focusPolicy() == Qt.FocusPolicy.NoFocus:
+        next_focusable = next_focusable.nextInFocusChain()
+    assert next_focusable is card.load_overlay_button
     assert card.calculate_button.text() == "Show histogram"
     assert card.sync_percentiles_button.text() == "Sync contrast limits"
-    assert card.sync_percentiles_button.styleSheet() == histogram_widget_module.CALCULATE_BUTTON_STYLESHEET
+    assert card.sync_percentiles_button.styleSheet() == histogram_widget_module.ACTION_BUTTON_STYLESHEET
     assert not card.sync_percentiles_button.isEnabled()
 
     card.remove_button.click()
@@ -291,6 +284,33 @@ def test_histogram_cards_can_be_added_and_removed_without_mutating_sdata(qtbot, 
     assert widget.card_count == 0
     assert not widget.empty_state_label.isHidden()
     assert tuple(sdata_blobs.images) == image_names_before
+
+
+def test_histogram_widget_card_fits_the_minimum_dock_width(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = LayerListDummyViewer()
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    widget.resize(WIDGET_MIN_WIDTH, 1200)
+    with qtbot.waitExposed(widget):
+        widget.show()
+    content = widget.scroll_area.widget()
+
+    def content_fits() -> bool:
+        return content.minimumSizeHint().width() <= widget.scroll_area.viewport().width()
+
+    # The channel is not loaded: the card shows its "Not in viewer … Load" row, whose
+    # text starts at the row's left margin, without an empty slot for the eye button.
+    assert not card.overlay_load_row.isHidden()
+    load_row = card.overlay_load_row
+    assert load_row.status_label.x() == load_row.layout().contentsMargins().left()
+    assert content_fits()
+    card.settings_toggle.setChecked(True)
+    assert content_fits()
+
+    qtbot.mouseClick(card.load_overlay_button, Qt.MouseButton.LeftButton)
+
+    assert card.overlay_row is not None
+    assert content_fits()
 
 
 def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
@@ -311,11 +331,11 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
 
     widget._histogram_controller._create_histogram_worker = capture_worker  # type: ignore[method-assign]
 
-    assert card.coordinate_system_combo.currentText() == "global"
-    assert combo_texts(card.image_combo) == ["blobs_image", "blobs_multiscale_image"]
-    assert card.channel_names == ("0", "1", "2")
+    assert card.coordinate_system_input.value() == "global"
+    assert card.image_input.choices() == ("blobs_image", "blobs_multiscale_image")
+    assert card.channel_input.choices() == ("0", "1", "2")
     assert card.calculate_button.isEnabled()
-    assert card.calculate_button.styleSheet() == histogram_widget_module.CALCULATE_BUTTON_STYLESHEET
+    assert card.calculate_button.styleSheet() == histogram_widget_module.MAIN_ACTION_BUTTON_STYLESHEET
     assert not card.sync_percentiles_button.isEnabled()
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
@@ -329,15 +349,18 @@ def test_histogram_widget_populates_target_selectors_and_starts_controller_job(
     assert captured_jobs[0].settings.bins == 256
     assert captured_jobs[0].settings.scale == "scale0"
     assert captured_jobs[0].settings.percentiles == ()
+    assert captured_jobs[0].settings.log_y is True
     assert deferred_workers[0].started is True
     assert "Calculating histogram." in card.status_label.text()
 
     deferred_workers[0].emit_returned()
 
     assert "Histogram calculated." in card.status_label.text()
-    assert card.plot_widget._bar_item is not None
-    np.testing.assert_allclose(card.plot_widget._bar_item.opts["x"], np.array([0.25, 0.75]))
-    np.testing.assert_allclose(card.plot_widget._bar_item.opts["height"], np.array([2.0, 1.0]))
+    assert card.plot_widget._curve_item is not None
+    curve_x, curve_y = card.plot_widget._curve_item.getData()
+    np.testing.assert_allclose(curve_x, np.array([0.0, 0.5, 1.0]))
+    # Log counts by default: the curve steps at log10 of the counts.
+    np.testing.assert_allclose(curve_y, np.log10([2.0, 1.0]))
 
 
 def test_histogram_widget_channel_selector_uses_persistent_substring_completion(
@@ -353,29 +376,17 @@ def test_histogram_widget_channel_selector_uses_persistent_substring_completion(
     widget = make_widget_with_sdata(qtbot, sdata_blobs)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
 
-    completer = card.channel_search_input.completer()
-    assert completer is not None
-    assert completer.completionMode() == QCompleter.CompletionMode.PopupCompletion
-    assert completer.caseSensitivity() == Qt.CaseSensitivity.CaseInsensitive
-    assert completer.filterMode() == Qt.MatchFlag.MatchContains
-    assert completer.maxVisibleItems() == 10
-    assert card.channel_search_input._show_completion_popup_on_entry is True
-
+    completer = card.channel_input.completer()
     completer.setCompletionPrefix("ap")
     assert completer.completionCount() == 1
     assert completer.currentCompletion() == "DAPI"
 
-    monkeypatch.setattr(
-        card.channel_search_input,
-        "clear_after_accepted_completion",
-        lambda _text: pytest.fail("Histogram selections must remain visible."),
-    )
     completer.activated[str].emit("DAPI")
 
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
 
 def test_histogram_widget_channel_target_changes_only_after_valid_acceptance(
@@ -392,33 +403,33 @@ def test_histogram_widget_channel_target_changes_only_after_valid_acceptance(
     widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     accept_channel(card, "DAPI")
 
-    card.channel_search_input.setText("CD3")
-    target, error = widget._resolve_card_target(card)
+    card.channel_input.setText("CD3")
+    resolution = widget._resolve_card_target(card)
 
-    assert error is None
-    assert target is not None
-    assert target.channel_name == "DAPI"
+    assert resolution.message is None
+    assert resolution.target is not None
+    assert resolution.target.channel_name == "DAPI"
 
-    card.channel_search_input.editingFinished.emit()
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.editingFinished.emit()
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("unknown")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.setText("unknown")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("DaPi")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "DAPI"
-    assert card.channel_search_input.text() == "DAPI"
+    card.channel_input.setText("DaPi")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "DAPI"
+    assert card.channel_input.text() == "DAPI"
 
-    card.channel_search_input.setText("cd3")
-    card.channel_search_input.returnPressed.emit()
-    assert card.accepted_channel_name == "CD3"
-    assert card.channel_search_input.text() == "CD3"
+    card.channel_input.setText("cd3")
+    card.channel_input.returnPressed.emit()
+    assert card.channel_input.value() == "CD3"
+    assert card.channel_input.text() == "CD3"
     assert list(viewer.layers) == []
 
 
@@ -431,7 +442,7 @@ def test_histogram_widget_passes_selected_multiscale_scale_to_controller_job(
     widget = make_widget_with_sdata(qtbot, sdata_blobs)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     accept_channel(card, "0")
     set_combo_data(card.scale_combo, "scale1")
 
@@ -462,7 +473,7 @@ def test_histogram_widget_selects_automatic_multiscale_default_and_passes_it_to_
     monkeypatch.setattr(histogram_module, "HISTOGRAM_AUTO_SCALE_MAX_SPATIAL_SAMPLES", 256 * 256)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
 
     assert card.scale_combo.currentData() == "scale1"
 
@@ -486,7 +497,7 @@ def test_histogram_widget_preserves_manual_scale_until_image_change_or_reset(
     monkeypatch.setattr(histogram_module, "HISTOGRAM_AUTO_SCALE_MAX_SPATIAL_SAMPLES", 256 * 256)
 
     card_id, card = add_valid_histogram_card(widget)
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     assert card.scale_combo.currentData() == "scale1"
 
     set_combo_data(card.scale_combo, "scale2")
@@ -497,10 +508,10 @@ def test_histogram_widget_preserves_manual_scale_until_image_change_or_reset(
     assert card.scale_combo.currentData() == "scale1"
 
     set_combo_data(card.scale_combo, "scale2")
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
     assert card.scale_combo.currentData() == "scale0"
 
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
     assert card.scale_combo.currentData() == "scale1"
     assert widget._histogram_controller.result_for_card(card_id) is None
 
@@ -518,7 +529,7 @@ def test_histogram_widget_reports_automatic_scale_resolution_error(
     monkeypatch.setattr(histogram_widget_module, "resolve_default_histogram_scale", reject_image)
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_multiscale_image")
+    choose(card.image_input, "blobs_multiscale_image")
 
     assert card.scale_combo.currentIndex() == -1
     assert not card.scale_combo.isEnabled()
@@ -573,16 +584,16 @@ def test_histogram_widget_reuses_current_result_and_resets_plot_on_repeated_show
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
     deferred_workers[0].emit_returned()
-    first_bar_item = card.plot_widget._bar_item
-    assert first_bar_item is not None
-    card.plot_widget.reset_view = lambda _result: reset_view_calls.append(True)  # type: ignore[method-assign]
+    first_curve_item = card.plot_widget._curve_item
+    assert first_curve_item is not None
+    card.plot_widget.reset_view = lambda: reset_view_calls.append(True)  # type: ignore[method-assign]
 
     qtbot.mouseClick(card.calculate_button, Qt.MouseButton.LeftButton)
 
     assert len(deferred_workers) == 1
     assert reset_view_calls == [True]
     assert "Histogram calculated." in card.status_label.text()
-    assert card.plot_widget._bar_item is first_bar_item
+    assert card.plot_widget._curve_item is first_curve_item
 
 
 def test_histogram_widget_reset_settings_does_not_refit_current_histogram(
@@ -617,9 +628,9 @@ def test_histogram_widget_refresh_preserves_valid_target_and_clears_invalid_down
 
     widget._on_sdata_changed(sdata_blobs)
 
-    assert card.image_combo.currentData() == "blobs_image"
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert card.image_input.value() == "blobs_image"
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
 
     monkeypatch.setattr(
         histogram_widget_module,
@@ -636,9 +647,9 @@ def test_histogram_widget_refresh_preserves_valid_target_and_clears_invalid_down
 
     widget._on_sdata_changed(sdata_blobs)
 
-    assert card.image_combo.currentIndex() == -1
-    assert card.accepted_channel_name is None
-    assert card.channel_search_input.text() == ""
+    assert card.image_input.value() is None
+    assert card.channel_input.value() is None
+    assert card.channel_input.text() == ""
     assert not card.calculate_button.isEnabled()
 
 
@@ -652,10 +663,10 @@ def test_histogram_widget_rejects_images_without_channel_names(
 
     card_id = widget.add_histogram_card()
     card = widget._cards[card_id]
-    set_combo_data(card.image_combo, "blobs_image")
+    choose(card.image_input, "blobs_image")
 
-    assert card.channel_names == ()
-    assert not card.channel_search_input.isEnabled()
+    assert card.channel_input.choices() == ()
+    assert not card.channel_input.isEnabled()
     assert not card.calculate_button.isEnabled()
     assert "does not expose channel names" in card.status_label.text()
 
@@ -669,7 +680,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     _second_id, second_card = add_valid_histogram_card(widget)
 
     assert first_card.settings_panel.isHidden()
-    assert first_card.settings_toggle.text() == "Histogram Settings"
+    assert first_card.settings_toggle.text() == "Histogram settings"
     assert "scale: scale0" in tooltip_text(first_card.settings_toggle)
     assert "bins: 256" in tooltip_text(first_card.settings_toggle)
 
@@ -680,7 +691,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     first_card.percentile_max_edit.setText("99")
     first_card.density_checkbox.setChecked(True)
     first_card.exclude_zeros_checkbox.setChecked(True)
-    first_card.log_y_checkbox.setChecked(True)
+    first_card.log_y_checkbox.setChecked(False)
     second_card.bins_spin.setValue(128)
 
     first_settings = widget._build_settings(first_card)
@@ -691,16 +702,17 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     assert first_settings.percentiles == (1.0, 99.0)
     assert first_settings.density is True
     assert first_settings.exclude_zeros is True
-    assert first_settings.log_y is True
+    assert first_settings.log_y is False
     assert second_settings.bins == 128
     assert second_settings.value_range is None
     assert second_settings.percentiles == ()
+    assert second_settings.log_y is True
     first_settings_tooltip = tooltip_text(first_card.settings_toggle)
-    assert first_card.settings_toggle.text() == "Histogram Settings"
+    assert first_card.settings_toggle.text() == "Histogram settings"
     assert "value_range: (0.1, 0.9)" in first_settings_tooltip
     assert "density: True" in first_settings_tooltip
     assert "exclude_zeros: True" in first_settings_tooltip
-    assert "log_y: True" in first_settings_tooltip
+    assert "log_y: False" in first_settings_tooltip
     assert "percentiles: 1, 99" in first_settings_tooltip
 
     first_card.reset_settings_button.click()
@@ -711,7 +723,7 @@ def test_histogram_widget_settings_are_collapsed_optional_and_card_local(
     assert reset_settings.percentiles == ()
     assert reset_settings.density is False
     assert reset_settings.exclude_zeros is False
-    assert reset_settings.log_y is False
+    assert reset_settings.log_y is True
     assert reset_settings.scale == "scale0"
     second_settings = widget._build_settings(second_card)
     assert second_settings.bins == 128
@@ -733,11 +745,20 @@ def test_histogram_widget_settings_panel_stays_compact_at_dock_width(qtbot, sdat
     assert f"background-color: {histogram_widget_module.WIDGET_PANEL_COLOR}" in card.settings_toggle.styleSheet()
     assert "min-height: 26px" in card.settings_toggle.styleSheet()
     assert "padding: 3px 10px" in card.settings_toggle.styleSheet()
-    assert "font-size: 13px" in card.settings_toggle.styleSheet()
     assert card.settings_panel.sizeHint().width() <= 340
-    assert card.scale_combo.maximumWidth() == 150
-    assert card.value_range_low_edit.maximumWidth() == 112
-    assert card.value_range_high_edit.maximumWidth() == 112
+
+    with qtbot.waitExposed(widget):
+        widget.show()
+    for control in (
+        card.scale_combo,
+        card.bins_spin,
+        card.value_range_low_edit,
+        card.value_range_high_edit,
+        card.percentile_min_edit,
+        card.percentile_max_edit,
+    ):
+        assert control.width() == 112
+    assert card.bins_spin.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
 
 
 def test_histogram_widget_invalid_optional_settings_disable_calculate(qtbot, sdata_blobs: SpatialData) -> None:
@@ -800,7 +821,7 @@ def test_histogram_widget_load_overlay_binds_contrast_sync_after_calculation(qtb
     assert viewer.layers.selection.active is layer
     assert card.overlay_row is not None
     assert card.overlay_row.binding.layer is layer
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
     assert card.plot_widget._contrast_region is not None
     assert "Overlay loaded in viewer." in card.status_label.text()
     assert "Contrast synced to napari overlay layer." not in card.status_label.text()
@@ -821,7 +842,7 @@ def test_histogram_widget_syncs_viewer_color_from_matching_overlay_before_calcul
     assert card.overlay_row is not None
     assert card.overlay_row.binding.layer is layer
     assert card.overlay_row.color_button.current_color == "#ABCDEF"
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
 
     layer.colormap = "#123456"
 
@@ -841,7 +862,7 @@ def test_histogram_widget_ignores_registered_overlay_that_is_not_loaded(
     _card_id, card = add_valid_histogram_card(widget)
 
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert card.load_overlay_button.isEnabled()
 
 
@@ -860,7 +881,7 @@ def test_histogram_widget_keeps_viewer_color_for_duplicate_matching_overlay_laye
     _card_id, card = add_valid_histogram_card(widget)
 
     assert card.overlay_row is None
-    assert card.pending_overlay_controls.isHidden()
+    assert card.overlay_load_row.isHidden()
     assert not card.overlay_state_label.isHidden()
     assert "Multiple matching overlay layers" in card.overlay_state_label.text()
     assert card.overlay_color_button.current_color == "#00FFFF"
@@ -899,7 +920,7 @@ def test_histogram_widget_shared_row_disconnects_when_target_changes(qtbot, sdat
 
     assert list(viewer.layers) == [layer]
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
+    assert not card.overlay_load_row.isHidden()
     assert stale_row.color_button.current_color == "#ABCDEF"
     assert card.overlay_color_button.current_color == "#FF00FF"
 
@@ -926,11 +947,13 @@ def test_histogram_widget_stale_row_intent_cannot_mutate_new_target(
 
     stale_row.visibility_change_requested.emit(False)
     stale_row.color_change_requested.emit("#123456")
+    stale_row.activation_requested.emit()
 
     assert first_layer.visible is True
     assert second_layer.visible is True
     assert first_layer.colormap.name != "#123456"
     assert second_layer.colormap.name != "#123456"
+    assert viewer.layers.selection.active is None
 
 
 def test_histogram_widget_card_removal_disconnects_shared_row_callbacks(
@@ -985,6 +1008,56 @@ def test_histogram_widget_shared_row_syncs_visibility_and_colormap_bidirectional
 
     assert row.color_button.gradient_name == "viridis"
     assert "qlineargradient" in row.color_button.styleSheet()
+
+
+def _card_curve_color(card) -> str:
+    curve = card.plot_widget._curve_item
+    assert curve is not None
+    return curve.opts["pen"].color().name().upper()
+
+
+def test_histogram_widget_draws_the_histogram_in_the_pending_channel_color(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = LayerListDummyViewer()
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+
+    # The channel is not loaded: the histogram takes the colour the channel would load in.
+    assert card.overlay_row is None
+    assert _card_curve_color(card) == card.overlay_color_button.current_color
+
+    # What the colour picker does once the user picks a colour.
+    card.overlay_color_button.set_color("#FF5050")
+
+    assert _card_curve_color(card) == "#FF5050"
+
+
+def test_histogram_widget_draws_the_histogram_in_the_loaded_layer_color(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer()
+    layer.colormap = "#ABCDEF"
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+
+    assert card.overlay_row is not None
+    assert _card_curve_color(card) == "#ABCDEF"
+
+    layer.colormap = "#123456"
+
+    assert _card_curve_color(card) == "#123456"
+
+    # A colormap of many colours has no single colour for the histogram to take.
+    layer.colormap = "viridis"
+
+    assert _card_curve_color(card) == HISTOGRAM_DEFAULT_CURVE_COLOR.upper()
+
+    # Once the layer is gone, the histogram takes the pending swatch's colour again.
+    viewer.layers.remove(layer)
+
+    assert card.overlay_row is None
+    assert _card_curve_color(card) == card.overlay_color_button.current_color
 
 
 def test_histogram_widget_shared_row_skips_equal_property_assignments(
@@ -1086,9 +1159,9 @@ def test_histogram_widget_shared_row_removes_only_its_overlay_and_returns_to_pen
 
     assert list(viewer.layers) == [sibling_layer]
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert not card.overlay_load_row.isHidden()
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
     assert "Overlay removed from viewer." in card.status_label.text()
 
@@ -1108,9 +1181,9 @@ def test_histogram_widget_napari_removal_returns_live_row_to_pending(
     viewer.layers.remove(layer)
 
     assert card.overlay_row is None
-    assert not card.pending_overlay_controls.isHidden()
-    assert card.accepted_channel_name == "0"
-    assert card.channel_search_input.text() == "0"
+    assert not card.overlay_load_row.isHidden()
+    assert card.channel_input.value() == "0"
+    assert card.channel_input.text() == "0"
     assert card.overlay_color_button.current_color == "#ABCDEF"
 
 
@@ -1138,6 +1211,101 @@ def test_histogram_widget_two_shared_rows_observe_one_layer_independently(
     assert not second_row.visibility_button.isChecked()
     assert first_row.color_button.current_color == "#123456"
     assert second_row.color_button.current_color == "#123456"
+
+
+def test_histogram_widget_row_click_activates_its_layer_and_highlights_the_active_row(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    layer = make_overlay_layer()
+    sibling_layer = make_overlay_layer(name="blobs_image[1]")
+    viewer = LayerListDummyViewer([layer, sibling_layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    register_overlay_layer(widget, sibling_layer, sdata_blobs, channel_name="1")
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    accept_channel(second_card, "1")
+    first_row = first_card.overlay_row
+    second_row = second_card.overlay_row
+    assert first_row is not None
+    assert second_row is not None
+    assert not first_row.is_active
+    assert not second_row.is_active
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is layer
+    assert first_row.is_active
+    assert not second_row.is_active
+    # A click changes nothing else.
+    assert list(viewer.layers) == [layer, sibling_layer]
+    assert layer.visible
+    assert sibling_layer.visible
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(sibling_layer)
+
+    assert not first_row.is_active
+    assert second_row.is_active
+
+
+def test_histogram_widget_highlights_every_row_of_the_active_layer(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    layer = make_overlay_layer()
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    first_row = first_card.overlay_row
+    assert first_row is not None
+
+    first_row.activation_requested.emit()
+    # The row of a card added while its layer is active is highlighted from the start.
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    second_row = second_card.overlay_row
+
+    assert second_row is not None
+    assert first_row.is_active
+    assert second_row.is_active
+
+    viewer.layers.selection.active = None
+
+    assert not first_row.is_active
+    assert not second_row.is_active
+
+
+def test_histogram_widget_highlights_the_active_row_behind_napari_plugin_proxy(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    viewer = ViewerModel()
+    # napari hands a plugin widget its viewer wrapped in a `PublicOnlyProxy`,
+    # which wraps every napari object read through it, such as an image layer.
+    widget = make_widget_with_viewer_and_sdata(qtbot, PublicOnlyProxy(viewer), sdata_blobs)
+    _first_card_id, first_card = add_valid_histogram_card(widget)
+    _second_card_id, second_card = add_valid_histogram_card(widget)
+    accept_channel(second_card, "1")
+
+    qtbot.mouseClick(first_card.load_overlay_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(second_card.load_overlay_button, Qt.MouseButton.LeftButton)
+    first_row = first_card.overlay_row
+    second_row = second_card.overlay_row
+    assert first_row is not None
+    assert second_row is not None
+
+    # The channel loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is second_row.binding.layer
+    assert not first_row.is_active
+    assert second_row.is_active
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_row.binding.layer
+    assert first_row.is_active
+    assert not second_row.is_active
 
 
 def test_histogram_widget_syncs_contrast_limits_with_unique_overlay_layer(qtbot, sdata_blobs: SpatialData) -> None:
@@ -1168,6 +1336,46 @@ def test_histogram_widget_syncs_contrast_limits_with_unique_overlay_layer(qtbot,
 
     layer.contrast_limits = (0.3, 0.6)
     np.testing.assert_allclose(card.plot_widget._contrast_region.getRegion(), (0.3, 0.6))
+
+
+def test_histogram_widget_does_not_drag_contrast_limits_past_the_histogram(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer(contrast_limits=(0.1, 0.8))
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+    region = card.plot_widget._contrast_region
+    assert region is not None
+    contrast_range_before = tuple(layer.contrast_limits_range)
+
+    region.lines[0].setValue(-0.5)
+    region.lines[1].setValue(1.5)
+
+    np.testing.assert_allclose(layer.contrast_limits, (0.0, 1.0))
+    np.testing.assert_allclose(region.getRegion(), (0.0, 1.0))
+    # napari widens the contrast range to limits outside it; limits on the histogram leave it as it was.
+    np.testing.assert_allclose(layer.contrast_limits_range, contrast_range_before)
+
+
+def test_histogram_widget_keeps_napari_contrast_limits_outside_the_histogram(qtbot, sdata_blobs: SpatialData) -> None:
+    layer = make_overlay_layer(contrast_limits=(0.1, 0.8))
+    viewer = LayerListDummyViewer([layer])
+    widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
+    register_overlay_layer(widget, layer, sdata_blobs)
+    _card_id, card = add_valid_histogram_card(widget)
+    calculate_card(widget, qtbot, card)
+    region = card.plot_widget._contrast_region
+    assert region is not None
+
+    layer.contrast_limits = (-0.5, 0.8)
+
+    np.testing.assert_allclose(region.getRegion(), (-0.5, 0.8))
+
+    region.lines[0].setValue(0.2)
+
+    np.testing.assert_allclose(layer.contrast_limits, (0.2, 0.8))
+    np.testing.assert_allclose(region.getRegion(), (0.2, 0.8))
 
 
 def test_histogram_widget_syncs_percentiles_to_contrast_limits_without_recalculating(
@@ -1288,7 +1496,7 @@ def test_histogram_widget_disables_contrast_sync_for_duplicate_overlay_layers(
     calculate_card(widget, qtbot, card)
 
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is not None
+    assert card.plot_widget._curve_item is not None
     assert "multiple matching overlay layers" in card.status_label.text()
 
 
@@ -1365,7 +1573,7 @@ def test_histogram_widget_layer_removal_clears_contrast_sync_without_clearing_hi
 
     assert card.contrast_sync_state is None
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is not None
+    assert card.plot_widget._curve_item is not None
     assert "open this image in overlay mode" in card.status_label.text()
 
 
@@ -1381,5 +1589,5 @@ def test_histogram_widget_settings_change_clears_contrast_sync(qtbot, sdata_blob
 
     assert card.contrast_sync_state is None
     assert card.plot_widget._contrast_region is None
-    assert card.plot_widget._bar_item is None
+    assert card.plot_widget._curve_item is None
     assert "Target or settings changed. Calculate again." in card.status_label.text()

@@ -22,18 +22,13 @@ from spatiato.core.spatialdata import (
     get_spatialdata_shapes_options_for_coordinate_system_from_sdata,
 )
 from spatiato.widgets.annotation.models import AnnotationContext, ShapesAnnotationTarget
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.labels import align_form_label_widths, create_form_label, create_section_heading
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
-from spatiato.widgets.shared_styles import (
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    apply_scroll_content_surface,
-    apply_widget_surface,
-    build_input_control_stylesheet,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    format_tooltip,
-)
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 
 if TYPE_CHECKING:
@@ -42,9 +37,7 @@ if TYPE_CHECKING:
 
 
 _SOURCE = "annotation_widget"
-_INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox")
 _ANNOTATION_FIELD_MIN_WIDTH = 180
-_STATUS_IDENTIFIER_MAX_LENGTH = 32
 _CREATE_SHAPES_OPTION_TEXT = "Create shapes..."
 
 
@@ -119,7 +112,7 @@ class AnnotationWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("annotation_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
 
         self._app_state = get_or_create_app_state(napari_viewer)
@@ -140,6 +133,7 @@ class AnnotationWidget(QWidget):
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("annotation_scroll_content")
@@ -153,37 +147,48 @@ class AnnotationWidget(QWidget):
         selector_layout = QFormLayout()
         selector_layout.setContentsMargins(0, 0, 0, 0)
         selector_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("annotation_coordinate_system_combo")
-        self.coordinate_system_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.coordinate_system_combo.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
+        self.coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        self.coordinate_system_input.setObjectName("annotation_coordinate_system_input")
+        self.coordinate_system_input.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        self.shapes_combo = CompactComboBox()
-        self.shapes_combo.setObjectName("annotation_shapes_combo")
-        self.shapes_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.shapes_combo.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
+        self.shapes_input = SearchableChoiceInput()
+        self.shapes_input.setObjectName("annotation_shapes_input")
+        self.shapes_input.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        selector_layout.addRow(create_form_label("Coordinate System"), self.coordinate_system_combo)
-        selector_layout.addRow(create_form_label("Shapes"), self.shapes_combo)
+        # The coordinate system serves both tools, so the first section starts
+        # below it, with the Shapes element that the shapes tool edits.
+        self.shapes_section_heading = create_section_heading("Draw shapes")
+        self.shapes_section_heading.setObjectName("annotation_shapes_section_heading")
+        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_input)
+        selector_layout.addRow(self.shapes_section_heading)
+        selector_layout.addRow(create_form_label("Shapes"), self.shapes_input)
         self.content_layout.addLayout(selector_layout)
 
         self.shapes_annotation = ShapesAnnotation(napari_viewer)
         self.content_layout.addWidget(self.shapes_annotation)
+        self.spatial_query_section_heading = create_section_heading("Annotate objects in shapes")
+        self.spatial_query_section_heading.setObjectName("annotation_spatial_query_section_heading")
+        self.content_layout.addWidget(self.spatial_query_section_heading)
         self.spatial_query = SpatialQuery(napari_viewer)
         self.content_layout.addWidget(self.spatial_query)
         self.content_layout.addStretch(1)
+        # Three forms, in one column: their fields start at one x.
+        align_form_label_widths(
+            self,
+            (selector_layout, self.shapes_annotation.form_layout, self.spatial_query.form_layout),
+        )
 
         self.scroll_area.setWidget(self.scroll_content)
         root_layout.addWidget(self.scroll_area)
 
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.coordinate_system_changed.connect(self._on_app_state_coordinate_system_changed)
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.shapes_combo.currentIndexChanged.connect(self._on_shapes_target_changed)
+        self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
+        self.shapes_input.value_changed.connect(self._on_shapes_target_changed)
         self.shapes_annotation.edit_session_dirty_changed.connect(self._on_child_dirty_state_changed)
         self.shapes_annotation.shapes_target_change_requested.connect(self._on_child_shapes_target_change_requested)
         self.shapes_annotation.edit_session_saved.connect(self._on_child_edit_session_saved)
@@ -218,14 +223,7 @@ class AnnotationWidget(QWidget):
 
     def refresh_from_sdata(self, sdata: SpatialData | None) -> None:
         """Refresh parent-owned selectors and publish one resulting context."""
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            coordinate_systems = [] if sdata is None else get_coordinate_system_names_from_sdata(sdata)
-            for coordinate_system in coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-            self.coordinate_system_combo.setEnabled(bool(coordinate_systems))
-
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        self._refresh_coordinate_system_input(sdata)
         preferred_target = None if sdata is self._annotation_context.sdata else ShapesAnnotationTarget.create_new()
         self._refresh_shapes_targets(preferred_target=preferred_target)
         self._apply_and_publish_context()
@@ -233,19 +231,24 @@ class AnnotationWidget(QWidget):
     def _on_sdata_changed(self, sdata: SpatialData | None) -> None:
         self.refresh_from_sdata(sdata)
 
+    def _refresh_coordinate_system_input(self, sdata: SpatialData | None) -> None:
+        coordinate_systems = [] if sdata is None else get_coordinate_system_names_from_sdata(sdata)
+        self.coordinate_system_input.set_choices(coordinate_systems, value=self._app_state.coordinate_system)
+        self.coordinate_system_input.setEnabled(bool(coordinate_systems))
+
     def _on_app_state_coordinate_system_changed(self, event: CoordinateSystemChangedEvent) -> None:
         del event
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        # Rebuild the choices too: `set_sdata(...)` emits this event before
+        # `sdata_changed`, while the input still lists the previous SpatialData.
+        self._refresh_coordinate_system_input(self._app_state.sdata)
         # The previously accepted target may remain selected when it is also
         # available in the new frame. Refreshing the names does not repeat its
         # intrinsic GeoDataFrame validation.
         self._refresh_shapes_targets()
         self._apply_and_publish_context()
 
-    def _on_coordinate_system_changed(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        next_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-        if next_coordinate_system == self._app_state.coordinate_system:
+    def _on_coordinate_system_changed(self, coordinate_system: str) -> None:
+        if coordinate_system == self._app_state.coordinate_system:
             return
 
         # Result of the set_coordinate_system() call immediately below:
@@ -264,9 +267,9 @@ class AnnotationWidget(QWidget):
         #     → set_coordinate_system() returns False
         # rejected-request handling
         #     → no event exists
-        #     → restore the combo and local derived state here
-        if not self._app_state.set_coordinate_system(next_coordinate_system, source=_SOURCE):
-            self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        #     → restore the input and local derived state here
+        if not self._app_state.set_coordinate_system(coordinate_system, source=_SOURCE):
+            self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
     def prepare_coordinate_system_change(self, request: CoordinateSystemChangeRequest) -> bool:
         """Prepare the Shapes child for a coordinate change from any widget.
@@ -295,8 +298,8 @@ class AnnotationWidget(QWidget):
         """
         return self.shapes_annotation.confirm_primary_shapes_layer_removal(request.layer)
 
-    def _on_shapes_target_changed(self, index: int) -> None:
-        next_target = self._shapes_target_from_combo_index(index)
+    def _on_shapes_target_changed(self, choice: str) -> None:
+        next_target = self._shapes_target_from_choice(choice)
         accepted_target = self._annotation_context.shapes_target
         if next_target == accepted_target:
             return
@@ -306,7 +309,7 @@ class AnnotationWidget(QWidget):
             # Validate before releasing the current edit session. If the
             # requested element became unsupported after the selector was
             # populated, keep the accepted target and its dirty tracking.
-            self._sync_shapes_target_combo_selection(accepted_target)
+            self._show_shapes_target(accepted_target)
             self.shapes_annotation.show_shapes_target_validation_error(str(error))
             return
         # This QSignalBlocker is the final-only AnnotationContext publication
@@ -315,10 +318,9 @@ class AnnotationWidget(QWidget):
         with QSignalBlocker(self.shapes_annotation):
             closed = self.shapes_annotation.try_close_edit_session(reason="shapes_target")
         if not closed:
-            self._sync_shapes_target_combo_selection(accepted_target)
+            self._show_shapes_target(accepted_target)
             return
 
-        self._refresh_shapes_combo_tooltip()
         self._apply_and_publish_context()
 
     def _validate_requested_existing_shapes_target(self, target: ShapesAnnotationTarget | None) -> None:
@@ -349,7 +351,7 @@ class AnnotationWidget(QWidget):
         except ValueError as error:
             # Active-layer adoption is another user-requested target change.
             # Reject it before releasing the currently accepted edit session.
-            self._sync_shapes_target_combo_selection(accepted_target)
+            self._show_shapes_target(accepted_target)
             self.shapes_annotation.show_shapes_target_validation_error(str(error))
             return
         # This QSignalBlocker is the final-only AnnotationContext publication
@@ -358,11 +360,11 @@ class AnnotationWidget(QWidget):
         with QSignalBlocker(self.shapes_annotation):
             closed = self.shapes_annotation.try_close_edit_session(reason="shapes_target")
         if not closed:
-            self._sync_shapes_target_combo_selection(accepted_target)
+            self._show_shapes_target(accepted_target)
             return
 
         self._refresh_shapes_targets(preferred_target=target)
-        if self._shapes_target_from_combo_index(self.shapes_combo.currentIndex()) != target:
+        if self._selected_shapes_target() != target:
             return
         self._apply_and_publish_context()
 
@@ -382,7 +384,7 @@ class AnnotationWidget(QWidget):
         context = AnnotationContext(
             sdata=self._app_state.sdata,
             coordinate_system=self._app_state.coordinate_system,
-            shapes_target=self._shapes_target_from_combo_index(self.shapes_combo.currentIndex()),
+            shapes_target=self._selected_shapes_target(),
             has_unsaved_shapes_changes=self.shapes_annotation.has_unsaved_changes,
         )
         # apply_annotation_context() may clear a stale session or open/refresh
@@ -402,13 +404,6 @@ class AnnotationWidget(QWidget):
         # selection.
         self.annotation_context_changed.emit(self._annotation_context)
 
-    def _sync_coordinate_system_combo_selection(self, coordinate_system: str | None) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-                return
-            self.coordinate_system_combo.setCurrentIndex(self.coordinate_system_combo.findData(coordinate_system))
-
     def _refresh_shapes_targets(self, *, preferred_target: ShapesAnnotationTarget | None = None) -> None:
         previous_target = preferred_target if preferred_target is not None else self._annotation_context.shapes_target
         sdata = self._app_state.sdata
@@ -426,56 +421,35 @@ class AnnotationWidget(QWidget):
                 )
             ]
 
-        with QSignalBlocker(self.shapes_combo):
-            self.shapes_combo.clear()
-            for shapes_name in available_existing_shapes_names:
-                visible_shapes_name, shortened = format_feedback_identifier(
-                    shapes_name,
-                    max_length=_STATUS_IDENTIFIER_MAX_LENGTH,
-                )
-                target = ShapesAnnotationTarget.edit_existing(shapes_name)
-                self.shapes_combo.addItem(visible_shapes_name, target)
-                if shortened:
-                    self.shapes_combo.setItemData(
-                        self.shapes_combo.count() - 1,
-                        format_tooltip(shapes_name),
-                        Qt.ItemDataRole.ToolTipRole,
-                    )
+        choices = list(available_existing_shapes_names)
+        if sdata is not None and coordinate_system is not None:
+            choices.append(_CREATE_SHAPES_OPTION_TEXT)
 
-            if sdata is not None and coordinate_system is not None:
-                self.shapes_combo.addItem(_CREATE_SHAPES_OPTION_TEXT, ShapesAnnotationTarget.create_new())
-            self.shapes_combo.setEnabled(self.shapes_combo.count() > 0)
+        # Keep the previous target when it is still available, else create new shapes.
+        next_choice = self._shapes_choice_for_target(previous_target)
+        if next_choice not in choices:
+            next_choice = _CREATE_SHAPES_OPTION_TEXT if _CREATE_SHAPES_OPTION_TEXT in choices else None
+        self.shapes_input.set_choices(choices, value=next_choice)
+        self.shapes_input.setEnabled(bool(choices))
 
-            next_index = self._find_shapes_target_combo_index(previous_target)
-            if next_index < 0:
-                next_index = self._find_shapes_target_combo_index(ShapesAnnotationTarget.create_new())
-            self.shapes_combo.setCurrentIndex(next_index)
+    def _show_shapes_target(self, target: ShapesAnnotationTarget | None) -> None:
+        self.shapes_input.set_value(self._shapes_choice_for_target(target))
 
-        self._refresh_shapes_combo_tooltip()
+    def _selected_shapes_target(self) -> ShapesAnnotationTarget | None:
+        choice = self.shapes_input.value()
+        return None if choice is None else self._shapes_target_from_choice(choice)
 
-    def _find_shapes_target_combo_index(self, target: ShapesAnnotationTarget | None) -> int:
+    @staticmethod
+    def _shapes_target_from_choice(choice: str) -> ShapesAnnotationTarget:
+        # Element names cannot contain spaces, so no Shapes element is called "Create shapes...".
+        if choice == _CREATE_SHAPES_OPTION_TEXT:
+            return ShapesAnnotationTarget.create_new()
+        return ShapesAnnotationTarget.edit_existing(choice)
+
+    @staticmethod
+    def _shapes_choice_for_target(target: ShapesAnnotationTarget | None) -> str | None:
         if target is None:
-            return -1
-        for index in range(self.shapes_combo.count()):
-            if self.shapes_combo.itemData(index) == target:
-                return index
-        return -1
-
-    def _sync_shapes_target_combo_selection(self, target: ShapesAnnotationTarget | None) -> None:
-        with QSignalBlocker(self.shapes_combo):
-            if target is None:
-                self.shapes_combo.setCurrentIndex(-1)
-            else:
-                self.shapes_combo.setCurrentIndex(self._find_shapes_target_combo_index(target))
-        self._refresh_shapes_combo_tooltip()
-
-    def _shapes_target_from_combo_index(self, index: int) -> ShapesAnnotationTarget | None:
-        item_data = self.shapes_combo.itemData(index) if 0 <= index < self.shapes_combo.count() else None
-        return item_data if isinstance(item_data, ShapesAnnotationTarget) else None
-
-    def _refresh_shapes_combo_tooltip(self) -> None:
-        target = self._shapes_target_from_combo_index(self.shapes_combo.currentIndex())
-        if target is not None and target.mode == "edit_existing" and target.existing_shapes_name is not None:
-            self.shapes_combo.setToolTip(format_tooltip(target.existing_shapes_name))
-            return
-        self.shapes_combo.setToolTip("")
+            return None
+        if target.mode == "create_new":
+            return _CREATE_SHAPES_OPTION_TEXT
+        return target.existing_shapes_name

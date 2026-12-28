@@ -80,7 +80,7 @@ Signals and calls, as the second diagram below labels them:
   read from app state (`table_busy_reasons(...)`). The persistence controls
   use it to disable Write and Reload while the table is busy, with the reason
   as tooltip, and the Feature Extraction and Spatial Query widgets to disable
-  Calculate and Run.
+  Calculate and Run, with "Table Busy" and the reason in their status card.
 - **Prepare:** before a reload, app state first refuses a busy table, with
   `TableBusyError`. Only otherwise does every participant's
   `prepare_for_table_reload()` invalidate its work that depends on the table.
@@ -307,8 +307,10 @@ until it finishes. A new Run waits for it (`has_job_in_flight`).
 Feature Extraction and Spatial Query do not start on a busy table, so two of
 their jobs never write one table at the same time:
 
-- their widgets disable Calculate and Run while the table is busy, with the
-  reason, and refresh on `table_busy_state_changed`. When the table is no
+- their widgets disable Calculate and Run while the table is busy, say "Table
+  Busy" with the reason in their status card, and refresh on
+  `table_busy_state_changed`. A widget whose own job keeps the table busy
+  shows that job's status instead. When the table is no
   longer busy, the Spatial Query widget checks the canonical centers again,
   since the job may have written them;
 - their controllers check `table_busy_reasons(...)` again before starting

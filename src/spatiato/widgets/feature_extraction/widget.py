@@ -3,22 +3,18 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from qtpy.QtCore import QSignalBlocker, Qt
 from qtpy.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +42,31 @@ from spatiato.core.validation import (
     normalize_spatialdata_name,
     spatialdata_element_name_exists,
 )
+from spatiato.widgets.common.choice_list import SearchableChoiceList
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.labels import (
+    _ElidedLabel,
+    align_form_label_widths,
+    create_form_label,
+    create_section_heading,
+)
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
+from spatiato.widgets.common.stylesheets import (
+    MAIN_ACTION_BUTTON_STYLESHEET,
+    PRIMARY_BUTTON_STYLESHEET,
+    SECONDARY_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
+    WIDGET_BORDER_COLOR,
+    WIDGET_PANEL_COLOR,
+    WIDGET_TEXT_COLOR,
+)
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
 from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionBindingState,
     FeatureExtractionController,
@@ -53,42 +74,13 @@ from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionTriplet,
 )
 from spatiato.widgets.feature_extraction.status_card import (
+    BLOCKING_REASON_ADD_CHANNEL,
+    BLOCKING_REASON_CHOOSE_IMAGE,
+    BLOCKING_REASON_CHOOSE_LABELS,
+    _FeatureExtractionControllerStatus,
     _FeatureExtractionStatusCardSpec,
-    build_feature_extraction_controller_feedback_card_spec,
-    build_feature_extraction_selection_status_card_spec,
     build_feature_extraction_status_card_entries,
-)
-from spatiato.widgets.shared_styles import (
-    CALCULATE_BUTTON_STYLESHEET as _CALCULATE_BUTTON_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET,
-)
-from spatiato.widgets.shared_styles import (
-    PRIMARY_BUTTON_STYLESHEET,
-    SECONDARY_BUTTON_STYLESHEET,
-    STATUS_CARD_PALETTE,
-    WIDGET_BORDER_COLOR,
-    WIDGET_PANEL_COLOR,
-    WIDGET_TEXT_COLOR,
-    WIDGET_WARNING_BACKGROUND_COLOR,
-    WIDGET_WARNING_BORDER_COLOR,
-    WIDGET_WARNING_TEXT_COLOR,
-    CompactComboBox,
-    apply_scroll_content_surface,
-    apply_widget_surface,
-    build_input_control_stylesheet,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    format_tooltip,
-    set_status_card,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH,
-)
-from spatiato.widgets.shared_styles import (
-    WIDGET_SURFACE_COLOR as _WIDGET_SURFACE_COLOR,
+    build_feature_extraction_status_card_spec,
 )
 
 if TYPE_CHECKING:
@@ -97,24 +89,6 @@ if TYPE_CHECKING:
 
 
 _INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QLineEdit")
-_FEATURE_GROUP_STYLESHEET = (
-    "QGroupBox {"
-    f"background-color: {WIDGET_PANEL_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 10px; "
-    f"color: {WIDGET_TEXT_COLOR}; "
-    "font-weight: 700; "
-    "margin-top: 10px; "
-    "padding: 12px 12px 10px 12px;}"
-    "QGroupBox QComboBox, QGroupBox QLineEdit {"
-    "font-weight: 400;"
-    "}"
-    "QGroupBox::title {"
-    "subcontrol-origin: margin; "
-    "left: 12px; "
-    f"padding: 0 6px; color: {WIDGET_TEXT_COLOR}; background-color: {_WIDGET_SURFACE_COLOR};"
-    "}"
-)
 _FEATURE_HINT_INFO_PALETTE = STATUS_CARD_PALETTE["info"]
 _FEATURE_HINT_INFO_STYLESHEET = (
     "QLabel {"
@@ -122,21 +96,9 @@ _FEATURE_HINT_INFO_STYLESHEET = (
     f"border: 1px solid {_FEATURE_HINT_INFO_PALETTE['border']}; "
     "border-radius: 8px; "
     f"color: {_FEATURE_HINT_INFO_PALETTE['text']}; "
-    "font-size: 12px; "
     "font-weight: 500; "
     "padding: 6px 8px;}"
 )
-_FEATURE_HINT_WARNING_STYLESHEET = (
-    "QLabel {"
-    f"background-color: {WIDGET_WARNING_BACKGROUND_COLOR}; "
-    f"border: 1px solid {WIDGET_WARNING_BORDER_COLOR}; "
-    "border-radius: 8px; "
-    f"color: {WIDGET_WARNING_TEXT_COLOR}; "
-    "font-size: 12px; "
-    "font-weight: 600; "
-    "padding: 6px 8px;}"
-)
-_CHANNEL_SELECTION_PANEL_STYLESHEET = "QWidget { background: transparent; }"
 _NO_IMAGE_TEXT = "No image"
 _INTENSITY_FEATURES = ("sum", "mean", "var", "min", "max", "kurtosis", "skew")
 _MORPHOLOGY_FEATURES = (
@@ -161,57 +123,70 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(f'"{name}"' for name in names)
 
 
+# A message names at most this many coordinate systems, then "and N more", as the status card.
+_MAX_NAMED_COORDINATE_SYSTEMS = 5
+
+
+def _the_images_in(coordinate_systems: Sequence[str]) -> str:
+    """Return the start of a sentence about the images of `coordinate_systems`, with its verb.
+
+    For example 'The image in "global" has' or 'The images in "a", "b" have'.
+    """
+    if len(coordinate_systems) == 1:
+        return f'The image in "{coordinate_systems[0]}" has'
+    named = _quoted_names(coordinate_systems[:_MAX_NAMED_COORDINATE_SYSTEMS])
+    unnamed_count = len(coordinate_systems) - _MAX_NAMED_COORDINATE_SYSTEMS
+    more = f" and {unnamed_count} more" if unnamed_count > 0 else ""
+    return f"The images in {named}{more} have"
+
+
+def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataImageOption)](
+    options: Sequence[OptionT],
+    display_name: str,
+) -> OptionT:
+    """Return the option of `options` that a card's input shows as `display_name`."""
+    for option in options:
+        if option.display_name == display_name:
+            return option
+    raise ValueError(f"{display_name!r} is not one of the options {[option.display_name for option in options]!r}.")
+
+
+# "No image" and "Create table..." are choices next to element names. Element
+# names have no spaces, so no element has either name.
 _CREATE_TABLE_OPTION_TEXT = "Create table..."
-_MAX_VISIBLE_EXTRACTION_CHANNELS = 5
-_FEATURE_GROUPS_TOP_SPACING = 12
-_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH = 20
 _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
+# What an empty Image, Channels or Table field says: why it is empty, and what to do first.
+_IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
+_CHANNELS_NEED_IMAGE_TEXT = "Choose an image first"
+# Every image in the cards has duplicate channel names, so the list has no channels to offer.
+_DUPLICATE_CHANNEL_NAMES_TEXT = "Duplicate channel names"
+_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT = "Add a coordinate system first"
+_TABLE_NEEDS_LABELS_TEXT = "Choose a labels element first"
+_COORDINATE_SYSTEM_TOOLTIP = (
+    "Add the coordinate systems to extract features in, for example one per sample. In a coordinate system, "
+    "the labels element and the image should have the same shape, and only an identity transform, a "
+    "translation, or a sequence of translations may be defined relative to it."
+)
+# The card of the selected coordinate system, as the cards of the Image Histogram widget.
+_CARD_PROPERTY = "featureExtractionCard"
+_CARD_STYLESHEET = (
+    f"QFrame[{_CARD_PROPERTY}='true'] {{"
+    f"background-color: {WIDGET_PANEL_COLOR}; "
+    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
+    "border-radius: 8px;}"
+)
+_CARD_TITLE_STYLESHEET = f"background: transparent; color: {WIDGET_TEXT_COLOR}; font-weight: 600;"
 ElementIdentity = tuple[int, str]
-
-
-class _FeatureExtractionTableComboMode(Enum):
-    EXISTING = "existing"
-    CREATE_TABLE = "create_table"
-
-
-@dataclass(frozen=True)
-class _FeatureExtractionTableComboData:
-    mode: _FeatureExtractionTableComboMode
-    table_name: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.mode, _FeatureExtractionTableComboMode):
-            raise ValueError("Unknown table combo mode.")
-
-        if self.mode is _FeatureExtractionTableComboMode.EXISTING:
-            if self.table_name is None or not self.table_name.strip():
-                raise ValueError("Existing table combo data requires a table name.")
-            return
-
-        if self.mode is _FeatureExtractionTableComboMode.CREATE_TABLE and self.table_name is not None:
-            raise ValueError("Create-table combo data cannot carry a table name.")
-
-    @classmethod
-    def existing(cls, table_name: str) -> _FeatureExtractionTableComboData:
-        return cls(_FeatureExtractionTableComboMode.EXISTING, table_name)
-
-    @classmethod
-    def create_table(cls) -> _FeatureExtractionTableComboData:
-        return cls(_FeatureExtractionTableComboMode.CREATE_TABLE)
-
-
-@dataclass(frozen=True)
-class _FeatureExtractionTripletCardWidgets:
-    coordinate_system: str
-    container: QGroupBox
-    segmentation_combo: CompactComboBox
-    segmentation_note_label: QLabel
-    image_combo: CompactComboBox
-    image_note_label: QLabel
 
 
 @dataclass(frozen=True)
 class _FeatureExtractionTripletCardState:
+    """The labels element and image of one coordinate system, and what the card offers for them.
+
+    `chose_no_image` records that the user chose "No image", so that the card
+    does not fill in an image.
+    """
+
     coordinate_system: str | None
     selectable_label_options: list[SpatialDataLabelsOption]
     selected_label_option: SpatialDataLabelsOption | None
@@ -219,49 +194,80 @@ class _FeatureExtractionTripletCardState:
     selectable_image_options: list[SpatialDataImageOption]
     selected_image_option: SpatialDataImageOption | None
     image_note_text: str | None
+    chose_no_image: bool
 
 
 @dataclass(frozen=True)
 class _FeatureExtractionCardSelection:
     label_identity: ElementIdentity | None
     image_identity: ElementIdentity | None
+    chose_no_image: bool
 
 
 @dataclass(frozen=True)
 class _FeatureExtractionBatchChannelState:
-    """Resolved shared-channel compatibility snapshot for the checked cards.
+    """The channels that the images in the checked cards share, which the channel list offers.
 
-    This state answers one narrow question for the widget:
-    given the currently selected images across the checked coordinate-system
-    cards, do they expose one shared ordered channel schema that can drive the
-    batch channel selector?
+    - `reference_coordinate_system` has the first image with unique channel
+      names. Its channels are `channel_names`, for example `("DAPI", "GFP")`
+      or `("0", "1", "2")`. Without such an image, there is neither.
+    - `mismatched_coordinate_systems` have an image with other channel names
+      than the reference image.
+    - `duplicate_channel_coordinate_systems` have an image whose channel names
+      are not unique.
 
-    - `reference_coordinate_system` and `reference_image_option` identify the
-      first selected image that established the shared ordered channel schema.
-    - `channel_names` is that shared ordered schema, for example
-      `("DAPI", "GFP")` or `("0", "1", "2")`.
-    - `incompatible_coordinate_systems` and `incompatible_image_names` record
-      selected images that do not match the shared schema, or whose channel
-      names could not be resolved cleanly.
-    - `error_text` is the shared batch-level feedback message for any channel
-      incompatibility.
-
-    This is separate from `_FeatureExtractionStagedBatchState`: channel
-    compatibility is only one ingredient in staged-batch validity, while this
-    object exists specifically to drive the shared channel selector and related
-    intensity-feature warnings.
+    This is separate from `_FeatureExtractionStagedBatchState`: the images
+    matter only for intensity features, so the staged batch and the status card
+    count an image the list cannot use only while intensity features are chosen.
     """
 
     reference_coordinate_system: str | None
-    reference_image_option: SpatialDataImageOption | None
     channel_names: tuple[str, ...]
-    incompatible_coordinate_systems: tuple[str, ...]
-    incompatible_image_names: tuple[str, ...]
-    error_text: str | None
+    mismatched_coordinate_systems: tuple[str, ...]
+    duplicate_channel_coordinate_systems: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (self.reference_coordinate_system is None) != (not self.channel_names):
+            raise ValueError(
+                "The channel names are those of the reference image, so there are channel names exactly when "
+                f"there is a reference coordinate system; got {self.reference_coordinate_system!r} and "
+                f"{self.channel_names!r}."
+            )
+        if self.mismatched_coordinate_systems and self.reference_coordinate_system is None:
+            raise ValueError(
+                "Images with other channel names need the reference image they differ from; got "
+                f"{self.mismatched_coordinate_systems!r} without a reference coordinate system."
+            )
 
     @property
-    def is_compatible(self) -> bool:
-        return self.error_text is None
+    def incompatible_coordinate_systems(self) -> frozenset[str]:
+        """Return the coordinate systems whose image the channel list cannot use."""
+        return frozenset((*self.mismatched_coordinate_systems, *self.duplicate_channel_coordinate_systems))
+
+    @property
+    def error_text(self) -> str | None:
+        """Say which images the channel list cannot use, and why; `None` when it can use them all."""
+        sentences: list[str] = []
+        if self.mismatched_coordinate_systems:
+            sentences.append(
+                f"{_the_images_in(self.mismatched_coordinate_systems)} other channel names than the one in "
+                f'"{self.reference_coordinate_system}".'
+            )
+        if self.duplicate_channel_coordinate_systems:
+            sentences.append(
+                f"{_the_images_in(self.duplicate_channel_coordinate_systems)} duplicate channel names. "
+                'Rename them with "sdata.set_channel_names(...)", or choose another image.'
+            )
+        return " ".join(sentences) if sentences else None
+
+
+# Without images in the checked cards, the channel list has nothing to offer.
+_NO_BATCH_CHANNELS = _FeatureExtractionBatchChannelState(
+    reference_coordinate_system=None,
+    channel_names=(),
+    mismatched_coordinate_systems=(),
+    duplicate_channel_coordinate_systems=(),
+)
 
 
 @dataclass(frozen=True)
@@ -311,62 +317,57 @@ class _FeatureExtractionTableTargetState:
 
 @dataclass
 class _FeatureExtractionChannelSelectionMemory:
-    """Remember user channel selections across shared-schema refreshes.
+    """Remember the channels the user added, when the channels on offer change.
 
-    Terminology:
+    The channels on offer are those of the images in the cards, in their
+    order, such as `("DAPI", "CD3", "CD8")`: the schema. It changes when the
+    user chooses another image, or adds or removes a coordinate system. The
+    channel list then shows:
 
-    - `schema` means the current ordered tuple of channel names exposed by the
-      shared batch-compatible images, for example `("DAPI", "GFP")` or
-      `("0", "1", "2")`.
-    - `current_selection` is the last explicit channel subset chosen by the
-      user for the schema currently visible in the widget.
-    - `selections_by_schema` stores the last explicit user selection for each
-      previously seen ordered schema, keyed by that exact schema tuple. For
-      example, `{("0", "1", "2"): ("0", "2")}` means that when the widget
-      next sees the ordered channel schema `("0", "1", "2")`, it should
-      restore the user's earlier choice of channels `"0"` and `"2"`.
+    1. the channels added last, when the new schema has them all;
+    2. else the channels added last with exactly this schema;
+    3. else none, so that intensity features never run on every channel
+       without a choice of the user.
 
-    We keep this memory separate from `_FeatureExtractionBatchChannelState`
-    because it is longer-lived widget state rather than a pure snapshot of the
-    currently resolved batch channel compatibility.
+    Channels shown by rule 1 or 2 count as added: last, and with this schema.
+    None shown by rule 3 does not count, so that visiting an image without the
+    channels does not lose them. For example, with "DAPI" and "CD8" added on
+    an image with the schema `("DAPI", "CD3", "CD8")`, choosing an image with
+    the schema `("x", "y")` shows none, and choosing the first image again
+    shows "DAPI" and "CD8": by rule 1, or by rule 2 when the user added "y"
+    in between. Likewise, "DAPI" and "CD8" carried by rule 1 to an image with
+    the schema `("DAPI", "CD3", "CD8", "Ki67")` come back on that image by
+    rule 2.
+
+    The memory lives longer than `_FeatureExtractionBatchChannelState`, a
+    snapshot of the schema of the images in the cards: it is reset only when
+    the SpatialData changes.
     """
 
-    current_selection: tuple[str, ...] | None = None
+    last_selection: tuple[str, ...] = ()
     selections_by_schema: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict)
 
     def reset(self) -> None:
-        """Clear all remembered channel-selection state for the loaded `SpatialData`."""
-        self.current_selection = None
+        """Forget every added channel, for another SpatialData."""
+        self.last_selection = ()
         self.selections_by_schema.clear()
 
-    @staticmethod
-    def is_valid_for_schema(
-        schema: tuple[str, ...],
-        selection: tuple[str, ...] | None,
-    ) -> bool:
-        """Return whether a remembered selection still fits within one schema."""
-        if selection is None:
-            return False
-        schema_set = set(schema)
-        return all(channel_name in schema_set for channel_name in selection)
-
-    def resolve_for_schema(self, schema: tuple[str, ...]) -> tuple[str, ...]:
-        """Return the best selection to restore for one ordered channel schema."""
-        if self.is_valid_for_schema(schema, self.current_selection):
-            return self.current_selection  # type: ignore[return-value]
-
-        remembered_selection = self.selections_by_schema.get(schema)
-        if self.is_valid_for_schema(schema, remembered_selection):
-            return remembered_selection  # type: ignore[return-value]
-
-        # Default to no channels selected so intensity feature extraction never runs on every
-        # channel without an explicit choice from the user.
-        return ()
-
-    def remember_for_schema(self, schema: tuple[str, ...], selection: tuple[str, ...]) -> None:
-        """Persist one explicit user selection for the current ordered schema."""
-        self.current_selection = selection
+    def remember(self, schema: tuple[str, ...], selection: tuple[str, ...]) -> None:
+        """Remember `selection`, the channels added while `schema` was on offer, as the channels added last."""
+        self.last_selection = selection
         self.selections_by_schema[schema] = selection
+
+    def restore_for_schema(self, schema: tuple[str, ...]) -> tuple[str, ...]:
+        """Return the channels to show for `schema`, in its order, by the rules of the class docstring."""
+        last_channel_names = set(self.last_selection)
+        if last_channel_names and last_channel_names <= set(schema):
+            selection = tuple(channel_name for channel_name in schema if channel_name in last_channel_names)
+        else:
+            selection = self.selections_by_schema.get(schema, ())
+        # Channels shown from the memory count as added: last, and with this schema.
+        if selection:
+            self.remember(schema, selection)
+        return selection
 
 
 class FeatureExtractionWidget(QWidget):
@@ -377,13 +378,15 @@ class FeatureExtractionWidget(QWidget):
     `coordinate_system -> segmentation -> image` triplets from the loaded
     `SpatialData` object:
 
-    - users check one or more coordinate systems and get one triplet card per
-      checked coordinate system;
-    - each card resolves selectable segmentation masks and matching images
-      from shared discovery helpers;
-    - duplicate segmentation selection is prevented across the visible batch,
-      while valid image reuse remains allowed across cards;
-    - shared controls below the cards resolve one batch channel selection, one
+    - users add one or more coordinate systems to a list; each row shows the
+      labels element and image of its coordinate system, and the card below
+      the list shows those of the selected row;
+    - each coordinate system resolves selectable segmentation masks and
+      matching images from shared discovery helpers, and fills in its labels
+      element and image when only one fits;
+    - duplicate segmentation selection is prevented across the batch, while
+      valid image reuse remains allowed across coordinate systems;
+    - shared controls below the card resolve one batch channel selection, one
       output table, one feature-matrix key, and the shared feature groups;
     - the widget keeps a staged batch state and binds an explicit multi-target
       request into `FeatureExtractionController` only when the full checked
@@ -393,7 +396,7 @@ class FeatureExtractionWidget(QWidget):
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
         super().__init__()
         self.setObjectName("feature_extraction_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(_WIDGET_MIN_WIDTH)
 
         # The napari viewer identifies which shared Spatiato session this widget
@@ -411,18 +414,8 @@ class FeatureExtractionWidget(QWidget):
         self._selected_label_option: SpatialDataLabelsOption | None = None
         self._image_options: list[SpatialDataImageOption] = []
         self._selected_image_option: SpatialDataImageOption | None = None
-        self._batch_channel_names: list[str] = []
-        self._batch_channel_checkboxes: list[QCheckBox] = []
         self._channel_selection_memory = _FeatureExtractionChannelSelectionMemory()
-        self._batch_channel_error: str | None = None
-        self._batch_channel_state = _FeatureExtractionBatchChannelState(
-            reference_coordinate_system=None,
-            reference_image_option=None,
-            channel_names=(),
-            incompatible_coordinate_systems=(),
-            incompatible_image_names=(),
-            error_text=None,
-        )
+        self._batch_channel_state = _NO_BATCH_CHANNELS
         self._staged_batch_state = _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=(),
             labels_names=(),
@@ -446,14 +439,8 @@ class FeatureExtractionWidget(QWidget):
         self._coordinate_systems: list[str] = []
         self._checked_coordinate_systems: list[str] = []
         self._selected_coordinate_system: str | None = None
-        self._feature_checkboxes: dict[str, QCheckBox] = {}
-        self._coordinate_system_checkboxes: dict[str, QCheckBox] = {}
-        # Multi-card state is split into:
-        # - one widget map for the rendered card controls per coordinate system
-        # - one state map for the resolved logical card state per coordinate system
-        # - one active-card snapshot used as a compatibility bridge while the
-        #   lower part of the widget is still largely single-card oriented
-        self._triplet_card_widgets_by_coordinate_system: dict[str, _FeatureExtractionTripletCardWidgets] = {}
+        # One resolved card state per added coordinate system; the card shows
+        # the state of the selected one, which `_triplet_card_state` mirrors.
         self._triplet_card_states_by_coordinate_system: dict[str, _FeatureExtractionTripletCardState] = {}
         self._triplet_card_state = _FeatureExtractionTripletCardState(
             coordinate_system=None,
@@ -463,6 +450,7 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=[],
             selected_image_option=None,
             image_note_text=None,
+            chose_no_image=False,
         )
 
         layout = QVBoxLayout(self)
@@ -475,6 +463,7 @@ class FeatureExtractionWidget(QWidget):
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("feature_extraction_scroll_content")
@@ -490,76 +479,42 @@ class FeatureExtractionWidget(QWidget):
 
         selector_layout = QFormLayout()
         selector_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Stretch the fields on every platform: macOS's default keeps them at their size hint.
+        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
         shared_controls_layout = QFormLayout()
         shared_controls_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        shared_controls_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         shared_controls_layout.setHorizontalSpacing(12)
         shared_controls_layout.setVerticalSpacing(10)
 
-        self._triplet_card_widgets = self._create_placeholder_triplet_card_widgets()
-        self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-        self.image_combo = self._triplet_card_widgets.image_combo
-
-        self.coordinate_system_selection_container = QWidget()
-        self.coordinate_system_selection_container.setObjectName(
-            "feature_extraction_coordinate_system_selection_container"
+        self.coordinate_system_list = SearchableChoiceList(
+            noun="coordinate systems",
+            placeholder_text="Search and add coordinate systems",
+            selectable=True,
         )
-        coordinate_system_selection_layout = QVBoxLayout(self.coordinate_system_selection_container)
-        coordinate_system_selection_layout.setContentsMargins(0, 0, 0, 0)
-        coordinate_system_selection_layout.setSpacing(6)
-        self.coordinate_system_selection_layout = coordinate_system_selection_layout
+        self.coordinate_system_list.setObjectName("feature_extraction_coordinate_system_list")
+        self.coordinate_system_list.search_field.setObjectName("feature_extraction_coordinate_system_search_field")
+        self._set_tooltip(self.coordinate_system_list.search_field, _COORDINATE_SYSTEM_TOOLTIP)
+        self.coordinate_system_list.changed.connect(self._on_coordinate_system_list_changed)
 
-        self.triplet_cards_container = QWidget()
-        self.triplet_cards_container.setObjectName("feature_extraction_triplet_cards_container")
-        triplet_cards_layout = QVBoxLayout(self.triplet_cards_container)
-        triplet_cards_layout.setContentsMargins(0, 0, 0, 0)
-        triplet_cards_layout.setSpacing(10)
-        self.triplet_cards_layout = triplet_cards_layout
+        self._create_triplet_card()
 
-        self.channel_selection_label = self._create_form_label("Channels")
-        self.channel_selection_container = QWidget()
-        self.channel_selection_container.setObjectName("feature_extraction_channel_selection_container")
-        self.channel_selection_container.setStyleSheet(_CHANNEL_SELECTION_PANEL_STYLESHEET)
-        self.channel_selection_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        channel_selection_layout = QVBoxLayout(self.channel_selection_container)
-        channel_selection_layout.setContentsMargins(0, 0, 0, 0)
-        channel_selection_layout.setSpacing(0)
+        # The channels of the images in the cards. While the list has none, its field says why.
+        self.channel_list = SearchableChoiceList(
+            noun="channels",
+            placeholder_text="Search and add channels",
+            empty_placeholder_text=_CHANNELS_NEED_IMAGE_TEXT,
+        )
+        self.channel_list.setObjectName("feature_extraction_channel_list")
+        self.channel_list.search_field.setObjectName("feature_extraction_channel_search_field")
+        self.channel_list.changed.connect(self._on_channel_list_changed)
 
-        self.channel_selection_scroll_area = QScrollArea()
-        self.channel_selection_scroll_area.setObjectName("feature_extraction_channel_selection_scroll_area")
-        self.channel_selection_scroll_area.setWidgetResizable(True)
-        self.channel_selection_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.channel_selection_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.channel_selection_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.channel_selection_scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
-        self.channel_selection_scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.channel_selection_scroll_area.setMinimumWidth(self.image_combo.sizeHint().width())
-
-        self.channel_selection_list_widget = QWidget()
-        self.channel_selection_list_widget.setObjectName("feature_extraction_channel_selection_list")
-        self.channel_selection_list_widget.setStyleSheet(_CHANNEL_SELECTION_PANEL_STYLESHEET)
-        self.channel_selection_list_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.channel_selection_list_layout = QVBoxLayout(self.channel_selection_list_widget)
-        self.channel_selection_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.channel_selection_list_layout.setSpacing(6)
-        self.channel_selection_scroll_area.setWidget(self.channel_selection_list_widget)
-        channel_selection_layout.addWidget(self.channel_selection_scroll_area)
-        self.channel_selection_note_label = QLabel()
-        self.channel_selection_note_label.setObjectName("feature_extraction_channel_selection_note")
-        self.channel_selection_note_label.setWordWrap(True)
-        self.channel_selection_note_label.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-        self.channel_selection_note_label.hide()
-        channel_selection_layout.addWidget(self.channel_selection_note_label)
-
-        self.channel_selection_label.hide()
-        self.channel_selection_container.hide()
-
-        self.table_combo = CompactComboBox()
-        self.table_combo.setObjectName("feature_extraction_table_combo")
-        self.table_combo.currentIndexChanged.connect(self._on_table_changed)
-        self.table_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self.table_input = SearchableChoiceInput(placeholder_text=_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
+        self.table_input.setObjectName("feature_extraction_table_input")
+        self.table_input.value_changed.connect(self._on_table_changed)
 
         self.new_table_name_label = self._create_form_label("New table name")
         self.new_table_name_label.setObjectName("feature_extraction_new_table_name_label")
@@ -572,16 +527,6 @@ class FeatureExtractionWidget(QWidget):
         self.new_table_name_line_edit.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.new_table_name_line_edit.hide()
 
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("feature_extraction_coordinate_system_combo")
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.coordinate_system_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.coordinate_system_combo.hide()
-        self._set_tooltip(
-            self.coordinate_system_combo,
-            "Choose a coordinate system in which the labels element and image are registered. In the selected coordinate system they should have the same shape, and only an identity transform, a translation, or a sequence of translations may be defined relative to it.",
-        )
-
         self.output_key_line_edit = QLineEdit()
         self.output_key_line_edit.setObjectName("feature_extraction_output_key_line_edit")
         self.output_key_line_edit.setText(_DEFAULT_FEATURE_MATRIX_KEY)
@@ -593,21 +538,13 @@ class FeatureExtractionWidget(QWidget):
             'This key names the feature matrix created by the Feature Extraction widget. It will appear in the Object Classification widget under "Feature matrix". The matrix is stored in the selected table as `.obsm[output_key]`, with companion metadata in `.uns["feature_matrices"][output_key]`.',
         )
 
-        self.intensity_features_group = self._create_feature_group(
-            "Intensity Features",
-            _INTENSITY_FEATURES,
-            object_name="feature_extraction_intensity_features_group",
-        )
-        self.intensity_features_hint = QLabel()
-        self.intensity_features_hint.setObjectName("feature_extraction_intensity_features_hint")
-        self.intensity_features_hint.setWordWrap(True)
-        self.intensity_features_group.layout().addWidget(self.intensity_features_hint)
+        self.intensity_feature_list = self._create_feature_list("intensity features", _INTENSITY_FEATURES)
+        self.intensity_feature_list.setObjectName("feature_extraction_intensity_feature_list")
+        self.intensity_feature_list.search_field.setObjectName("feature_extraction_intensity_feature_search_field")
 
-        self.morphology_features_group = self._create_feature_group(
-            "Morphology Features",
-            _MORPHOLOGY_FEATURES,
-            object_name="feature_extraction_morphology_features_group",
-        )
+        self.morphology_feature_list = self._create_feature_list("morphology features", _MORPHOLOGY_FEATURES)
+        self.morphology_feature_list.setObjectName("feature_extraction_morphology_feature_list")
+        self.morphology_feature_list.search_field.setObjectName("feature_extraction_morphology_feature_search_field")
 
         self.calculate_action_row = QWidget()
         self.calculate_action_row.setObjectName("feature_extraction_calculate_action_row")
@@ -621,27 +558,37 @@ class FeatureExtractionWidget(QWidget):
         self.calculate_button.setEnabled(False)
         self.calculate_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.calculate_button.setMinimumHeight(28)
-        self.calculate_button.setStyleSheet(_CALCULATE_BUTTON_STYLESHEET)
+        self.calculate_button.setStyleSheet(MAIN_ACTION_BUTTON_STYLESHEET)
         self._set_tooltip(
             self.calculate_button,
             "Calculation is enabled once the shared SpatialData selection and feature choices form a valid extraction request.",
         )
 
-        self.selection_status = QLabel()
-        self.selection_status.setObjectName("feature_extraction_selection_status")
-        self.selection_status.setWordWrap(True)
-        self.selection_status.hide()
+        # The one status card of the widget, just above Calculate: what is left to do, or the batch to calculate.
+        self.status_card = QLabel()
+        self.status_card.setObjectName("feature_extraction_status_card")
+        self.status_card.setWordWrap(True)
 
-        self.controller_feedback = QLabel()
-        self.controller_feedback.setObjectName("feature_extraction_controller_feedback")
-        self.controller_feedback.setWordWrap(True)
-        self.controller_feedback.hide()
+        self.features_section_heading = create_section_heading("Features")
+        self.features_section_heading.setObjectName("feature_extraction_features_section_heading")
+        self.output_section_heading = create_section_heading("Output")
+        self.output_section_heading.setObjectName("feature_extraction_output_section_heading")
 
-        selector_layout.addRow(
-            self._create_form_label("Coordinate systems"), self.coordinate_system_selection_container
+        selector_layout.addRow(self._create_form_label("Coordinate systems"), self.coordinate_system_list.search_field)
+        selector_layout.addRow(self.coordinate_system_list)
+        shared_controls_layout.addRow(self.features_section_heading)
+        shared_controls_layout.addRow(self._create_form_label("Channels"), self.channel_list.search_field)
+        shared_controls_layout.addRow(self.channel_list)
+        shared_controls_layout.addRow(
+            self._create_form_label("Intensity features"), self.intensity_feature_list.search_field
         )
-        shared_controls_layout.addRow(self.channel_selection_label, self.channel_selection_container)
-        shared_controls_layout.addRow(self._create_form_label("Table"), self.table_combo)
+        shared_controls_layout.addRow(self.intensity_feature_list)
+        shared_controls_layout.addRow(
+            self._create_form_label("Morphology features"), self.morphology_feature_list.search_field
+        )
+        shared_controls_layout.addRow(self.morphology_feature_list)
+        shared_controls_layout.addRow(self.output_section_heading)
+        shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
         shared_controls_layout.addRow(self._create_form_label("Feature matrix key"), self.output_key_line_edit)
 
@@ -649,15 +596,15 @@ class FeatureExtractionWidget(QWidget):
 
         content_layout.addWidget(title)
         content_layout.addLayout(selector_layout)
-        content_layout.addWidget(self.selection_status)
-        content_layout.addWidget(self.controller_feedback)
-        content_layout.addWidget(self.triplet_cards_container)
+        content_layout.addWidget(self.triplet_card)
         content_layout.addLayout(shared_controls_layout)
-        content_layout.addSpacing(_FEATURE_GROUPS_TOP_SPACING)
-        content_layout.addWidget(self.intensity_features_group)
-        content_layout.addWidget(self.morphology_features_group)
+        content_layout.addWidget(self.status_card)
         content_layout.addWidget(self.calculate_action_row)
         content_layout.addStretch(1)
+        # The forms above the card, in it and below it share one label width: the
+        # fields of the outer forms start at one x, and those of the card at that
+        # x plus the card's inset, as do its labels.
+        align_form_label_widths(self, (selector_layout, self.triplet_card_form, shared_controls_layout))
 
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.table_state_changed.connect(self._on_table_state_changed)
@@ -670,7 +617,6 @@ class FeatureExtractionWidget(QWidget):
         #     worker finished
         #       → controller._on_worker_finished() → _clear_job(): busy mark released
         self.destroyed.connect(self._feature_extraction_controller.shutdown)
-        self._update_intensity_features_hint()
         self.refresh_from_sdata(self._app_state.sdata)
 
     @property
@@ -695,27 +641,28 @@ class FeatureExtractionWidget(QWidget):
 
     @property
     def selected_extraction_channel_names(self) -> tuple[str, ...] | None:
-        """Return selected batch extraction-channel names for the current schema.
+        """Return the added channels, in the order of the image's channels.
 
-        `None` means no channel schema/selector is currently available. `()`
-        means a selector is available, but no channel checkboxes are selected.
+        `None` means the channel list offers no channels. `()` means it offers
+        some, but none is added.
         """
-        if not self._batch_channel_names:
+        if not self.channel_list.choices():
             return None
 
-        return tuple(checkbox.text() for checkbox in self._batch_channel_checkboxes if checkbox.isChecked())
+        return self.channel_list.values()
 
     @property
     def selected_extraction_channel_indices(self) -> tuple[int, ...] | None:
-        """Return selected batch extraction-channel indices for the current schema.
+        """Return the indices of the added channels among the image's channels.
 
-        `None` means no channel schema/selector is currently available. `()`
-        means a selector is available, but no channel checkboxes are selected.
+        `None` means the channel list offers no channels. `()` means it offers
+        some, but none is added.
         """
-        if not self._batch_channel_names:
+        channel_names = self.channel_list.choices()
+        if not channel_names:
             return None
 
-        return tuple(index for index, checkbox in enumerate(self._batch_channel_checkboxes) if checkbox.isChecked())
+        return tuple(channel_names.index(channel_name) for channel_name in self.channel_list.values())
 
     @property
     def selected_table_name(self) -> str | None:
@@ -750,9 +697,8 @@ class FeatureExtractionWidget(QWidget):
 
     @property
     def selected_feature_names(self) -> tuple[str, ...]:
-        """Return selected feature names in stable UI order."""
-        ordered_features = (*_INTENSITY_FEATURES, *_MORPHOLOGY_FEATURES)
-        return tuple(feature for feature in ordered_features if self._feature_checkboxes[feature].isChecked())
+        """Return the added features: the intensity features, then the morphology features, each in their list's order."""
+        return (*self.intensity_feature_list.values(), *self.morphology_feature_list.values())
 
     @property
     def selected_feature_key(self) -> str | None:
@@ -776,7 +722,6 @@ class FeatureExtractionWidget(QWidget):
         self._refresh_coordinate_systems()
         self._refresh_batch_channel_options()
         self._refresh_table_names()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _on_sdata_changed(self, sdata: SpatialData | None) -> None:
@@ -797,49 +742,22 @@ class FeatureExtractionWidget(QWidget):
 
     def _clear_selection_inputs(self) -> None:
         self._reset_staged_triplet_state()
-        self._set_active_card_widgets(None)
-        self._clear_triplet_cards()
-        self._clear_coordinate_system_checkboxes()
 
-        with QSignalBlocker(self.segmentation_combo):
-            self.segmentation_combo.clear()
-            self.segmentation_combo.setEnabled(False)
-            self.segmentation_combo.setCurrentIndex(-1)
-
-        with QSignalBlocker(self.image_combo):
-            self.image_combo.clear()
-            self.image_combo.addItem(_NO_IMAGE_TEXT, None)
-            self.image_combo.setEnabled(False)
-            self.image_combo.setCurrentIndex(0)
-
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            self.table_combo.setEnabled(False)
-            self.table_combo.setCurrentIndex(-1)
+        # Setting the list and the searchable inputs from code emits nothing.
+        self.coordinate_system_list.set_choices((), values=())
+        self._show_card_states()
+        self.table_input.set_choices((), value=None)
+        self.table_input.setEnabled(False)
+        self.table_input.setPlaceholderText(_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
         self._set_create_table_name_controls_visible(False)
-
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            self.coordinate_system_combo.setEnabled(False)
-            self.coordinate_system_combo.setCurrentIndex(-1)
 
     def _reset_staged_triplet_state(self) -> None:
         self._label_options = []
         self._selected_label_option = None
         self._image_options = []
         self._selected_image_option = None
-        self._batch_channel_names = []
-        self._batch_channel_checkboxes = []
         self._channel_selection_memory.reset()
-        self._batch_channel_error = None
-        self._batch_channel_state = _FeatureExtractionBatchChannelState(
-            reference_coordinate_system=None,
-            reference_image_option=None,
-            channel_names=(),
-            incompatible_coordinate_systems=(),
-            incompatible_image_names=(),
-            error_text=None,
-        )
+        self._batch_channel_state = _NO_BATCH_CHANNELS
         self._staged_batch_state = _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=(),
             labels_names=(),
@@ -864,8 +782,6 @@ class FeatureExtractionWidget(QWidget):
         self._coordinate_systems = []
         self._checked_coordinate_systems = []
         self._selected_coordinate_system = None
-        self._coordinate_system_checkboxes = {}
-        self._triplet_card_widgets_by_coordinate_system = {}
         self._triplet_card_states_by_coordinate_system = {}
         self._triplet_card_state = _FeatureExtractionTripletCardState(
             coordinate_system=None,
@@ -875,6 +791,7 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=[],
             selected_image_option=None,
             image_note_text=None,
+            chose_no_image=False,
         )
 
     def _create_form_label(self, text: str) -> QLabel:
@@ -888,140 +805,72 @@ class FeatureExtractionWidget(QWidget):
         note_label.hide()
         return note_label
 
-    def _create_placeholder_triplet_card_widgets(self) -> _FeatureExtractionTripletCardWidgets:
-        """Create hidden placeholder controls used when no visible card is active."""
-        segmentation_combo = CompactComboBox()
-        segmentation_combo.setObjectName("feature_extraction_segmentation_combo")
-        segmentation_combo.setPlaceholderText(_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        segmentation_combo.hide()
-        segmentation_note_label = self._create_triplet_card_note_label("feature_extraction_segmentation_note")
-        segmentation_note_label.hide()
+    def _create_triplet_card(self) -> None:
+        """Create the card of the selected coordinate system: its name, and its Labels and Image fields.
 
-        image_combo = CompactComboBox()
-        image_combo.setObjectName("feature_extraction_image_combo")
-        image_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        image_combo.hide()
-        image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
-        image_note_label.hide()
+        The card is hidden while no coordinate system is selected.
+        """
+        self.triplet_card = QFrame()
+        self.triplet_card.setObjectName("feature_extraction_triplet_card")
+        self.triplet_card.setProperty(_CARD_PROPERTY, True)
+        self.triplet_card.setStyleSheet(_CARD_STYLESHEET)
+        self.triplet_card.hide()
+        layout = QVBoxLayout(self.triplet_card)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
 
-        container = QGroupBox()
-        container.hide()
+        # A long name ends in "…", with the whole name in its tooltip.
+        self.triplet_card_title = _ElidedLabel("")
+        self.triplet_card_title.setObjectName("feature_extraction_triplet_card_title")
+        self.triplet_card_title.setStyleSheet(_CARD_TITLE_STYLESHEET)
+        # Without the indent of napari's label frame, which the elided text does not leave room for.
+        self.triplet_card_title.setIndent(0)
 
-        return _FeatureExtractionTripletCardWidgets(
-            coordinate_system="",
-            container=container,
-            segmentation_combo=segmentation_combo,
-            segmentation_note_label=segmentation_note_label,
-            image_combo=image_combo,
-            image_note_label=image_note_label,
-        )
+        self.segmentation_input = SearchableChoiceInput(placeholder_text=_CHOOSE_SEGMENTATION_TEXT)
+        self.segmentation_input.setObjectName("feature_extraction_segmentation_input")
+        self.segmentation_input.value_changed.connect(self._on_triplet_card_segmentation_changed)
+        self.segmentation_note_label = self._create_triplet_card_note_label("feature_extraction_segmentation_note")
 
-    def _create_triplet_card_widgets(self, coordinate_system: str) -> _FeatureExtractionTripletCardWidgets:
-        """Create one visible triplet-card widget for a coordinate system."""
-        visible_coordinate_system, coordinate_system_shortened = format_feedback_identifier(
-            coordinate_system,
-            max_length=_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH,
-        )
-        container = QGroupBox(visible_coordinate_system)
-        container.setObjectName(f"feature_extraction_triplet_card_{coordinate_system}")
-        container.setStyleSheet(_FEATURE_GROUP_STYLESHEET)
-        if coordinate_system_shortened:
-            self._set_tooltip(container, coordinate_system)
+        # The field is empty only while the card has no labels element.
+        self.image_input = SearchableChoiceInput(placeholder_text=_IMAGE_NEEDS_LABELS_TEXT)
+        self.image_input.setObjectName("feature_extraction_image_input")
+        self.image_input.value_changed.connect(self._on_triplet_card_image_changed)
+        self.image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
 
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(12, 18, 12, 10)
-        layout.setSpacing(10)
+        self.triplet_card_form = QFormLayout()
+        form = self.triplet_card_form
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        form.addRow(self._create_form_label("Labels"), self.segmentation_input)
+        form.addRow(self.segmentation_note_label)
+        form.addRow(self._create_form_label("Image"), self.image_input)
+        form.addRow(self.image_note_label)
 
-        segmentation_combo = CompactComboBox()
-        segmentation_combo.setObjectName(f"feature_extraction_segmentation_combo_{coordinate_system}")
-        segmentation_combo.currentIndexChanged.connect(
-            lambda index, current_coordinate_system=coordinate_system: self._on_triplet_card_segmentation_changed(
-                current_coordinate_system, index
-            )
-        )
-        segmentation_combo.setPlaceholderText(_CHOOSE_SEGMENTATION_TEXT)
-        segmentation_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        segmentation_note_label = self._create_triplet_card_note_label(
-            f"feature_extraction_segmentation_note_{coordinate_system}"
-        )
-
-        image_combo = CompactComboBox()
-        image_combo.setObjectName(f"feature_extraction_image_combo_{coordinate_system}")
-        image_combo.currentIndexChanged.connect(
-            lambda index, current_coordinate_system=coordinate_system: self._on_triplet_card_image_changed(
-                current_coordinate_system, index
-            )
-        )
-        image_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        image_note_label = self._create_triplet_card_note_label(f"feature_extraction_image_note_{coordinate_system}")
-
-        layout.addWidget(self._create_form_label("Labels"))
-        layout.addWidget(segmentation_combo)
-        layout.addWidget(segmentation_note_label)
-        layout.addWidget(self._create_form_label("Image"))
-        layout.addWidget(image_combo)
-        layout.addWidget(image_note_label)
-
-        return _FeatureExtractionTripletCardWidgets(
-            coordinate_system=coordinate_system,
-            container=container,
-            segmentation_combo=segmentation_combo,
-            segmentation_note_label=segmentation_note_label,
-            image_combo=image_combo,
-            image_note_label=image_note_label,
-        )
+        layout.addWidget(self.triplet_card_title)
+        layout.addLayout(form)
 
     def _get_remembered_card_selection_for_coordinate_system(
         self,
         coordinate_system: str | None,
     ) -> _FeatureExtractionCardSelection:
         if coordinate_system is None:
-            return _FeatureExtractionCardSelection(label_identity=None, image_identity=None)
+            return _FeatureExtractionCardSelection(label_identity=None, image_identity=None, chose_no_image=False)
 
         return self._remembered_card_selection_by_coordinate_system.get(
             coordinate_system,
-            _FeatureExtractionCardSelection(label_identity=None, image_identity=None),
+            _FeatureExtractionCardSelection(label_identity=None, image_identity=None, chose_no_image=False),
         )
 
-    def _clear_coordinate_system_checkboxes(self) -> None:
-        while self.coordinate_system_selection_layout.count():
-            item = self.coordinate_system_selection_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._coordinate_system_checkboxes = {}
-
-    def _clear_triplet_cards(self) -> None:
-        while self.triplet_cards_layout.count():
-            item = self.triplet_cards_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._triplet_card_widgets_by_coordinate_system = {}
-        self._triplet_card_states_by_coordinate_system = {}
-
-    def _create_feature_group(self, title: str, feature_names: tuple[str, ...], *, object_name: str) -> QGroupBox:
-        group = QGroupBox(title)
-        group.setObjectName(object_name)
-        group.setStyleSheet(_FEATURE_GROUP_STYLESHEET)
-        layout = QVBoxLayout(group)
-        layout.setContentsMargins(12, 18, 12, 8)
-        layout.setSpacing(8)
-
-        feature_layout = QVBoxLayout()
-        feature_layout.setContentsMargins(0, 0, 0, 0)
-        feature_layout.setSpacing(6)
-        for feature_name in feature_names:
-            checkbox = QCheckBox(feature_name)
-            checkbox.setObjectName(f"feature_checkbox_{feature_name}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            checkbox.toggled.connect(self._on_feature_selection_changed)
-            self._feature_checkboxes[feature_name] = checkbox
-            feature_layout.addWidget(checkbox)
-
-        layout.addLayout(feature_layout)
-        return group
+    def _create_feature_list(self, noun: str, feature_names: tuple[str, ...]) -> SearchableChoiceList:
+        """Create a list of features to add, such as the intensity features, with none added."""
+        feature_list = SearchableChoiceList(noun=noun, placeholder_text=f"Search and add {noun}")
+        # Setting the list from code emits nothing.
+        feature_list.set_choices(feature_names, values=())
+        feature_list.changed.connect(self._on_feature_list_changed)
+        return feature_list
 
     def _set_tooltip(self, widget: QWidget, message: str) -> None:
         widget.setToolTip(format_tooltip(message))
@@ -1093,9 +942,14 @@ class FeatureExtractionWidget(QWidget):
         coordinate_system: str,
         state: _FeatureExtractionTripletCardState,
     ) -> None:
-        self._remembered_card_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
+        self._remembered_card_selection_by_coordinate_system[coordinate_system] = self._card_selection_from_state(state)
+
+    @staticmethod
+    def _card_selection_from_state(state: _FeatureExtractionTripletCardState) -> _FeatureExtractionCardSelection:
+        return _FeatureExtractionCardSelection(
             label_identity=None if state.selected_label_option is None else state.selected_label_option.identity,
             image_identity=None if state.selected_image_option is None else state.selected_image_option.identity,
+            chose_no_image=state.chose_no_image,
         )
 
     def _recompute_triplet_card_state_for_coordinate_system(
@@ -1106,7 +960,12 @@ class FeatureExtractionWidget(QWidget):
         selected_label_identity: ElementIdentity | None = None,
         selected_label_owner_by_identity: Mapping[ElementIdentity, str] | None = None,
     ) -> _FeatureExtractionTripletCardState:
-        """Resolve one coordinate-system card state from shared `SpatialData`."""
+        """Resolve one coordinate-system card state from shared `SpatialData`.
+
+        With a labels element, the card keeps the preferred image while it
+        fits, and otherwise fills in the only image that fits, unless the user
+        chose "No image".
+        """
         if self.selected_spatialdata is None or coordinate_system is None:
             return _FeatureExtractionTripletCardState(
                 coordinate_system=coordinate_system,
@@ -1116,6 +975,7 @@ class FeatureExtractionWidget(QWidget):
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=False,
             )
 
         preferred_selection = (
@@ -1187,6 +1047,7 @@ class FeatureExtractionWidget(QWidget):
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=preferred_selection.chose_no_image,
             )
 
         image_discovery = get_spatialdata_feature_extraction_image_discovery_for_coordinate_system_and_label_from_sdata(
@@ -1199,6 +1060,13 @@ class FeatureExtractionWidget(QWidget):
             (option for option in selectable_image_options if option.identity == preferred_selection.image_identity),
             None,
         )
+        if (
+            selected_image_option is None
+            and not preferred_selection.chose_no_image
+            and len(selectable_image_options) == 1
+        ):
+            # The only image that fits the labels element.
+            selected_image_option = selectable_image_options[0]
         image_note_text = self._build_image_note_text(
             coordinate_system=coordinate_system,
             unavailable_image_count=image_discovery.unavailable_image_count,
@@ -1212,83 +1080,71 @@ class FeatureExtractionWidget(QWidget):
             selectable_image_options=selectable_image_options,
             selected_image_option=selected_image_option,
             image_note_text=image_note_text,
+            chose_no_image=selected_image_option is None and preferred_selection.chose_no_image,
         )
 
-    def _apply_triplet_card_state(
-        self,
-        widgets: _FeatureExtractionTripletCardWidgets,
-        state: _FeatureExtractionTripletCardState,
-    ) -> None:
-        """Apply a resolved state to one visible triplet-card widget."""
-        with QSignalBlocker(widgets.segmentation_combo):
-            widgets.segmentation_combo.clear()
-            for option in state.selectable_label_options:
-                widgets.segmentation_combo.addItem(option.display_name)
+    def _apply_triplet_card_state(self, state: _FeatureExtractionTripletCardState) -> None:
+        """Show `state` in the card: the coordinate system, its labels element and image, and their notes.
 
-            has_label_options = bool(state.selectable_label_options)
-            widgets.segmentation_combo.setEnabled(has_label_options)
+        The inputs show options by display name; setting them from code emits nothing.
+        """
+        self.triplet_card_title.set_full_text(state.coordinate_system or "")
+        label_choices = [option.display_name for option in state.selectable_label_options]
+        self.segmentation_input.set_choices(
+            label_choices,
+            value=None if state.selected_label_option is None else state.selected_label_option.display_name,
+        )
+        self.segmentation_input.setEnabled(bool(label_choices))
+        self._set_triplet_card_note_text(self.segmentation_note_label, state.segmentation_note_text)
 
-            next_segmentation_index = self._find_label_option_index_in_options(
-                state.selectable_label_options,
-                None if state.selected_label_option is None else state.selected_label_option.identity,
+        if state.selected_label_option is None:
+            # Images are offered for a labels element; the empty field says to choose one first.
+            self.image_input.set_choices((), value=None)
+            self.image_input.setEnabled(False)
+        else:
+            image_choices = [_NO_IMAGE_TEXT, *(option.display_name for option in state.selectable_image_options)]
+            self.image_input.set_choices(
+                image_choices,
+                value=_NO_IMAGE_TEXT
+                if state.selected_image_option is None
+                else state.selected_image_option.display_name,
             )
-            widgets.segmentation_combo.setCurrentIndex(
-                -1 if next_segmentation_index is None else next_segmentation_index
-            )
+            self.image_input.setEnabled(True)
+        self._set_triplet_card_note_text(self.image_note_label, state.image_note_text)
 
-        self._set_triplet_card_note_text(widgets.segmentation_note_label, state.segmentation_note_text)
+    def _snapshot_card_selections(self) -> dict[str, _FeatureExtractionCardSelection]:
+        return {
+            coordinate_system: self._card_selection_from_state(state)
+            for coordinate_system, state in self._triplet_card_states_by_coordinate_system.items()
+        }
 
-        with QSignalBlocker(widgets.image_combo):
-            widgets.image_combo.clear()
-            widgets.image_combo.addItem(_NO_IMAGE_TEXT, None)
-            for option in state.selectable_image_options:
-                widgets.image_combo.addItem(option.display_name)
-
-            widgets.image_combo.setEnabled(
-                self.selected_spatialdata is not None
-                and state.coordinate_system is not None
-                and state.selected_label_option is not None
-            )
-
-            next_image_index = self._find_image_option_index_in_options(
-                state.selectable_image_options,
-                None if state.selected_image_option is None else state.selected_image_option.identity,
-            )
-            widgets.image_combo.setCurrentIndex(0 if next_image_index is None else next_image_index + 1)
-
-        self._set_triplet_card_note_text(widgets.image_note_label, state.image_note_text)
-
-    def _snapshot_rendered_card_selections(self) -> dict[str, _FeatureExtractionCardSelection]:
-        snapshot: dict[str, _FeatureExtractionCardSelection] = {}
-        for coordinate_system, state in self._triplet_card_states_by_coordinate_system.items():
-            snapshot[coordinate_system] = _FeatureExtractionCardSelection(
-                label_identity=None if state.selected_label_option is None else state.selected_label_option.identity,
-                image_identity=None if state.selected_image_option is None else state.selected_image_option.identity,
-            )
-
-        return snapshot
-
-    def _resolve_visible_label_selections(
+    def _resolve_label_selections(
         self,
         *,
         preferred_selection_by_coordinate_system: Mapping[str, _FeatureExtractionCardSelection],
         authoritative_coordinate_systems: set[str],
     ) -> tuple[dict[str, ElementIdentity | None], dict[ElementIdentity, str]]:
-        """Resolve batch-visible label ownership across the checked cards.
+        """Resolve label ownership across the added coordinate systems.
 
         Feature-extraction batch selection is intentionally asymmetric:
 
-        - labels are resolved *globally* across the checked cards, so one
-          concrete segmentation element may belong to at most one visible card
-          at a time;
-        - images are resolved *locally* inside each card after the label is
-          chosen, so the same valid image element may still be reused across
-          several cards when it matches each card's selected segmentation.
+        - labels are resolved *globally* across the added coordinate systems,
+          so one concrete segmentation element may belong to at most one of
+          them at a time;
+        - images are resolved *locally* per coordinate system after the label
+          is chosen, so the same valid image element may still be reused
+          across coordinate systems when it matches each one's selected
+          segmentation.
 
         This helper implements only the first half of that rule. It walks the
-        checked cards in a stable order, restores preferred label selections
-        when they are still eligible, and builds a `label -> owner` map that
-        prevents duplicate segmentation selection across the visible batch.
+        added coordinate systems in a stable order, restores preferred label
+        selections when they are still eligible, and builds a `label -> owner`
+        map that prevents duplicate segmentation selection across the batch.
+
+        Then it fills in: a coordinate system without a labels element gets the
+        only one of its eligible labels elements that has no owner. It repeats
+        this until nothing more is filled in, because a labels element filled
+        in for one coordinate system can leave a single one for another.
         """
         checked_coordinate_systems = self._checked_coordinate_system_names()
         authoritative_order = [
@@ -1304,6 +1160,7 @@ class FeatureExtractionWidget(QWidget):
 
         selected_label_identity_by_coordinate_system: dict[str, ElementIdentity | None] = {}
         selected_label_owner_by_identity: dict[ElementIdentity, str] = {}
+        eligible_label_identities_by_coordinate_system: dict[str, list[ElementIdentity]] = {}
         for coordinate_system in [*authoritative_order, *restore_order]:
             preferred_selection = preferred_selection_by_coordinate_system.get(
                 coordinate_system,
@@ -1313,7 +1170,8 @@ class FeatureExtractionWidget(QWidget):
                 sdata=self.selected_spatialdata,
                 coordinate_system=coordinate_system,
             )
-            eligible_label_identities = {option.identity for option in label_discovery.eligible_label_options}
+            eligible_label_identities = [option.identity for option in label_discovery.eligible_label_options]
+            eligible_label_identities_by_coordinate_system[coordinate_system] = eligible_label_identities
             selected_label_identity = preferred_selection.label_identity
             if (
                 selected_label_identity is None
@@ -1326,14 +1184,31 @@ class FeatureExtractionWidget(QWidget):
             if selected_label_identity is not None:
                 selected_label_owner_by_identity[selected_label_identity] = coordinate_system
 
+        filled_in = True
+        while filled_in:
+            filled_in = False
+            for coordinate_system in checked_coordinate_systems:
+                if selected_label_identity_by_coordinate_system[coordinate_system] is not None:
+                    continue
+                free_label_identities = [
+                    label_identity
+                    for label_identity in eligible_label_identities_by_coordinate_system[coordinate_system]
+                    if label_identity not in selected_label_owner_by_identity
+                ]
+                if len(free_label_identities) == 1:
+                    selected_label_identity_by_coordinate_system[coordinate_system] = free_label_identities[0]
+                    selected_label_owner_by_identity[free_label_identities[0]] = coordinate_system
+                    filled_in = True
+
         return selected_label_identity_by_coordinate_system, selected_label_owner_by_identity
 
-    def _recompute_visible_triplet_card_states(
+    def _recompute_card_states(
         self,
         *,
         preferred_selection_by_coordinate_system: Mapping[str, _FeatureExtractionCardSelection] | None = None,
         authoritative_coordinate_systems: set[str] | None = None,
     ) -> None:
+        """Resolve the card state of every added coordinate system, remember it, and show it."""
         checked_coordinate_systems = self._checked_coordinate_system_names()
         if preferred_selection_by_coordinate_system is None:
             preferred_selection_by_coordinate_system = {
@@ -1348,11 +1223,9 @@ class FeatureExtractionWidget(QWidget):
             for coordinate_system in authoritative_coordinate_systems
             if coordinate_system in checked_coordinate_systems
         }
-        selected_label_identity_by_coordinate_system, selected_label_owner_by_identity = (
-            self._resolve_visible_label_selections(
-                preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
-                authoritative_coordinate_systems=authoritative_coordinate_systems,
-            )
+        selected_label_identity_by_coordinate_system, selected_label_owner_by_identity = self._resolve_label_selections(
+            preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
+            authoritative_coordinate_systems=authoritative_coordinate_systems,
         )
         next_states_by_coordinate_system: dict[str, _FeatureExtractionTripletCardState] = {}
         for coordinate_system in checked_coordinate_systems:
@@ -1367,71 +1240,17 @@ class FeatureExtractionWidget(QWidget):
             )
             next_states_by_coordinate_system[coordinate_system] = state
             self._sync_remembered_card_selection_from_state(coordinate_system, state)
-            widgets = self._triplet_card_widgets_by_coordinate_system.get(coordinate_system)
-            if widgets is not None:
-                self._apply_triplet_card_state(widgets, state)
 
         self._triplet_card_states_by_coordinate_system = next_states_by_coordinate_system
-        self._sync_active_triplet_card_state()
+        self._show_card_states()
 
-    def _set_active_card_widgets(self, coordinate_system: str | None) -> None:
-        if coordinate_system is None:
-            self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-            self.image_combo = self._triplet_card_widgets.image_combo
-            return
-
-        widgets = self._triplet_card_widgets_by_coordinate_system.get(coordinate_system)
-        if widgets is None:
-            self.segmentation_combo = self._triplet_card_widgets.segmentation_combo
-            self.image_combo = self._triplet_card_widgets.image_combo
-            return
-
-        self.segmentation_combo = widgets.segmentation_combo
-        self.image_combo = widgets.image_combo
-
-    def _set_selected_coordinate_system_by_name(self, coordinate_system: str | None) -> None:
-        self._selected_coordinate_system = coordinate_system
-        self._set_active_card_widgets(coordinate_system)
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-            else:
-                self.coordinate_system_combo.setCurrentIndex(self.coordinate_system_combo.findData(coordinate_system))
-
-    def _sync_coordinate_system_combo_items(self) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
-            for coordinate_system in self._coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-            self.coordinate_system_combo.setEnabled(bool(self._coordinate_systems))
-            if self.selected_coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-            else:
-                self.coordinate_system_combo.setCurrentIndex(
-                    self.coordinate_system_combo.findData(self.selected_coordinate_system)
-                )
-
-    def _sync_coordinate_system_checkboxes(self) -> None:
-        self._clear_coordinate_system_checkboxes()
-        checked_coordinate_systems = set(self._checked_coordinate_systems)
-        for coordinate_system in self._coordinate_systems:
-            visible_coordinate_system, coordinate_system_shortened = format_feedback_identifier(
-                coordinate_system,
-                max_length=_COORDINATE_SYSTEM_CHECKBOX_MAX_LENGTH,
-            )
-            checkbox = QCheckBox(visible_coordinate_system)
-            checkbox.setObjectName(f"feature_extraction_coordinate_system_checkbox_{coordinate_system}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            if coordinate_system_shortened:
-                self._set_tooltip(checkbox, coordinate_system)
-            checkbox.setChecked(coordinate_system in checked_coordinate_systems)
-            checkbox.toggled.connect(
-                lambda checked, current_coordinate_system=coordinate_system: (
-                    self._on_coordinate_system_checkbox_toggled(current_coordinate_system, checked)
-                )
-            )
-            self.coordinate_system_selection_layout.addWidget(checkbox)
-            self._coordinate_system_checkboxes[coordinate_system] = checkbox
+    def _sync_coordinate_system_list(self) -> None:
+        """Show the coordinate systems, the added ones and the selected one in the list; this emits nothing."""
+        self.coordinate_system_list.set_choices(
+            self._coordinate_systems,
+            values=self._checked_coordinate_systems,
+            selected=self._selected_coordinate_system,
+        )
 
     def _checked_coordinate_system_names(self) -> list[str]:
         checked_coordinate_systems = set(self._checked_coordinate_systems)
@@ -1441,182 +1260,145 @@ class FeatureExtractionWidget(QWidget):
             if coordinate_system in checked_coordinate_systems
         ]
 
-    def _sync_active_triplet_card_state(self) -> None:
-        self._set_active_card_widgets(self.selected_coordinate_system)
-        state = (
-            None
-            if self.selected_coordinate_system is None
-            else self._triplet_card_states_by_coordinate_system.get(self.selected_coordinate_system)
-        )
-        if state is None:
-            self._triplet_card_state = _FeatureExtractionTripletCardState(
-                coordinate_system=self.selected_coordinate_system,
+    def _show_card_states(self) -> None:
+        """Show the card states: the selected one in the card, and each one in the row of its coordinate system.
+
+        The card is hidden while no coordinate system is selected.
+        """
+        if self.selected_coordinate_system is None:
+            state = _FeatureExtractionTripletCardState(
+                coordinate_system=None,
                 selectable_label_options=[],
                 selected_label_option=None,
                 segmentation_note_text=None,
                 selectable_image_options=[],
                 selected_image_option=None,
                 image_note_text=None,
+                chose_no_image=False,
             )
-            self._label_options = []
-            self._selected_label_option = None
-            self._image_options = []
-            self._selected_image_option = None
-            return
+        else:
+            state = self._triplet_card_states_by_coordinate_system[self.selected_coordinate_system]
 
         self._triplet_card_state = state
         self._label_options = state.selectable_label_options
         self._selected_label_option = state.selected_label_option
         self._image_options = state.selectable_image_options
         self._selected_image_option = state.selected_image_option
+        self._apply_triplet_card_state(state)
+        self.triplet_card.setVisible(self.selected_coordinate_system is not None)
+        self._show_card_states_in_rows()
 
-    def _rebuild_visible_triplet_cards(self) -> None:
-        selected_coordinate_systems = self._checked_coordinate_system_names()
-        previous_rendered_card_selections = self._snapshot_rendered_card_selections()
-        self._clear_triplet_cards()
-        for coordinate_system in selected_coordinate_systems:
-            widgets = self._create_triplet_card_widgets(coordinate_system)
-            self._triplet_card_widgets_by_coordinate_system[coordinate_system] = widgets
-            self.triplet_cards_layout.addWidget(widgets.container)
+    def _show_card_states_in_rows(self) -> None:
+        """Show each added coordinate system's labels element and image in its row.
 
+        A row without a labels element says to choose one, as a next step, and
+        the list's header counts those rows.
+        """
+        to_complete_count = 0
+        for coordinate_system in self._checked_coordinate_system_names():
+            state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+            if state.selected_label_option is None:
+                to_complete_count += 1
+                self.coordinate_system_list.set_detail(coordinate_system, _CHOOSE_SEGMENTATION_TEXT, next_step=True)
+                continue
+
+            image_text = (
+                _NO_IMAGE_TEXT if state.selected_image_option is None else state.selected_image_option.display_name
+            )
+            self.coordinate_system_list.set_detail(
+                coordinate_system,
+                f"{state.selected_label_option.display_name} · {image_text}",
+            )
+        self.coordinate_system_list.set_count_note(f"{to_complete_count} to complete" if to_complete_count else None)
+
+    def _selected_card_coordinate_system(self) -> str:
+        """Return the coordinate system of the card, which shows only while one is selected."""
+        if self.selected_coordinate_system is None:
+            raise RuntimeError(
+                "The card is hidden while no coordinate system is selected, so its fields cannot change."
+            )
+        return self.selected_coordinate_system
+
+    def _on_coordinate_system_list_changed(
+        self,
+        coordinate_systems: tuple[str, ...],
+        selected_coordinate_system: str | None,
+    ) -> None:
+        """Adopt what the user changed in the list: the added coordinate systems, the selected one, or both.
+
+        Adding or removing a coordinate system changes the batch, so the cards,
+        the table, the channels and the binding follow. Selecting another row
+        only shows its card.
+        """
+        self._selected_coordinate_system = selected_coordinate_system
+        if list(coordinate_systems) == self._checked_coordinate_systems:
+            self._show_card_states()
+            return
+
+        previous_selections = self._snapshot_card_selections()
+        self._checked_coordinate_systems = list(coordinate_systems)
         preferred_selection_by_coordinate_system = {
-            coordinate_system: previous_rendered_card_selections.get(
+            coordinate_system: previous_selections.get(
                 coordinate_system,
                 self._get_remembered_card_selection_for_coordinate_system(coordinate_system),
             )
-            for coordinate_system in selected_coordinate_systems
+            for coordinate_system in coordinate_systems
         }
-        # Cards that were already rendered keep authority over their staged selections;
-        # newly re-added cards only attempt to restore remembered selections around them.
-        self._recompute_visible_triplet_card_states(
+        # Coordinate systems added before keep their staged selections; one just
+        # added gets its remembered selection back only around them.
+        self._recompute_card_states(
             preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
-            authoritative_coordinate_systems=set(previous_rendered_card_selections),
+            authoritative_coordinate_systems=set(previous_selections),
         )
+        self._refresh_table_names()
+        self._refresh_batch_channel_options()
+        self._bind_current_selection()
 
-        if self.selected_coordinate_system not in selected_coordinate_systems:
-            next_active_coordinate_system = selected_coordinate_systems[0] if selected_coordinate_systems else None
-            self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
+    def _on_triplet_card_segmentation_changed(self, display_name: str) -> None:
+        """Adopt the labels element the user chose in the card, by its display name."""
+        coordinate_system = self._selected_card_coordinate_system()
+        card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+        preferred_selection_by_coordinate_system = self._snapshot_card_selections()
+        selected_label_option = _find_option_by_display_name(card_state.selectable_label_options, display_name)
 
-        self._sync_active_triplet_card_state()
-
-    def _on_triplet_card_segmentation_changed(self, coordinate_system: str, index: int) -> None:
-        self._set_selected_coordinate_system_by_name(coordinate_system)
-        card_state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
-        preferred_selection_by_coordinate_system = self._snapshot_rendered_card_selections()
-        previous_selection = preferred_selection_by_coordinate_system.get(
-            coordinate_system,
-            _FeatureExtractionCardSelection(label_identity=None, image_identity=None),
-        )
-        selected_label_option = None
-        if card_state is not None and 0 <= index < len(card_state.selectable_label_options):
-            selected_label_option = card_state.selectable_label_options[index]
-
-        preferred_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
-            label_identity=None if selected_label_option is None else selected_label_option.identity,
-            image_identity=previous_selection.image_identity,
+        preferred_selection_by_coordinate_system[coordinate_system] = replace(
+            preferred_selection_by_coordinate_system[coordinate_system],
+            label_identity=selected_label_option.identity,
         )
         self._remembered_card_selection_by_coordinate_system[coordinate_system] = (
             preferred_selection_by_coordinate_system[coordinate_system]
         )
-        # During a live edit, every currently visible card reflects active staged state,
-        # so the full checked set is authoritative for duplicate-resolution.
-        self._recompute_visible_triplet_card_states(
+        # During a live edit, every added coordinate system reflects active staged
+        # state, so all of them are authoritative for duplicate-resolution.
+        self._recompute_card_states(
             preferred_selection_by_coordinate_system=preferred_selection_by_coordinate_system,
             authoritative_coordinate_systems=set(self._checked_coordinate_system_names()),
         )
         self._refresh_table_names()
         self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
-    def _on_segmentation_changed(self, index: int) -> None:
-        if self.selected_coordinate_system is not None:
-            self._on_triplet_card_segmentation_changed(self.selected_coordinate_system, index)
-
-    def _find_label_option_index_in_options(
-        self,
-        label_options: list[SpatialDataLabelsOption],
-        identity: ElementIdentity | None,
-    ) -> int | None:
-        if identity is None:
-            return None
-
-        for index, option in enumerate(label_options):
-            if option.identity == identity:
-                return index
-
-        return None
-
-    def _find_label_option_index(self, identity: ElementIdentity | None) -> int | None:
-        return self._find_label_option_index_in_options(self._label_options, identity)
-
-    def _on_triplet_card_image_changed(self, coordinate_system: str, index: int) -> None:
-        self._set_selected_coordinate_system_by_name(coordinate_system)
-        card_state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
-        if card_state is None:
-            return
-
-        selected_image_option = None
-        if 0 < index <= len(card_state.selectable_image_options):
-            selected_image_option = card_state.selectable_image_options[index - 1]
-
-        self._triplet_card_states_by_coordinate_system[coordinate_system] = replace(
-            card_state,
-            selected_image_option=selected_image_option,
+    def _on_triplet_card_image_changed(self, display_name: str) -> None:
+        """Adopt the image the user chose in the card, by its display name, or "No image"."""
+        coordinate_system = self._selected_card_coordinate_system()
+        card_state = self._triplet_card_states_by_coordinate_system[coordinate_system]
+        chose_no_image = display_name == _NO_IMAGE_TEXT
+        selected_image_option = (
+            None if chose_no_image else _find_option_by_display_name(card_state.selectable_image_options, display_name)
         )
-        self._remembered_card_selection_by_coordinate_system[coordinate_system] = _FeatureExtractionCardSelection(
-            label_identity=(
-                None if card_state.selected_label_option is None else card_state.selected_label_option.identity
-            ),
-            image_identity=None if selected_image_option is None else selected_image_option.identity,
-        )
-        self._sync_active_triplet_card_state()
+
+        next_state = replace(card_state, selected_image_option=selected_image_option, chose_no_image=chose_no_image)
+        self._triplet_card_states_by_coordinate_system[coordinate_system] = next_state
+        self._sync_remembered_card_selection_from_state(coordinate_system, next_state)
+        self._show_card_states()
         self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
-
-    def _on_image_changed(self, index: int) -> None:
-        if self.selected_coordinate_system is not None:
-            self._on_triplet_card_image_changed(self.selected_coordinate_system, index)
-
-    def _set_selected_image_option(self, index: int) -> None:
-        if index <= 0 or index > len(self._image_options):
-            self._selected_image_option = None
-        else:
-            self._selected_image_option = self._image_options[index - 1]
-
-    def _find_image_option_index_in_options(
-        self,
-        image_options: list[SpatialDataImageOption],
-        identity: ElementIdentity | None,
-    ) -> int | None:
-        if identity is None:
-            return None
-
-        for index, option in enumerate(image_options):
-            if option.identity == identity:
-                return index
-
-        return None
-
-    def _find_image_option_index(self, identity: ElementIdentity | None) -> int | None:
-        return self._find_image_option_index_in_options(self._image_options, identity)
 
     def _clear_batch_channel_options(self) -> None:
-        self._batch_channel_names = []
-        self._batch_channel_checkboxes = []
-
-        while self.channel_selection_list_layout.count():
-            item = self.channel_selection_list_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-
-        self.channel_selection_note_label.clear()
-        self.channel_selection_note_label.hide()
-        self.channel_selection_label.hide()
-        self.channel_selection_container.hide()
-        self.channel_selection_scroll_area.setMaximumHeight(0)
+        """Offer no channels, as before an image is chosen."""
+        # Setting the list from code emits nothing.
+        self.channel_list.set_choices((), values=())
+        self.channel_list.set_empty_placeholder_text(_CHANNELS_NEED_IMAGE_TEXT)
 
     def _selected_visible_image_options(self) -> list[tuple[str, SpatialDataImageOption]]:
         selected_images: list[tuple[str, SpatialDataImageOption]] = []
@@ -1627,54 +1409,18 @@ class FeatureExtractionWidget(QWidget):
             selected_images.append((coordinate_system, state.selected_image_option))
         return selected_images
 
-    def _build_batch_channel_error_text(
-        self,
-        *,
-        has_duplicate_channel_names: bool,
-        has_schema_mismatch: bool,
-    ) -> str | None:
-        fragments: list[str] = []
-        if has_schema_mismatch:
-            fragments.append("Channel names of selected images do not match.")
-        if has_duplicate_channel_names:
-            fragments.append(
-                "One or more selected images expose duplicate channel names. "
-                'Rename channels with "sdata.set_channel_names(...)" or choose a different image.'
-            )
-
-        if not fragments:
-            return None
-        return " ".join(fragment if fragment.endswith(".") else f"{fragment}." for fragment in fragments)
-
     def _resolve_batch_channel_state(self) -> _FeatureExtractionBatchChannelState:
         if self.selected_spatialdata is None:
-            return _FeatureExtractionBatchChannelState(
-                reference_coordinate_system=None,
-                reference_image_option=None,
-                channel_names=(),
-                incompatible_coordinate_systems=(),
-                incompatible_image_names=(),
-                error_text=None,
-            )
+            return _NO_BATCH_CHANNELS
 
         selected_images = self._selected_visible_image_options()
         if not selected_images:
-            return _FeatureExtractionBatchChannelState(
-                reference_coordinate_system=None,
-                reference_image_option=None,
-                channel_names=(),
-                incompatible_coordinate_systems=(),
-                incompatible_image_names=(),
-                error_text=None,
-            )
+            return _NO_BATCH_CHANNELS
 
         reference_coordinate_system: str | None = None
-        reference_image_option: SpatialDataImageOption | None = None
         reference_channel_names: tuple[str, ...] = ()
-        incompatible_coordinate_systems: list[str] = []
-        incompatible_image_names: list[str] = []
-        has_duplicate_channel_names = False
-        has_schema_mismatch = False
+        mismatched_coordinate_systems: list[str] = []
+        duplicate_channel_coordinate_systems: list[str] = []
 
         for coordinate_system, image_option in selected_images:
             try:
@@ -1682,9 +1428,8 @@ class FeatureExtractionWidget(QWidget):
                     get_image_channel_names_from_sdata(self.selected_spatialdata, image_option.image_name)
                 )
             except ValueError:
-                incompatible_coordinate_systems.append(coordinate_system)
-                incompatible_image_names.append(image_option.image_name)
-                has_duplicate_channel_names = True
+                # The image has duplicate channel names.
+                duplicate_channel_coordinate_systems.append(coordinate_system)
                 continue
 
             if not channel_names:
@@ -1693,90 +1438,46 @@ class FeatureExtractionWidget(QWidget):
                     "but feature extraction expects images with an explicit channel axis."
                 )
 
-            if reference_image_option is None:
+            if reference_coordinate_system is None:
                 reference_coordinate_system = coordinate_system
-                reference_image_option = image_option
                 reference_channel_names = channel_names
                 continue
 
             if channel_names != reference_channel_names:
-                incompatible_coordinate_systems.append(coordinate_system)
-                incompatible_image_names.append(image_option.image_name)
-                has_schema_mismatch = True
+                mismatched_coordinate_systems.append(coordinate_system)
 
-        error_text = self._build_batch_channel_error_text(
-            has_duplicate_channel_names=has_duplicate_channel_names,
-            has_schema_mismatch=has_schema_mismatch,
-        )
         return _FeatureExtractionBatchChannelState(
             reference_coordinate_system=reference_coordinate_system,
-            reference_image_option=reference_image_option,
             channel_names=reference_channel_names,
-            incompatible_coordinate_systems=tuple(incompatible_coordinate_systems),
-            incompatible_image_names=tuple(incompatible_image_names),
-            error_text=error_text,
+            mismatched_coordinate_systems=tuple(mismatched_coordinate_systems),
+            duplicate_channel_coordinate_systems=tuple(duplicate_channel_coordinate_systems),
         )
 
     def _refresh_batch_channel_options(self) -> None:
-        self._clear_batch_channel_options()
+        """Offer the channels of the images in the cards, with the remembered ones added.
+
+        An image the list cannot use is a problem only for intensity features:
+        the status card says so then, and Calculate's tooltip says why.
+        """
         self._batch_channel_state = self._resolve_batch_channel_state()
-        self._batch_channel_error = self._batch_channel_state.error_text
-
         channel_names = self._batch_channel_state.channel_names
-        if not channel_names:
-            return
+        selected_channel_names = self._channel_selection_memory.restore_for_schema(channel_names)
 
-        current_schema = channel_names
-        selected_channel_names = self._channel_selection_memory.resolve_for_schema(current_schema)
-
-        self._batch_channel_names = list(current_schema)
-        self._channel_selection_memory.remember_for_schema(current_schema, selected_channel_names)
-        selected_channel_name_set = set(selected_channel_names)
-
-        channel_rows: list[QWidget] = []
-        for channel_name in current_schema:
-            checkbox = QCheckBox(channel_name)
-            checkbox.setObjectName(f"feature_extraction_channel_checkbox_{channel_name}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            checkbox.setChecked(channel_name in selected_channel_name_set)
-            checkbox.toggled.connect(self._on_channel_selection_changed)
-            self.channel_selection_list_layout.addWidget(checkbox)
-            self._batch_channel_checkboxes.append(checkbox)
-            channel_rows.append(checkbox)
-
-        self._set_channel_selection_scroll_height(channel_rows)
-        self.channel_selection_note_label.setText(self._batch_channel_error or "")
-        self.channel_selection_note_label.setVisible(bool(self._batch_channel_error))
-        self.channel_selection_label.show()
-        self.channel_selection_container.show()
-
-    def _on_channel_selection_changed(self, _checked: bool) -> None:
-        self._store_selected_batch_channel_names()
-        self._update_intensity_features_hint()
-        self._bind_current_selection()
-
-    def _store_selected_batch_channel_names(self) -> None:
-        if not self._batch_channel_names:
-            return
-
-        current_schema = tuple(self._batch_channel_names)
-        selected_channel_names = tuple(
-            checkbox.text() for checkbox in self._batch_channel_checkboxes if checkbox.isChecked()
+        # Setting the list from code emits nothing.
+        self.channel_list.set_choices(channel_names, values=selected_channel_names)
+        # Only without channels does the list show this. With images in the
+        # cards, it has none to offer only when every image has duplicate channel names.
+        self.channel_list.set_empty_placeholder_text(
+            _DUPLICATE_CHANNEL_NAMES_TEXT if self._selected_visible_image_options() else _CHANNELS_NEED_IMAGE_TEXT
         )
-        self._channel_selection_memory.remember_for_schema(current_schema, selected_channel_names)
 
-    def _set_channel_selection_scroll_height(self, channel_rows: list[QWidget]) -> None:
-        visible_rows = channel_rows[:_MAX_VISIBLE_EXTRACTION_CHANNELS]
-        if not visible_rows:
-            self.channel_selection_scroll_area.setMaximumHeight(0)
-            return
+    def _on_channel_list_changed(self, channel_names: tuple[str, ...], _selected_row: object) -> None:
+        """Remember the channels the user added or removed, and rebind.
 
-        visible_height = sum(row.sizeHint().height() for row in visible_rows)
-        visible_height += self.channel_selection_list_layout.spacing() * max(0, len(visible_rows) - 1)
-        margins = self.channel_selection_list_layout.contentsMargins()
-        visible_height += margins.top() + margins.bottom()
-        visible_height += self.channel_selection_scroll_area.frameWidth() * 2
-        self.channel_selection_scroll_area.setMaximumHeight(visible_height)
+        `_selected_row` is always `None`: the channel list has no selection.
+        """
+        self._channel_selection_memory.remember(self.channel_list.choices(), channel_names)
+        self._bind_current_selection()
 
     def _resolve_staged_batch_state(self) -> _FeatureExtractionStagedBatchState:
         checked_coordinate_systems = tuple(self._checked_coordinate_system_names())
@@ -1790,11 +1491,7 @@ class FeatureExtractionWidget(QWidget):
             )
 
         requires_image = self._has_intensity_features_selected()
-        incompatible_coordinate_systems = (
-            set(self._batch_channel_state.incompatible_coordinate_systems)
-            if requires_image and self._batch_channel_error is not None
-            else set()
-        )
+        incompatible_coordinate_systems = self._batch_channel_state.incompatible_coordinate_systems
         labels_names: list[str] = []
         seen_labels_names: set[str] = set()
         candidate_triplets: list[FeatureExtractionTriplet] = []
@@ -1843,10 +1540,10 @@ class FeatureExtractionWidget(QWidget):
             error_text = "Choose a labels element available in every checked coordinate system."
         elif has_missing_required_image:
             error_text = "Choose an image for every extraction target before calculating intensity features."
-        elif requires_image and self._batch_channel_error is not None:
-            error_text = self._batch_channel_error
+        elif requires_image and self._batch_channel_state.error_text is not None:
+            error_text = self._batch_channel_state.error_text
         elif has_empty_channel_selection:
-            error_text = "Select at least one channel before calculating intensity features."
+            error_text = "Add at least one channel before calculating intensity features."
 
         return _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=checked_coordinate_systems,
@@ -1889,66 +1586,45 @@ class FeatureExtractionWidget(QWidget):
                 staged_batch_state.labels_names
             )
 
-        with QSignalBlocker(self.table_combo):
-            self.table_combo.clear()
-            for table_name in self._eligible_existing_table_names:
-                self.table_combo.addItem(
-                    table_name,
-                    _FeatureExtractionTableComboData.existing(table_name),
-                )
+        eligible_table_names = self._eligible_existing_table_names
+        # The choices are the eligible tables and "Create table...".
+        table_choices = [*eligible_table_names, *([_CREATE_TABLE_OPTION_TEXT] if can_choose_table_target else [])]
 
-            if can_choose_table_target:
-                self.table_combo.addItem(
-                    _CREATE_TABLE_OPTION_TEXT,
-                    _FeatureExtractionTableComboData.create_table(),
-                )
+        next_target: str | None = None
+        if preferred_existing_table_name in eligible_table_names:
+            next_target = preferred_existing_table_name
+        elif previous_create_table and can_choose_table_target:
+            next_target = _CREATE_TABLE_OPTION_TEXT
+        elif previous_table_name in eligible_table_names:
+            next_target = previous_table_name
+        elif eligible_table_names:
+            next_target = eligible_table_names[0]
+        elif can_choose_table_target:
+            next_target = _CREATE_TABLE_OPTION_TEXT
 
-            has_table_targets = self.table_combo.count() > 0
-            self.table_combo.setEnabled(has_table_targets)
+        # Setting the input from code emits nothing.
+        self.table_input.set_choices(table_choices, value=next_target)
+        self.table_input.setEnabled(bool(table_choices))
+        self.table_input.setPlaceholderText(
+            _TABLE_NEEDS_LABELS_TEXT
+            if staged_batch_state.checked_coordinate_systems
+            else _TABLE_NEEDS_COORDINATE_SYSTEM_TEXT
+        )
+        self._set_selected_table_target(next_target)
 
-            next_index = -1
-            if preferred_existing_table_name is not None:
-                next_index = self._find_table_combo_target_index(
-                    _FeatureExtractionTableComboData.existing(preferred_existing_table_name)
-                )
-            if next_index < 0:
-                if previous_create_table:
-                    next_index = self._find_table_combo_target_index(_FeatureExtractionTableComboData.create_table())
-                elif previous_table_name is not None:
-                    next_index = self._find_table_combo_target_index(
-                        _FeatureExtractionTableComboData.existing(previous_table_name)
-                    )
-
-            if next_index < 0 and self._eligible_existing_table_names:
-                next_index = self._find_table_combo_target_index(
-                    _FeatureExtractionTableComboData.existing(self._eligible_existing_table_names[0])
-                )
-            if next_index < 0 and can_choose_table_target:
-                next_index = self._find_table_combo_target_index(_FeatureExtractionTableComboData.create_table())
-
-            self.table_combo.setCurrentIndex(next_index)
-
-        self._set_selected_table_target_from_combo(self.table_combo.currentIndex())
-
-    def _on_table_changed(self, index: int) -> None:
-        self._set_selected_table_target_from_combo(index)
+    def _on_table_changed(self, target: str) -> None:
+        self._set_selected_table_target(target)
         self._bind_current_selection()
 
-    def _find_table_combo_target_index(self, target_data: _FeatureExtractionTableComboData) -> int:
-        for index in range(self.table_combo.count()):
-            if self.table_combo.itemData(index) == target_data:
-                return index
-        return -1
-
-    def _set_selected_table_target_from_combo(self, index: int) -> None:
-        item_data = self.table_combo.itemData(index) if 0 <= index < self.table_combo.count() else None
-        if not isinstance(item_data, _FeatureExtractionTableComboData):
+    def _set_selected_table_target(self, target: str | None) -> None:
+        """Adopt `target`, a choice of the Table input: an existing table's name or "Create table...", or none."""
+        if target is None:
             self._create_table = False
             self._selected_table_name = None
             self._set_create_table_name_controls_visible(False)
             return
 
-        if item_data.mode is _FeatureExtractionTableComboMode.CREATE_TABLE:
+        if target == _CREATE_TABLE_OPTION_TEXT:
             self._create_table = True
             self._selected_table_name = None
             self._ensure_new_table_name_suggestion()
@@ -1956,7 +1632,7 @@ class FeatureExtractionWidget(QWidget):
             return
 
         self._create_table = False
-        self._selected_table_name = item_data.table_name
+        self._selected_table_name = target
         self._set_create_table_name_controls_visible(False)
 
     def _suggest_new_table_name(self) -> str:
@@ -1990,6 +1666,7 @@ class FeatureExtractionWidget(QWidget):
         self._bind_current_selection()
 
     def _refresh_coordinate_systems(self) -> None:
+        """Offer the coordinate systems of the loaded `SpatialData`, keeping the added ones it still has."""
         if self.selected_spatialdata is None:
             self._coordinate_systems = []
         else:
@@ -2005,69 +1682,19 @@ class FeatureExtractionWidget(QWidget):
             for coordinate_system in self._coordinate_systems
             if coordinate_system in checked_coordinate_systems
         ]
-
         if self.selected_coordinate_system not in checked_coordinate_systems:
-            next_active_coordinate_system = (
-                self._checked_coordinate_systems[0] if self._checked_coordinate_systems else None
-            )
-            self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
-
-        self._sync_coordinate_system_combo_items()
-        self._sync_coordinate_system_checkboxes()
-        self._rebuild_visible_triplet_cards()
-
-    def _on_coordinate_system_changed(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        next_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-        if next_coordinate_system is not None and next_coordinate_system not in self._checked_coordinate_systems:
-            self._checked_coordinate_systems.append(next_coordinate_system)
-            self._checked_coordinate_systems = self._checked_coordinate_system_names()
-            checkbox = self._coordinate_system_checkboxes.get(next_coordinate_system)
-            if checkbox is not None:
-                with QSignalBlocker(checkbox):
-                    checkbox.setChecked(True)
-            self._rebuild_visible_triplet_cards()
-
-        self._set_selected_coordinate_system_by_name(next_coordinate_system)
-        self._sync_active_triplet_card_state()
-        self._refresh_table_names()
-        self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
-        self._bind_current_selection()
-
-    def _set_selected_coordinate_system(self, index: int) -> None:
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        self._selected_coordinate_system = coordinate_system if isinstance(coordinate_system, str) else None
-
-    def _on_coordinate_system_checkbox_toggled(self, coordinate_system: str, checked: bool) -> None:
-        checked_coordinate_systems = set(self._checked_coordinate_systems)
-        if checked:
-            checked_coordinate_systems.add(coordinate_system)
-        else:
-            checked_coordinate_systems.discard(coordinate_system)
-        self._checked_coordinate_systems = [
-            current_coordinate_system
-            for current_coordinate_system in self._coordinate_systems
-            if current_coordinate_system in checked_coordinate_systems
-        ]
-
-        next_active_coordinate_system = self.selected_coordinate_system
-        if checked:
-            next_active_coordinate_system = coordinate_system
-        elif next_active_coordinate_system == coordinate_system:
-            next_active_coordinate_system = (
+            self._selected_coordinate_system = (
                 self._checked_coordinate_systems[0] if self._checked_coordinate_systems else None
             )
 
-        self._set_selected_coordinate_system_by_name(next_active_coordinate_system)
-        self._rebuild_visible_triplet_cards()
-        self._refresh_table_names()
-        self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
-        self._bind_current_selection()
+        self._sync_coordinate_system_list()
+        self._recompute_card_states()
 
-    def _on_feature_selection_changed(self, _checked: bool) -> None:
-        self._update_intensity_features_hint()
+    def _on_feature_list_changed(self, _list_feature_names: tuple[str, ...], _selected_row: object) -> None:
+        """Adopt the features the user added or removed, in either list.
+
+        `_selected_row` is always `None`: the feature lists have no selection.
+        """
         self._bind_current_selection()
 
     def _on_feature_key_changed(self, _text: str) -> None:
@@ -2181,60 +1808,10 @@ class FeatureExtractionWidget(QWidget):
         return dialog.exec() == QDialog.DialogCode.Accepted
 
     def _has_intensity_features_selected(self) -> bool:
-        return any(self._feature_checkboxes[name].isChecked() for name in _INTENSITY_FEATURES)
-
-    def _has_selected_segmentation_without_image(self) -> bool:
-        for coordinate_system in self._checked_coordinate_system_names():
-            state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
-            if state is None or state.selected_label_option is None:
-                continue
-            if state.selected_image_option is None:
-                return True
-        return False
+        return bool(self.intensity_feature_list.values())
 
     def _has_empty_intensity_channel_selection(self) -> bool:
-        return bool(self._batch_channel_names) and self.selected_extraction_channel_names == ()
-
-    def _update_intensity_features_hint(self) -> None:
-        if not self._has_intensity_features_selected():
-            self.intensity_features_hint.setText("")
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_INFO_STYLESHEET)
-            self.intensity_features_hint.setVisible(False)
-            return
-
-        if self._has_selected_segmentation_without_image():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so choose an image for every extraction target before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if self._batch_channel_error is not None:
-            self.intensity_features_hint.setText(self._batch_channel_error)
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if not self._selected_visible_image_options():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so choose an image before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if self._has_empty_intensity_channel_selection():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so select at least one channel before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        self.intensity_features_hint.setText("")
-        self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_INFO_STYLESHEET)
-        self.intensity_features_hint.setVisible(False)
+        return self.selected_extraction_channel_names == ()
 
     def _validate_selected_table_binding(
         self,
@@ -2316,20 +1893,16 @@ class FeatureExtractionWidget(QWidget):
             self.selected_feature_key,
             create_table=self._table_target_state.create_table,
         )
-        self._update_selection_status()
-
-    def _update_selection_status(self) -> None:
-        self._update_primary_status_card()
-        self._update_feature_extraction_feedback()
+        self._update_status_card()
         self._update_calculate_controls()
 
-    def _build_selection_status_entries(self):
+    def _build_status_card_entries(self):
         checked_coordinate_systems = self._staged_batch_state.checked_coordinate_systems
         labels_names_by_coordinate_system: dict[str, str | None] = {}
         image_names_by_coordinate_system: dict[str, str | None] = {}
         blocking_reasons_by_coordinate_system: dict[str, str | None] = {}
-        channel_blocking_reason = self._selection_status_channel_blocking_reason()
-        incompatible_coordinate_systems = set(self._batch_channel_state.incompatible_coordinate_systems)
+        mismatched_coordinate_systems = set(self._batch_channel_state.mismatched_coordinate_systems)
+        duplicate_channel_coordinate_systems = set(self._batch_channel_state.duplicate_channel_coordinate_systems)
         requires_image = self._has_intensity_features_selected()
         has_empty_channel_selection = requires_image and self._has_empty_intensity_channel_selection()
 
@@ -2346,13 +1919,15 @@ class FeatureExtractionWidget(QWidget):
 
             blocking_reason: str | None = None
             if selected_label_option is None:
-                blocking_reason = "choose a labels element"
+                blocking_reason = BLOCKING_REASON_CHOOSE_LABELS
             elif requires_image and selected_image_option is None:
-                blocking_reason = "choose an image"
-            elif requires_image and coordinate_system in incompatible_coordinate_systems:
-                blocking_reason = channel_blocking_reason
+                blocking_reason = BLOCKING_REASON_CHOOSE_IMAGE
+            elif requires_image and coordinate_system in duplicate_channel_coordinate_systems:
+                blocking_reason = "duplicate channel names"
+            elif requires_image and coordinate_system in mismatched_coordinate_systems:
+                blocking_reason = "channel names do not match"
             elif has_empty_channel_selection:
-                blocking_reason = "select at least one channel"
+                blocking_reason = BLOCKING_REASON_ADD_CHANNEL
 
             blocking_reasons_by_coordinate_system[coordinate_system] = blocking_reason
 
@@ -2363,25 +1938,11 @@ class FeatureExtractionWidget(QWidget):
             blocking_reasons_by_coordinate_system=blocking_reasons_by_coordinate_system,
         )
 
-    def _selection_status_channel_blocking_reason(self) -> str | None:
-        if self._batch_channel_error is None:
-            return None
-
-        error_text = self._batch_channel_error.lower()
-        has_schema_mismatch = "do not match" in error_text
-        has_duplicate_channel_names = "duplicate channel names" in error_text
-
-        if has_schema_mismatch and has_duplicate_channel_names:
-            return "incompatible channel names"
-        if has_duplicate_channel_names:
-            return "duplicate channel names"
-        if has_schema_mismatch:
-            return "channel names do not match"
-        return "incompatible channel names"
-
-    def _selection_status_table_blocker(self) -> str | None:
+    def _status_card_table_blocker(self) -> str | None:
         if self._table_target_state.create_table:
-            if self._table_target_state.error_text is not None or self._table_target_state.table_name is None:
+            if self._table_target_state.table_name is None:
+                return "create_empty"
+            if self._table_target_state.error_text is not None:
                 return "create_invalid"
             return None
 
@@ -2391,34 +1952,25 @@ class FeatureExtractionWidget(QWidget):
             return "invalid"
         return None
 
-    def _apply_status_card_spec(
-        self,
-        label: QLabel,
-        spec: _FeatureExtractionStatusCardSpec | None,
-    ) -> None:
-        if spec is None:
-            label.setText("")
-            label.setToolTip("")
-            label.setVisible(False)
-            return
-
+    def _update_status_card(self) -> None:
+        spec: _FeatureExtractionStatusCardSpec = build_feature_extraction_status_card_spec(
+            has_spatialdata=self._app_state.sdata is not None,
+            checked_coordinate_systems=self._staged_batch_state.checked_coordinate_systems,
+            entries=self._build_status_card_entries(),
+            has_features=bool(self.selected_feature_names),
+            table_blocker=self._status_card_table_blocker(),
+            table_tooltip_message=self._table_target_state.error_text,
+            has_feature_key=self.selected_feature_key is not None,
+            table_busy_message=self._table_busy_message(),
+            controller_status=self._controller_status(),
+        )
         set_status_card(
-            label,
+            self.status_card,
             title=spec.title,
             lines=list(spec.lines),
             kind=spec.kind,
             tooltip_message=spec.tooltip_message,
         )
-
-    def _update_primary_status_card(self) -> None:
-        spec = build_feature_extraction_selection_status_card_spec(
-            has_spatialdata=self._app_state.sdata is not None,
-            checked_coordinate_systems=self._staged_batch_state.checked_coordinate_systems,
-            entries=self._build_selection_status_entries(),
-            table_blocker=self._selection_status_table_blocker(),
-            table_tooltip_message=self._table_target_state.error_text,
-        )
-        self._apply_status_card_spec(self.selection_status, spec)
 
     def _expected_controller_binding_state(self) -> FeatureExtractionBindingState:
         triplets: tuple[FeatureExtractionTriplet, ...] = ()
@@ -2439,21 +1991,35 @@ class FeatureExtractionWidget(QWidget):
         # holds an older request than the widget's currently resolved UI state.
         return self._feature_extraction_controller.binding_state == self._expected_controller_binding_state()
 
-    def _should_show_controller_feedback(self) -> bool:
-        return (
+    def _controller_status(self) -> _FeatureExtractionControllerStatus | None:
+        """Return the controller's message about the staged batch, or `None` while it is bound to another one."""
+        controller = self._feature_extraction_controller
+        if not (
             self._staged_batch_state.is_bindable
             and self._table_target_state.is_ready
             and self._controller_is_bound_to_staged_batch()
-            and bool(self._feature_extraction_controller.status_message)
-        )
+            and controller.status_message
+        ):
+            return None
+        return _FeatureExtractionControllerStatus(message=controller.status_message, kind=controller.status_kind)
 
-    def _update_feature_extraction_feedback(self) -> None:
-        spec = build_feature_extraction_controller_feedback_card_spec(
-            is_visible=self._should_show_controller_feedback(),
-            message=self._feature_extraction_controller.status_message,
-            kind=self._feature_extraction_controller.status_kind,
-        )
-        self._apply_status_card_spec(self.controller_feedback, spec)
+    def _table_busy_message(self) -> str | None:
+        """Return why Calculate waits for another job that writes the bound table, or `None`.
+
+        Only when nothing else keeps Calculate off. The controller's own job
+        also keeps the table busy, but blocks Calculate itself and has its own
+        status (`table_busy_state_changed` refreshes this).
+        """
+        controller = self._feature_extraction_controller
+        if not (self._controller_is_bound_to_staged_batch() and controller.can_calculate):
+            return None
+        binding = controller.binding_state
+        if binding.table_name is None:
+            return None
+        busy_reasons = self._app_state.table_busy_reasons(binding.sdata, binding.table_name)
+        if not busy_reasons:
+            return None
+        return format_table_busy_message(binding.table_name, busy_reasons)
 
     def _get_calculate_button_blocking_reason(self) -> str | None:
         if self.selected_spatialdata is None:
@@ -2488,14 +2054,8 @@ class FeatureExtractionWidget(QWidget):
         if not self._feature_extraction_controller.can_calculate:
             return self._feature_extraction_controller.status_message
 
-        # Another job, for example a Spatial Query center calculation, writes
-        # the table (`table_busy_state_changed` refreshes this).
-        binding = self._feature_extraction_controller.binding_state
-        busy_reasons = self._app_state.table_busy_reasons(binding.sdata, binding.table_name)
-        if busy_reasons and binding.table_name is not None:
-            return format_table_busy_message(binding.table_name, busy_reasons)
-
-        return None
+        # Another job, for example a Spatial Query center calculation, writes the table.
+        return self._table_busy_message()
 
     def _update_calculate_controls(self) -> None:
         blocking_reason = self._get_calculate_button_blocking_reason()
@@ -2507,16 +2067,17 @@ class FeatureExtractionWidget(QWidget):
         self._set_tooltip(self.calculate_button, blocking_reason)
 
     def _on_controller_state_changed(self) -> None:
-        self._update_feature_extraction_feedback()
+        self._update_status_card()
         self._update_calculate_controls()
 
     def _on_table_busy_state_changed(self, value: object) -> None:
-        """Disable or enable Calculate while a job writes the bound table."""
+        """Say "Table Busy", and disable Calculate, while another job writes the bound table; undo both after it."""
         if not isinstance(value, TableBusyStateChangedEvent):
             return
         binding = self._feature_extraction_controller.binding_state
         if value.sdata is not binding.sdata or value.table_name != binding.table_name:
             return
+        self._update_status_card()
         self._update_calculate_controls()
 
     def _on_controller_table_selection_refresh_required(self, result: FeatureExtractionResult) -> None:

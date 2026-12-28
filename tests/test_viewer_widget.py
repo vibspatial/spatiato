@@ -13,18 +13,22 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from _choice_input import choose
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 from matplotlib.colors import to_rgba
+from napari.components import ViewerModel
 from napari.layers import Image, Labels, Points, Shapes
+from napari.utils._proxies import PublicOnlyProxy
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor
-from qtpy.QtWidgets import QCheckBox, QComboBox, QCompleter, QLabel
+from qtpy.QtWidgets import QComboBox, QCompleter, QLabel
 from shapely.geometry import LineString, Point, Polygon
 from spatialdata import SpatialData
 from spatialdata.models import ShapesModel, TableModel
 from spatialdata.transformations import Identity
 
 import spatiato._app_state as app_state_module
-import spatiato.widgets.overlay_color_button as overlay_color_button_module
+import spatiato.widgets.common.overlay_color_button as overlay_color_button_module
 import spatiato.widgets.viewer.widget as viewer_widget_module
 from spatiato._app_state import (
     OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
@@ -40,13 +44,13 @@ from spatiato.core._color_source import ShapeColumnColorSourceSpec, TableColorSo
 from spatiato.core.persistence import TableComponentPath
 from spatiato.viewer.adapter import ImageLayerBinding, PointsLayerIdentity
 from spatiato.viewer.shapes_styling import SHAPES_FACE_ALPHA
-from spatiato.widgets.overlay_color_button import OverlayColorButton
-from spatiato.widgets.shared_styles import (
-    STATUS_CARD_PALETTE,
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    _ElidedLabel,
-)
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.labels import _ElidedLabel
+from spatiato.widgets.common.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.segmented_control import SegmentedControl
+from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
 from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _ElidedToolButton
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
@@ -73,34 +77,15 @@ def _table_event(
     )
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def disconnect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.remove(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
     def insert(self, index: int, layer: object) -> None:
         # Napari's layer list emits `inserted`; `list.insert` emits nothing.
@@ -111,6 +96,11 @@ class DummyLayers(list):
 class DummyViewer:
     def __init__(self) -> None:
         self.layers = DummyLayers()
+
+    def add_layer(self, layer: object) -> object:
+        self.layers.append(layer)
+        self.layers.events.inserted.emit(layer)
+        return layer
 
 
 _FEEDBACK_BACKGROUND_BY_KIND = {kind: palette["background"] for kind, palette in STATUS_CARD_PALETTE.items()}
@@ -337,16 +327,15 @@ def test_viewer_widget_can_be_instantiated(qtbot) -> None:
 
     assert widget is not None
     assert widget.findChild(QLabel, "viewer_widget_header_logo") is not None
+    # The page keeps one width whether or not it scrolls.
+    assert widget.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.app_state.sdata is None
     assert not widget.empty_state_label.isHidden()
     assert "No SpatialData Loaded" in _label_text(widget.summary_label)
     assert "No SpatialData loaded." in _label_text(widget.summary_label)
-    assert widget.coordinate_system_combo.count() == 0
-    assert not widget.coordinate_system_combo.isEnabled()
-    assert isinstance(widget.coordinate_system_combo, CompactComboBox)
-    assert widget.coordinate_system_combo.sizeAdjustPolicy() == (
-        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-    )
+    assert widget.coordinate_system_input.choices() == ()
+    assert not widget.coordinate_system_input.isEnabled()
+    assert isinstance(widget.coordinate_system_input, SearchableChoiceInput)
     assert widget.image_cards == []
     assert widget.labels_cards == []
     assert widget.shape_cards == []
@@ -437,6 +426,38 @@ def test_elided_tool_button_only_shows_tooltip_when_text_is_truncated(qtbot, mon
     assert "..." in button.text() or "\u2026" in button.text()
 
 
+def test_elided_label_elides_again_when_its_font_grows(qtbot) -> None:
+    label = _ElidedLabel("blobs_multiscale_image")
+    qtbot.addWidget(label)
+    label.setFixedWidth(label.fontMetrics().horizontalAdvance("blobs_multiscale_image") + 8)
+    label.show()
+    assert label.text() == "blobs_multiscale_image"
+
+    # As when napari's font size setting grows: the width stays, the font changes.
+    font = label.font()
+    font.setPointSizeF(font.pointSizeF() * 2)
+    label.setFont(font)
+
+    assert "\u2026" in label.text()
+    assert label.toolTip() != ""
+
+
+def test_elided_tool_button_elides_again_when_its_font_grows(qtbot) -> None:
+    button = _ElidedToolButton("blobs_image")
+    qtbot.addWidget(button)
+    # The button leaves 42 px of its width for the chevron and the padding.
+    button.setFixedWidth(button.fontMetrics().horizontalAdvance("blobs_image") + 42 + 8)
+    button.show()
+    assert button.text() == "blobs_image"
+
+    font = button.font()
+    font.setPointSizeF(font.pointSizeF() * 2)
+    button.setFont(font)
+
+    assert "\u2026" in button.text()
+    assert button.toolTip() != ""
+
+
 def test_viewer_disclosure_toggle_uses_compact_metrics(qtbot) -> None:
     section = _CollapsibleSectionWidget(
         title="Images",
@@ -446,8 +467,8 @@ def test_viewer_disclosure_toggle_uses_compact_metrics(qtbot) -> None:
 
     qtbot.addWidget(section)
 
-    assert "min-height: 26px" in section.toggle_button.styleSheet()
-    assert "padding: 3px 10px" in section.toggle_button.styleSheet()
+    assert "min-height: 22px" in section.toggle_button.styleSheet()
+    assert "padding: 3px 8px" in section.toggle_button.styleSheet()
 
 
 def test_overlay_color_button_uses_color_dialog_selection(qtbot, monkeypatch) -> None:
@@ -604,6 +625,55 @@ def test_image_card_reconstructs_overlay_row_for_replacement_binding(
     assert second_row.color_button.gradient_name == "viridis"
 
 
+def _overlay_binding(channel_index: int, channel_name: str) -> ImageLayerBinding:
+    return ImageLayerBinding(
+        layer=Image(np.zeros((8, 8))),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="overlay",
+        channel_index=channel_index,
+        channel_name=channel_name,
+    )
+
+
+def test_image_card_forwards_row_clicks_and_highlights_the_row_of_the_active_layer(qtbot) -> None:
+    dapi = _overlay_binding(0, "DAPI")
+    cd3 = _overlay_binding(1, "CD3")
+    stack = ImageLayerBinding(
+        layer=Image(np.zeros((2, 8, 8))),
+        element_name="image",
+        coordinate_system="global",
+        sdata_id=1,
+        image_display_mode="stack",
+    )
+    card = _ImageCardWidget(image_name="image", channel_names=["DAPI", "CD3"])
+    qtbot.addWidget(card)
+    activations: list[ImageLayerBinding] = []
+    card.layer_activation_requested.connect(activations.append)
+    card.set_active_layer(cd3.layer)
+
+    card.set_loaded_image_bindings(stack_binding=None, overlay_bindings=[dapi, cd3])
+    dapi_row, cd3_row = card.overlay_rows
+
+    assert [row.is_active for row in card.overlay_rows] == [False, True]
+
+    dapi_row.activation_requested.emit()
+    card.set_active_layer(dapi.layer)
+
+    assert activations == [dapi]
+    assert [row.is_active for row in card.overlay_rows] == [True, False]
+
+    # The Stack row replaces the channel rows; a click on a removed row is dropped.
+    card.set_active_layer(stack.layer)
+    card.set_loaded_image_bindings(stack_binding=stack, overlay_bindings=())
+    dapi_row.activation_requested.emit()
+    card.stack_row.activation_requested.emit()
+
+    assert card.stack_row.is_active
+    assert activations == [dapi, stack]
+
+
 def test_image_card_reconciles_membership_atomically_and_tracks_appearances(qtbot) -> None:
     overlay_layer = Image(np.zeros((8, 8)), colormap="#00FFFF")
     overlay_binding = ImageLayerBinding(
@@ -754,8 +824,7 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
 
     assert widget.app_state.sdata is sdata_blobs
     assert widget.empty_state_label.isHidden()
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert len(widget.image_cards) == 2
     assert len(widget.labels_cards) == 2
     assert len(widget.shape_cards) == 3
@@ -767,9 +836,9 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
         "blobs_polygons",
     ]
     assert widget.image_cards[0].channel_names == ["0", "1", "2"]
-    assert widget.image_cards[0].overlay_toggle.text() == "overlay"
+    assert widget.image_cards[0].overlay_toggle.text() == "Overlay"
     assert widget.image_cards[0].overlay_toggle.isChecked()
-    assert widget.image_cards[0].stack_toggle.text() == "stack"
+    assert widget.image_cards[0].stack_toggle.text() == "Stack"
     assert not widget.image_cards[0].stack_toggle.isChecked()
     assert widget.image_cards[0].available_channel_names == ("0", "1", "2")
     assert widget.image_cards[0].loaded_overlay_channel_indices == ()
@@ -788,7 +857,7 @@ def test_viewer_widget_refreshes_cards_when_shared_sdata_changes(qtbot, sdata_bl
     assert widget.labels_rows[0].detail_widget.isHidden()
     assert widget.shape_rows[0].detail_widget.isHidden()
     assert widget.shape_cards[0].primary_row is None
-    assert not widget.shape_cards[0].primary_load_button.isHidden()
+    assert not widget.shape_cards[0].primary_load_row.isHidden()
     assert widget.shape_cards[0].primary_load_button.isEnabled()
     assert widget.labels_cards[0].linked_table_combo.count() == 1
     assert widget.labels_cards[0].linked_table_combo.itemText(0) == "table"
@@ -1123,16 +1192,16 @@ def test_viewer_widget_expanded_detail_panels_fit_current_minimum_width(qtbot, m
     content_margins = widget.content_layout.contentsMargins()
     content_width = WIDGET_MIN_WIDTH - scrollbar_width - content_margins.left() - content_margins.right()
 
-    for group, row, card in (
-        (widget.images_group, widget.image_rows[0], widget.image_cards[0]),
-        (widget.labels_group, widget.labels_rows[0], widget.labels_cards[0]),
-        (widget.shapes_group, widget.shape_rows[0], widget.shape_cards[0]),
+    for group, element_list, row, card in (
+        (widget.images_group, widget.images_section, widget.image_rows[0], widget.image_cards[0]),
+        (widget.labels_group, widget.labels_section, widget.labels_rows[0], widget.labels_cards[0]),
+        (widget.shapes_group, widget.shapes_section, widget.shape_rows[0], widget.shape_cards[0]),
     ):
-        group_margins = group.layout().contentsMargins()
-        row_margins = row.layout().contentsMargins()
-        available_detail_width = (
-            content_width - group_margins.left() - group_margins.right() - row_margins.left() - row_margins.right()
-        )
+        # A card shows in its row, inside the section's element list.
+        available_detail_width = content_width
+        for layout in (group.layout(), element_list.rows_layout, row.layout()):
+            margins = layout.contentsMargins()
+            available_detail_width -= margins.left() + margins.right()
 
         assert card.minimumSizeHint().width() <= available_detail_width
         assert card.sizeHint().width() <= available_detail_width
@@ -1234,7 +1303,7 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
 
     assert not hasattr(first_card, "add_update_button")
     assert not hasattr(first_card, "action_hint_label")
-    assert not first_card.primary_load_button.isHidden()
+    assert not first_card.primary_load_row.isHidden()
     assert first_card.primary_row is None
     assert first_card.styled_layer_list.count_label.text() == "0 colored layers"
     assert not first_card.styled_layer_list.empty_label.isHidden()
@@ -1283,7 +1352,7 @@ def test_viewer_widget_labels_cards_expose_table_driven_coloring_controls(qtbot,
     assert second_card.selected_source_kind is None
     assert second_card.selected_color_source is None
     assert not second_card.color_source_value_input.isEnabled()
-    assert not second_card.primary_load_button.isHidden()
+    assert not second_card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_labels_card_offers_the_vars_of_every_matrix(qtbot, sdata_blobs) -> None:
@@ -1967,7 +2036,7 @@ def test_viewer_widget_ignores_shapes_element_events_for_other_sdata_or_coordina
     assert "1 shapes element(s)" in widget.summary_label.text()
 
 
-def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata_blobs) -> None:
+def test_viewer_widget_image_mode_segments_are_mutually_exclusive(qtbot, sdata_blobs) -> None:
     viewer = DummyViewer()
     widget = ViewerWidget(viewer)
 
@@ -1978,17 +2047,18 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
 
     image_card = widget.image_cards[0]
 
-    assert isinstance(image_card.overlay_toggle, QCheckBox)
-    assert isinstance(image_card.stack_toggle, QCheckBox)
-    mode_layout = image_card.layout().itemAt(0).layout()
+    assert isinstance(image_card.display_mode_control, SegmentedControl)
+    assert image_card.layout().itemAt(0).widget() is image_card.display_mode_control
+    mode_layout = image_card.display_mode_control.layout()
     assert mode_layout.itemAt(0).widget() is image_card.overlay_toggle
     assert mode_layout.itemAt(1).widget() is image_card.stack_toggle
     assert image_card.overlay_toggle.isChecked()
     assert not image_card.stack_toggle.isChecked()
     assert not image_card.channel_panel.isHidden()
     assert image_card.channel_section_label.text() == "Channels"
-    assert image_card.stack_load_button.text() == "Load in viewer"
-    assert image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_button.text() == "Load"
+    assert image_card.stack_load_row.status_label.full_text() == "Stack not in viewer"
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
     assert not hasattr(image_card, "add_update_button")
     assert not hasattr(image_card, "add_update_requested")
 
@@ -2002,6 +2072,7 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
     assert not image_card.overlay_toggle.isChecked()
     assert image_card.stack_toggle.isChecked()
     assert image_card.channel_panel.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
     assert image_card.stack_load_button.isEnabled()
 
     image_card.overlay_toggle.setChecked(True)
@@ -2009,7 +2080,7 @@ def test_viewer_widget_image_mode_checkboxes_are_mutually_exclusive(qtbot, sdata
     assert image_card.overlay_toggle.isChecked()
     assert not image_card.stack_toggle.isChecked()
     assert not image_card.channel_panel.isHidden()
-    assert image_card.stack_load_button.isHidden()
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
 
 
 def test_viewer_widget_overlay_composer_keeps_many_channels_searchable(qtbot, monkeypatch) -> None:
@@ -2162,14 +2233,14 @@ def test_viewer_widget_filters_cards_by_selected_coordinate_system(qtbot, monkey
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    assert widget.coordinate_system_combo.count() == 2
+    assert widget.coordinate_system_input.choices() == ("global", "local")
     assert widget.app_state.coordinate_system == "global"
     assert [card.image_name for card in widget.image_cards] == ["image_global"]
     assert [card.labels_name for card in widget.labels_cards] == ["labels_global"]
     assert [card.shapes_name for card in widget.shape_cards] == ["shape_global"]
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed) as blocker:
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert blocker.args[0].previous_coordinate_system == "global"
     assert blocker.args[0].coordinate_system == "local"
@@ -2220,7 +2291,7 @@ def test_viewer_widget_refreshes_from_shared_coordinate_system_changes(qtbot, mo
     changed = widget.app_state.set_coordinate_system("local", source="object_classification_widget")
 
     assert changed is True
-    assert widget.coordinate_system_combo.currentText() == "local"
+    assert widget.coordinate_system_input.value() == "local"
     assert [card.image_name for card in widget.image_cards] == ["image_local"]
     assert [card.labels_name for card in widget.labels_cards] == ["labels_local"]
     assert [card.shapes_name for card in widget.shape_cards] == ["shape_local"]
@@ -2270,7 +2341,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
         widget.app_state.set_sdata(first_sdata)
 
     assert refreshed_coordinate_systems == ["global"]
-    assert widget.coordinate_system_combo.currentText() == "global"
+    assert widget.coordinate_system_input.value() == "global"
     assert [card.labels_name for card in widget.labels_cards] == ["labels_global"]
 
     # Replacing the SpatialData object with one in another coordinate system.
@@ -2280,7 +2351,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
         widget.app_state.set_sdata(second_sdata, discard_current=True)
 
     assert refreshed_coordinate_systems == ["local"]
-    assert widget.coordinate_system_combo.currentText() == "local"
+    assert widget.coordinate_system_input.value() == "local"
     assert [card.labels_name for card in widget.labels_cards] == ["labels_local"]
     assert widget.global_action_feedback_label.isHidden()
 
@@ -2291,7 +2362,7 @@ def test_viewer_widget_builds_the_cards_once_when_spatialdata_is_set(qtbot, monk
 
     assert refreshed_coordinate_systems == []
     assert widget.labels_cards == []
-    assert widget.coordinate_system_combo.count() == 0
+    assert widget.coordinate_system_input.choices() == ()
 
 
 def test_viewer_widget_coordinate_system_switch_prunes_old_spatiato_layers(qtbot, monkeypatch) -> None:
@@ -2331,7 +2402,7 @@ def test_viewer_widget_coordinate_system_switch_prunes_old_spatiato_layers(qtbot
     )
 
     with qtbot.waitSignal(widget.app_state.coordinate_system_changed):
-        widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(widget.coordinate_system_input, "local")
 
     assert widget.app_state.coordinate_system == "local"
     assert widget.global_action_feedback_label.text() == ""
@@ -2375,8 +2446,7 @@ def test_viewer_widget_open_spatialdata_loads_selected_store(qtbot, monkeypatch,
     assert recorded_paths == ["/tmp/example.zarr"]
     assert recorded_sdata == [sdata_blobs]
     assert widget.app_state.sdata is sdata_blobs
-    assert widget.coordinate_system_combo.count() == 1
-    assert widget.coordinate_system_combo.itemText(0) == "global"
+    assert widget.coordinate_system_input.choices() == ("global",)
     assert widget.global_action_feedback_label.text() == ""
     assert widget.global_action_feedback_label.isHidden()
 
@@ -2521,7 +2591,7 @@ def test_viewer_widget_primary_labels_load_button_loads_and_activates_layer(
     assert 'Created labels layer for "blobs_labels"' in widget.global_action_feedback_label.text()
     assert first_card.primary_row is not None
     assert first_card.primary_row.binding.layer is viewer.layers[0]
-    assert first_card.primary_load_button.isHidden()
+    assert first_card.primary_load_row.isHidden()
     # Loading the primary layer adds no colored layer.
     assert first_card.styled_rows == []
 
@@ -2911,7 +2981,7 @@ def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
 
     assert len(viewer.layers) == 0
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     _assert_action_feedback_card(widget, title="Labels Layer Removed", kind="success")
 
     # A primary layer removed in napari also brings the load button back.
@@ -2922,7 +2992,7 @@ def test_viewer_widget_labels_primary_row_follows_load_visibility_and_removal(
     viewer.layers.events.removed.emit(layer)
 
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_labels_styled_row_visibility_follows_intent_and_napari(
@@ -2969,7 +3039,7 @@ def test_viewer_widget_labels_cards_show_layers_loaded_before_the_widget(qtbot, 
 
     assert card.primary_row is not None
     assert card.primary_row.binding.layer is primary_layer
-    assert card.primary_load_button.isHidden()
+    assert card.primary_load_row.isHidden()
     assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
     assert card.loaded_styled_specs == (spec,)
     assert "instance_id" not in card.available_source_names
@@ -3721,7 +3791,7 @@ def test_viewer_widget_load_image_stack_creates_layer_and_live_row(qtbot, sdata_
     assert binding.image_display_mode == "stack"
     assert viewer.layers.selection.active is layer
     assert first_card.stack_row is not None
-    assert first_card.stack_load_button.isHidden()
+    assert not first_card.stack_load_row.isVisibleTo(first_card)
     _assert_action_feedback_card(widget, title="Image Layer Created", kind="success")
     assert 'Created image layer for "blobs_image" in stack mode' in widget.global_action_feedback_label.text()
 
@@ -3744,7 +3814,7 @@ def test_viewer_widget_loaded_stack_has_no_update_action(qtbot, sdata_blobs) -> 
     assert len(viewer.layers) == 1
     assert viewer.layers[0] is first_layer
     assert first_card.stack_row is not None
-    assert first_card.stack_load_button.isHidden()
+    assert not first_card.stack_load_row.isVisibleTo(first_card)
 
 
 def test_viewer_widget_mode_switch_is_presentation_only_until_first_overlay_is_accepted(
@@ -3805,7 +3875,7 @@ def test_viewer_widget_explicit_stack_load_replaces_overlays_after_mode_switch(
 
     assert list(viewer.layers) == overlay_layers
     assert card.stack_toggle.isChecked()
-    assert not card.stack_load_button.isHidden()
+    assert card.stack_load_row.isVisibleTo(card)
 
     card.stack_load_button.click()
 
@@ -3817,7 +3887,7 @@ def test_viewer_widget_explicit_stack_load_replaces_overlays_after_mode_switch(
     assert card.loaded_overlay_channel_indices == ()
     assert card.loaded_stack_binding is binding
     assert card.stack_row is not None
-    assert card.stack_load_button.isHidden()
+    assert not card.stack_load_row.isVisibleTo(card)
 
 
 def test_viewer_widget_overlay_composer_requests_one_channel_with_default_color(qtbot, monkeypatch) -> None:
@@ -4016,6 +4086,69 @@ def test_viewer_widget_overlay_row_syncs_visibility_and_colormap_bidirectionally
     assert visibility_presentations == [False, True]
 
 
+def test_viewer_widget_overlay_row_click_activates_its_layer_and_highlights_the_active_row(
+    qtbot,
+    sdata_blobs,
+) -> None:
+    viewer = DummyViewer()
+    widget = ViewerWidget(viewer)
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+    image_card = widget.image_cards[0]
+    image_card.overlay_toggle.setChecked(True)
+    for channel_name in ("0", "2"):
+        image_card.channel_search_input.setText(channel_name)
+        image_card.channel_search_input.returnPressed.emit()
+    first_row, second_row = image_card.overlay_rows
+    first_layer, second_layer = first_row.binding.layer, second_row.binding.layer
+
+    # The channel loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is second_layer
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_layer
+    assert [row.is_active for row in image_card.overlay_rows] == [True, False]
+    # A click changes nothing else.
+    assert list(viewer.layers) == [first_layer, second_layer]
+    assert first_layer.visible and second_layer.visible
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(second_layer)
+
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+
+def test_viewer_widget_highlights_the_active_channel_row_behind_napari_plugin_proxy(qtbot, sdata_blobs) -> None:
+    viewer = ViewerModel()
+    # napari hands a plugin widget its viewer wrapped in a `PublicOnlyProxy`,
+    # which wraps every napari object read through it, such as an image layer.
+    widget = ViewerWidget(PublicOnlyProxy(viewer))
+    qtbot.addWidget(widget)
+    with qtbot.waitSignal(widget.app_state.sdata_changed):
+        widget.app_state.set_sdata(sdata_blobs)
+    image_card = widget.image_cards[0]
+    image_card.overlay_toggle.setChecked(True)
+    for channel_name in ("0", "2"):
+        image_card.channel_search_input.setText(channel_name)
+        image_card.channel_search_input.returnPressed.emit()
+    first_row, second_row = image_card.overlay_rows
+
+    assert viewer.layers.selection.active is second_row.binding.layer
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+    first_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is first_row.binding.layer
+    assert [row.is_active for row in image_card.overlay_rows] == [True, False]
+
+    viewer.layers.selection.active = second_row.binding.layer
+
+    assert [row.is_active for row in image_card.overlay_rows] == [False, True]
+
+
 def test_viewer_widget_overlay_property_intent_skips_equal_live_values(
     qtbot,
     sdata_blobs,
@@ -4060,8 +4193,8 @@ def test_viewer_widget_overlay_property_failure_restores_live_row_state(
     class _RejectingPresentationLayer:
         def __init__(self) -> None:
             self.events = SimpleNamespace(
-                visible=DummyEventEmitter(),
-                colormap=DummyEventEmitter(),
+                visible=EventEmitter(),
+                colormap=EventEmitter(),
             )
             self._visible = True
             self._colormap = SimpleNamespace(
@@ -4301,7 +4434,7 @@ def test_viewer_widget_hydrates_and_tracks_stack_membership(qtbot, sdata_blobs) 
     assert image_card.stack_toggle.isChecked()
     assert image_card.stack_row is not None
     assert image_card.stack_row.layer_label.text() == "Stack"
-    assert image_card.stack_load_button.isHidden()
+    assert not image_card.stack_load_row.isVisibleTo(image_card)
 
     layer = result.primary_layer
     stale_row = image_card.stack_row
@@ -4311,7 +4444,7 @@ def test_viewer_widget_hydrates_and_tracks_stack_membership(qtbot, sdata_blobs) 
     assert image_card.loaded_stack_binding is None
     assert image_card.stack_row is None
     assert image_card.stack_toggle.isChecked()
-    assert not image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
 
     layer.visible = False
     layer.colormap = "#123456"
@@ -4401,7 +4534,7 @@ def test_viewer_widget_stack_row_syncs_visibility_colormap_and_removal(
     assert list(viewer.layers) == []
     assert image_card.stack_row is None
     assert image_card.stack_toggle.isChecked()
-    assert not image_card.stack_load_button.isHidden()
+    assert image_card.stack_load_row.isVisibleTo(image_card)
     assert "Removed Stack" in widget.global_action_feedback_label.text()
 
 
@@ -4443,8 +4576,8 @@ def test_viewer_widget_stack_property_failure_restores_live_row_state(
 
         def __init__(self) -> None:
             self.events = SimpleNamespace(
-                visible=DummyEventEmitter(),
-                colormap=DummyEventEmitter(),
+                visible=EventEmitter(),
+                colormap=EventEmitter(),
             )
             self._visible = True
             self._colormap = SimpleNamespace(
@@ -4564,7 +4697,7 @@ def test_viewer_widget_load_image_stack_uses_selected_coordinate_system(qtbot, m
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget.coordinate_system_input, "local")
     image_card = widget.image_cards[0]
 
     image_card.stack_toggle.setChecked(True)
@@ -4638,7 +4771,7 @@ def test_viewer_widget_shapes_card_disables_color_source_when_no_sources(qtbot) 
     assert not card.color_source_value_input.isEnabled()
     assert card.available_source_names == ()
     # The primary layer can still be loaded.
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     assert card.primary_load_button.isEnabled()
 
 
@@ -5089,7 +5222,7 @@ def test_viewer_widget_primary_shapes_load_button_loads_and_activates_layer(qtbo
     assert binding.shapes_rendering_mode == "points"
     assert first_card.primary_row is not None
     assert first_card.primary_row.binding is binding
-    assert first_card.primary_load_button.isHidden()
+    assert first_card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_load_primary_shapes_layer_reuses_existing_layer(qtbot, sdata_blobs) -> None:
@@ -5161,7 +5294,7 @@ def test_viewer_widget_primary_shapes_load_uses_selected_coordinate_system(qtbot
     with qtbot.waitSignal(widget.app_state.sdata_changed):
         widget.app_state.set_sdata(fake_sdata)
 
-    widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget.coordinate_system_input, "local")
     shape_card = widget.shape_cards[0]
 
     shape_card.primary_load_button.click()
@@ -5229,6 +5362,55 @@ def _show_shapes_card(qtbot, sdata: object) -> tuple[DummyViewer, ViewerWidget, 
     return viewer, widget, widget.shape_cards[0]
 
 
+def test_viewer_widget_shapes_row_click_activates_its_layer_and_highlights_the_active_row(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    card.primary_load_button.click()
+    _add_shape_column(card, "score")
+    primary_row = card.primary_row
+    score_row = card.styled_rows[0]
+
+    # The layer loaded last is active, and its row is highlighted.
+    assert viewer.layers.selection.active is score_row.binding.layer
+    assert not primary_row.is_active
+    assert score_row.is_active
+
+    primary_row.activation_requested.emit()
+
+    assert viewer.layers.selection.active is primary_row.binding.layer
+    assert primary_row.is_active
+    assert not score_row.is_active
+
+    # A layer made active in napari's layer list is highlighted too.
+    viewer.layers.selection.select_only(score_row.binding.layer)
+
+    assert not primary_row.is_active
+    assert score_row.is_active
+
+    # A click whose binding is no longer the one registered for its layer is dropped.
+    card.layer_activation_requested.emit(replace(primary_row.binding))
+
+    assert viewer.layers.selection.active is score_row.binding.layer
+
+
+def test_viewer_widget_shapes_cards_rebuilt_after_a_save_highlight_the_active_layer(qtbot) -> None:
+    sdata = _make_colorable_shapes_sdata(cell_type_colors=["red", "blue"])
+    _viewer, widget, card = _show_shapes_card(qtbot, sdata)
+    card.primary_load_button.click()
+    _add_shape_column(card, "score")
+    card.primary_row.activation_requested.emit()
+
+    # The save rebuilds the shapes cards, and the colored layer; the primary layer stays active.
+    widget.app_state.emit_shapes_element_written(
+        ShapesElementWrittenEvent(sdata=sdata, shapes_name="cells", coordinate_system="global")
+    )
+
+    new_card = widget.shape_cards[0]
+    assert new_card is not card
+    assert new_card.primary_row.is_active
+    assert [row.is_active for row in new_card.styled_rows] == [False]
+
+
 class _RecordingRemovalParticipant:
     """A primary shapes layer removal participant that records each request and answers with `answer(request)`."""
 
@@ -5273,7 +5455,7 @@ def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qt
 
     assert len(viewer.layers) == 0
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
     _assert_action_feedback_card(widget, title="Shapes Layer Removed", kind="success")
     assert 'Removed shapes layer for "cells" from the viewer.' in widget.global_action_feedback_label.text()
 
@@ -5285,7 +5467,7 @@ def test_viewer_widget_shapes_primary_row_follows_load_visibility_and_removal(qt
     viewer.layers.events.removed.emit(layer)
 
     assert card.primary_row is None
-    assert not card.primary_load_button.isHidden()
+    assert not card.primary_load_row.isHidden()
 
 
 def test_viewer_widget_shapes_styled_rows_follow_visibility_removal_and_remove_all(qtbot) -> None:
@@ -5358,7 +5540,7 @@ def test_viewer_widget_shapes_cards_show_layers_loaded_before_the_widget(qtbot) 
 
     assert card.primary_row is not None
     assert card.primary_row.binding.layer is primary_layer
-    assert card.primary_load_button.isHidden()
+    assert card.primary_load_row.isHidden()
     assert [row.binding.layer for row in card.styled_rows] == [styled_layer]
     assert card.loaded_styled_specs == (spec,)
     assert "cell_type" not in card.available_source_names

@@ -9,8 +9,8 @@ from qtpy.QtWidgets import QWidget
 
 from spatiato.viewer.adapter import ImageLayerBinding
 from spatiato.viewer.image_styling import DEFAULT_OVERLAY_COLORS
-from spatiato.widgets.layer_row import _LayerRow
-from spatiato.widgets.overlay_color_button import OverlayColorButton
+from spatiato.widgets.common.layer_row import _LayerRow
+from spatiato.widgets.common.overlay_color_button import OverlayColorButton
 
 
 @dataclass(frozen=True)

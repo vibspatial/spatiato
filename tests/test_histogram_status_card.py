@@ -7,6 +7,7 @@ from spatiato.widgets.histogram.status_card import (
     build_histogram_calculated_card_spec,
     build_histogram_error_card_spec,
     build_histogram_incomplete_card_spec,
+    build_histogram_invalid_card_spec,
     build_histogram_ready_card_spec,
     build_histogram_request_emitted_card_spec,
     build_histogram_running_card_spec,
@@ -28,6 +29,15 @@ def test_build_histogram_incomplete_card_spec() -> None:
 
     assert spec.title == "Histogram Incomplete"
     assert spec.lines == ("Choose an image.",)
+    assert spec.kind == "info"
+    assert spec.tooltip_message is None
+
+
+def test_build_histogram_invalid_card_spec() -> None:
+    spec = build_histogram_invalid_card_spec("Channel 'CD99' is not available.")
+
+    assert spec.title == "Histogram Not Ready"
+    assert spec.lines == ("Channel 'CD99' is not available.",)
     assert spec.kind == "warning"
     assert spec.tooltip_message is None
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from qtpy.QtCore import QSignalBlocker, QSize, Qt, Signal
+from qtpy.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from qtpy.QtWidgets import QFrame, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
-from spatiato.widgets.shared_styles import (
-    DISCLOSURE_CHEVRON_SIZE,
+from spatiato.widgets.common.icons import DISCLOSURE_CHEVRON_SIZE, create_disclosure_chevron_icon
+from spatiato.widgets.common.stylesheets import LIST_BOX_PROPERTY, LIST_BOX_STYLESHEET
+from spatiato.widgets.common.text import format_tooltip
+from spatiato.widgets.common.theme import (
     WIDGET_ACCENT_BORDER_COLOR,
     WIDGET_ACCENT_SOFT_COLOR,
     WIDGET_BORDER_COLOR,
@@ -12,31 +14,43 @@ from spatiato.widgets.shared_styles import (
     WIDGET_PANEL_COLOR,
     WIDGET_PANEL_MUTED_COLOR,
     WIDGET_TEXT_COLOR,
-    create_disclosure_chevron_icon,
-    format_tooltip,
+    WIDGET_TEXT_SECONDARY_COLOR,
 )
 
-_SECTION_GROUP_STYLESHEET = (
-    "QFrame[spatiatoViewerDisclosureSection='true'] {"
-    f"background-color: {WIDGET_PANEL_MUTED_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 12px;}"
-)
-_DISCLOSURE_BUTTON_STYLESHEET = (
+# A section draws no box of its own: its header is a bar, and its elements sit
+# in one `_DisclosureElementList` below it.
+_SECTION_STYLESHEET = "QFrame[spatiatoViewerDisclosureSection='true'] {background: transparent; border: 0px;}"
+# The header bar of a section shows the accent while the section is open.
+_SECTION_HEADER_STYLESHEET = (
     "QToolButton {"
     f"background-color: {WIDGET_PANEL_COLOR}; "
     f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 8px; "
+    "border-radius: 6px; "
     f"color: {WIDGET_TEXT_COLOR}; "
-    "font-size: 13px; "
     "font-weight: 600; "
-    "padding: 3px 10px; "
-    "min-height: 26px; "
+    "padding: 3px 8px; "
+    "min-height: 22px; "
     "text-align: left;}"
     f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; border-color: {WIDGET_BORDER_STRONG_COLOR}; }}"
     f"QToolButton:checked {{ background-color: {WIDGET_ACCENT_SOFT_COLOR}; border-color: {WIDGET_ACCENT_BORDER_COLOR}; }}"
 )
 _ELEMENT_DISCLOSURE_STYLESHEET = "QFrame[spatiatoViewerDisclosureRow='true'] {background: transparent; border: 0px;}"
+# An element's toggle is a flat row in its list. While the element is open, its
+# name is white and semibold, without a fill: the accent fill marks an open
+# section's header and the active layer's row, and a third fill would compete with them.
+_ELEMENT_TOGGLE_STYLESHEET = (
+    "QToolButton {"
+    "background: transparent; "
+    "border: 0px; "
+    "border-radius: 5px; "
+    f"color: {WIDGET_TEXT_SECONDARY_COLOR}; "
+    "font-weight: 500; "
+    "padding: 3px 8px; "
+    "min-height: 20px; "
+    "text-align: left;}"
+    f"QToolButton:hover {{ background-color: {WIDGET_PANEL_MUTED_COLOR}; color: {WIDGET_TEXT_COLOR}; }}"
+    f"QToolButton:checked {{ color: {WIDGET_TEXT_COLOR}; font-weight: 600; }}"
+)
 _DISCLOSURE_CONTENT_STYLESHEET = "QWidget { background: transparent; }"
 
 
@@ -76,6 +90,12 @@ class _ElidedToolButton(QToolButton):
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)
         self._update_elided_text()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        # The font follows napari's font size setting, so the text may fit differently.
+        if event.type() == QEvent.Type.FontChange:
+            self._update_elided_text()
 
     def refresh_elision(self) -> None:
         self._update_elided_text()
@@ -117,11 +137,11 @@ class _CollapsibleSectionWidget(QFrame):
         self._title = title
         self.setObjectName(object_name)
         self.setProperty("spatiatoViewerDisclosureSection", True)
-        self.setStyleSheet(_SECTION_GROUP_STYLESHEET)
+        self.setStyleSheet(_SECTION_STYLESHEET)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
         self.toggle_button = _ElidedToolButton()
         self.toggle_button.setObjectName(toggle_object_name)
@@ -129,7 +149,7 @@ class _CollapsibleSectionWidget(QFrame):
         self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.toggle_button.setStyleSheet(_DISCLOSURE_BUTTON_STYLESHEET)
+        self.toggle_button.setStyleSheet(_SECTION_HEADER_STYLESHEET)
         self.toggle_button.toggled.connect(self._on_toggled)
 
         self.content_widget = QWidget()
@@ -169,6 +189,26 @@ class _CollapsibleSectionWidget(QFrame):
         self.toggle_button.setAccessibleName(f"{self.toggle_button.full_text()} section, {state}")
 
 
+class _DisclosureElementList(QWidget):
+    """The rounded box that holds the `_DisclosureElementWidget` rows of one section.
+
+    The owner adds the rows to `rows_layout`. An open row's detail widget shows
+    inside this box, under its row, so it needs no box of its own.
+    """
+
+    def __init__(self, *, object_name: str) -> None:
+        super().__init__()
+        self.setObjectName(object_name)
+        self.setProperty(LIST_BOX_PROPERTY, True)
+        # A plain `QWidget` paints a style sheet background only with this attribute.
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(LIST_BOX_STYLESHEET)
+
+        self.rows_layout = QVBoxLayout(self)
+        self.rows_layout.setContentsMargins(4, 4, 4, 4)
+        self.rows_layout.setSpacing(1)
+
+
 class _DisclosureElementWidget(QFrame):
     """Compact element row with an expandable detail widget."""
 
@@ -192,7 +232,7 @@ class _DisclosureElementWidget(QFrame):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(0)
 
         self.toggle_button = _ElidedToolButton(title)
         self.toggle_button.setObjectName(toggle_object_name)
@@ -200,7 +240,7 @@ class _DisclosureElementWidget(QFrame):
         self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.toggle_button.setStyleSheet(_DISCLOSURE_BUTTON_STYLESHEET)
+        self.toggle_button.setStyleSheet(_ELEMENT_TOGGLE_STYLESHEET)
         self.toggle_button.toggled.connect(self._on_toggled)
 
         layout.addWidget(self.toggle_button)

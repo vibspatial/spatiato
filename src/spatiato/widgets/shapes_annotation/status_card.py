@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spatiato.widgets.shared_styles import StatusCardKind, format_feedback_identifier, validate_status_card_kind
+from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
+from spatiato.widgets.common.text import format_feedback_identifier
 
 _STATUS_IDENTIFIER_MAX_LENGTH = 32
 _ANNOTATION_SPACE_PAN_TIP = (
@@ -40,7 +41,7 @@ def build_annotation_no_spatialdata_card_spec() -> _ShapesAnnotationStatusCardSp
     return _ShapesAnnotationStatusCardSpec(
         title="No SpatialData Loaded",
         lines=("Load a SpatialData object before creating shapes.",),
-        kind="warning",
+        kind="info",
     )
 
 
@@ -56,7 +57,7 @@ def build_annotation_coordinate_system_missing_card_spec() -> _ShapesAnnotationS
     return _ShapesAnnotationStatusCardSpec(
         title="Choose Coordinate System",
         lines=("Select a coordinate system before creating shapes.",),
-        kind="warning",
+        kind="info",
     )
 
 
@@ -64,7 +65,7 @@ def build_annotation_target_missing_card_spec() -> _ShapesAnnotationStatusCardSp
     return _ShapesAnnotationStatusCardSpec(
         title="Choose Shapes Target",
         lines=("Select whether to create a new shapes element or edit an existing one.",),
-        kind="warning",
+        kind="info",
     )
 
 
@@ -99,6 +100,14 @@ def build_annotation_existing_target_ready_card_spec(
         lines=(f'Selected shapes layer "{visible_shapes_name}" in coordinate system "{visible_coordinate_system}".',),
         kind="info",
         tooltip_message=tooltip_message,
+    )
+
+
+def build_annotation_shapes_name_missing_card_spec() -> _ShapesAnnotationStatusCardSpec:
+    return _ShapesAnnotationStatusCardSpec(
+        title="Enter Shapes Name",
+        lines=("Enter a name for the new shapes element.",),
+        kind="info",
     )
 
 

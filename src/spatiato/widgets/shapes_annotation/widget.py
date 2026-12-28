@@ -59,6 +59,15 @@ from spatiato.widgets.annotation.models import (
     ShapesAnnotationTarget,
     ShapesAnnotationTargetMode,
 )
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.status_card import set_status_card
+from spatiato.widgets.common.stylesheets import (
+    ACTION_BUTTON_STYLESHEET,
+    SECONDARY_BUTTON_STYLESHEET,
+    WARNING_BUTTON_STYLESHEET,
+    build_input_control_stylesheet,
+)
+from spatiato.widgets.common.text import format_tooltip
 from spatiato.widgets.shapes_annotation._create_holes import (
     _apply_create_holes_plan,
     _create_holes_plan_from_selection,
@@ -90,19 +99,11 @@ from spatiato.widgets.shapes_annotation.status_card import (
     build_annotation_save_success_card_spec,
     build_annotation_save_unavailable_card_spec,
     build_annotation_shapes_name_exists_card_spec,
+    build_annotation_shapes_name_missing_card_spec,
     build_annotation_shapes_unavailable_card_spec,
     build_annotation_target_missing_card_spec,
     build_create_holes_error_card_spec,
     build_create_holes_success_card_spec,
-)
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    SECONDARY_BUTTON_STYLESHEET,
-    WARNING_BUTTON_STYLESHEET,
-    build_input_control_stylesheet,
-    create_form_label,
-    format_tooltip,
-    set_status_card,
 )
 
 if TYPE_CHECKING:
@@ -253,10 +254,16 @@ class ShapesAnnotation(QWidget):
     must close it through ``try_close_edit_session()``. If the session is dirty,
     the user may cancel that transition.
 
+    The widget touches napari's layer list only through the viewer adapter. It
+    adopts a 2D Shapes layer created or imported in napari when the adapter
+    reports it with ``unbound_layer_inserted``, and
+    ``_on_shapes_layers_changed()`` ends the session when its layer is no
+    longer in the viewer.
+
     Before the Viewer removes a primary shapes layer itself, the parent asks
     ``confirm_primary_shapes_layer_removal()``. It only asks the user and
     changes no state; when the Viewer then removes the layer this widget
-    edits, ``_on_viewer_layer_removed()`` ends the session, as for a removal
+    edits, ``_on_shapes_layers_changed()`` ends the session, as for a removal
     from napari's layer list.
     """
 
@@ -268,7 +275,6 @@ class ShapesAnnotation(QWidget):
         super().__init__()
         self.setObjectName("shapes_annotation_widget")
 
-        self._viewer = napari_viewer
         self._app_state = get_or_create_app_state(napari_viewer)
         self._annotation_context = AnnotationContext(
             sdata=None,
@@ -296,6 +302,9 @@ class ShapesAnnotation(QWidget):
         # that this widget started itself.
         self._is_handling_widget_owned_registration = False
         self._is_handling_active_layer_change = False
+        # Whether the new shapes name is one the widget suggested, which it may
+        # replace, or one the user typed or cleared, which it leaves alone.
+        self._new_shapes_name_is_suggested = True
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -306,23 +315,26 @@ class ShapesAnnotation(QWidget):
         self.status_label.setObjectName("shapes_annotation_status_label")
         self.status_label.setWordWrap(True)
 
-        form_layout = QFormLayout()
-        form_layout.setContentsMargins(0, 0, 0, 0)
-        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
-        form_layout.setHorizontalSpacing(12)
-        form_layout.setVerticalSpacing(10)
+        # The Annotation parent aligns the labels of this form with its own.
+        self.form_layout = QFormLayout()
+        self.form_layout.setContentsMargins(0, 0, 0, 0)
+        self.form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.form_layout.setHorizontalSpacing(12)
+        self.form_layout.setVerticalSpacing(10)
 
         self.new_shapes_name_label = create_form_label("New shapes name")
         self.new_shapes_name_label.setObjectName("shapes_annotation_new_shapes_name_label")
 
         self.name_edit = QLineEdit()
         self.name_edit.setObjectName("shapes_annotation_new_shapes_name_edit")
-        self.name_edit.setPlaceholderText(_DEFAULT_NEW_SHAPES_NAME)
+        # The field holds a free name, which the user may change; see
+        # `_suggest_new_shapes_name`. The placeholder only shows once it is cleared.
+        self.name_edit.setPlaceholderText("Enter a shapes name")
         self.name_edit.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
         self.name_edit.setMinimumWidth(_ANNOTATION_FIELD_MIN_WIDTH)
 
-        form_layout.addRow(self.new_shapes_name_label, self.name_edit)
+        self.form_layout.addRow(self.new_shapes_name_label, self.name_edit)
 
         button_grid = QGridLayout()
         button_grid.setContentsMargins(0, 0, 0, 0)
@@ -360,31 +372,19 @@ class ShapesAnnotation(QWidget):
         button_grid.setColumnStretch(0, 1)
         button_grid.setColumnStretch(1, 1)
 
-        self.content_layout.addLayout(form_layout)
+        self.content_layout.addLayout(self.form_layout)
         self.content_layout.addLayout(button_grid)
         self.content_layout.addWidget(self.status_label)
 
         self._app_state.viewer_adapter.primary_shapes_layer_registered.connect(self._on_primary_shapes_layer_registered)
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
+        self._app_state.viewer_adapter.unbound_layer_inserted.connect(self._maybe_adopt_native_shapes_layer)
+        self._app_state.viewer_adapter.shapes_layers_changed.connect(self._on_shapes_layers_changed)
         self.name_edit.textChanged.connect(self._on_shapes_name_changed)
         self.create_layer_button.clicked.connect(self._on_create_layer_clicked)
         self.create_holes_button.clicked.connect(self._on_create_holes_clicked)
         self.save_shapes_button.clicked.connect(self._on_save_shapes_clicked)
         self.reload_shapes_button.clicked.connect(self._on_reload_shapes_clicked)
-        viewer_layers = getattr(napari_viewer, "layers", None)
-        layer_events = getattr(viewer_layers, "events", None)
-        layer_inserted_event = getattr(layer_events, "inserted", None)
-        layer_inserted_connect = getattr(layer_inserted_event, "connect", None)
-        if callable(layer_inserted_connect):
-            layer_inserted_connect(self._on_viewer_layer_inserted)
-        layer_removed_event = getattr(layer_events, "removed", None)
-        layer_removed_connect = getattr(layer_removed_event, "connect", None)
-        if callable(layer_removed_connect):
-            layer_removed_connect(self._on_viewer_layer_removed)
-        selection = getattr(viewer_layers, "selection", None)
-        active_layer_event = getattr(getattr(selection, "events", None), "active", None)
-        active_layer_connect = getattr(active_layer_event, "connect", None)
-        if callable(active_layer_connect):
-            active_layer_connect(self._on_active_layer_changed)
         self._set_create_name_controls_visible(False)
         self._refresh_create_layer_state()
 
@@ -483,6 +483,7 @@ class ShapesAnnotation(QWidget):
                 )
             ]
 
+        self._suggest_new_shapes_name()
         self._set_create_name_controls_visible(next_target is not None and next_target.mode == "create_new")
         self._refresh_create_layer_state()
         selection_changed = previous_coordinate_system != next_coordinate_system or previous_target != next_target
@@ -495,13 +496,29 @@ class ShapesAnnotation(QWidget):
             self._open_existing_annotation_layer()
 
     def _on_shapes_name_changed(self, _text: str) -> None:
+        # The widget sets the name with the signal blocked, so this is the user's name.
+        self._new_shapes_name_is_suggested = False
         self._refresh_create_layer_state()
+
+    def _suggest_new_shapes_name(self) -> None:
+        """Fill in the first free name for new shapes, such as "new_shapes" or "new_shapes_1".
+
+        A name the user typed, or cleared, stays, and so does the name of the
+        layer of an edit session. A suggested name follows the SpatialData
+        object: once an element has it, the next free name replaces it.
+        """
+        sdata = self._app_state.sdata
+        if sdata is None or not self._new_shapes_name_is_suggested or self._annotation_layer is not None:
+            return
+
+        with QSignalBlocker(self.name_edit):
+            self.name_edit.setText(_free_shapes_name(sdata, _DEFAULT_NEW_SHAPES_NAME))
 
     def show_shapes_target_validation_error(self, message: str) -> None:
         """Show why the parent rejected an existing Shapes target."""
         self._apply_status_card_spec(build_annotation_open_shapes_error_card_spec(message))
 
-    def _on_active_layer_changed(self, event: object) -> None:
+    def _on_active_layer_changed(self, layer: napari.layers.Layer | None) -> None:
         """Observe every active-layer change; later adoption only cares about compatible Shapes layers."""
         if self._is_handling_active_layer_change:
             return
@@ -513,7 +530,6 @@ class ShapesAnnotation(QWidget):
             # user-driven active-layer switch.
             return
 
-        layer = getattr(event, "value", None)
         if layer is None or layer is self._annotation_layer:
             return
 
@@ -532,14 +548,14 @@ class ShapesAnnotation(QWidget):
         self.shapes_target_change_requested.emit(target)
         if self._annotation_context.shapes_target != target or self._annotation_layer is current_layer:
             if current_layer is not None:
-                # The user cancelled the dirty-session switch while we are
-                # inside napari's active-layer-change handling for the
-                # layer the user just clicked. If we reactivate the old
-                # annotation layer immediately, Qt may still finish the
-                # original click afterward and leave the new layer selected
-                # visually. Defer reactivation of the old layer to the
-                # next event-loop turn so cancel keeps napari and the
-                # widget on the old layer.
+                # The user cancelled the switch. Make the old annotation layer
+                # active again on the next event-loop turn, not now, because
+                # what made the other layer active may not be finished:
+                # - a click in napari's layer list: Qt finishes the click
+                #   afterwards and would leave the clicked row selected;
+                # - "Load" in the Viewer widget: the Viewer widget makes the loaded layer
+                #   active once the load returns, which would switch again and
+                #   ask a second time.
                 QTimer.singleShot(0, lambda: self._app_state.viewer_adapter.activate_layer(current_layer))
             self._refresh_create_layer_state()
             return
@@ -593,11 +609,7 @@ class ShapesAnnotation(QWidget):
         if not isinstance(binding, ShapesLayerBinding):
             return
 
-        active_layer = getattr(getattr(getattr(self._viewer, "layers", None), "selection", None), "active", None)
-        # napari may expose the active layer through a PublicOnlyProxy in
-        # plugin widgets; Spatiato bindings keep the real layer object.
-        active_layer = getattr(active_layer, "__wrapped__", active_layer)
-        if binding.layer is active_layer:
+        if binding.layer is self._app_state.viewer_adapter.get_active_layer():
             # Catch primary shapes loaded through the Viewer widget's "Load in
             # viewer" button. `ensure_shapes_loaded(...)` calls
             # `_add_layer_to_viewer(...)` before `register_shapes_layer(...)`.
@@ -639,35 +651,16 @@ class ShapesAnnotation(QWidget):
         self._refresh_create_layer_state()
         self._open_existing_annotation_layer()
 
-    def _on_viewer_layer_inserted(self, event: object) -> None:
-        """Notice Shapes layers created or imported through napari's own UI."""
-        layer = getattr(event, "value", None)
-        if not isinstance(layer, Shapes):
-            return
-
-        # This hook lets Annotation react when the user creates or imports a
-        # Shapes layer through napari itself (a native Shapes layer).
-        # Spatiato-managed insertions are filtered out by the deferred
-        # `layer_bindings.get_binding(layer)` check in
-        # `_maybe_adopt_native_shapes_layer(...)`.
-        # Spatiato-managed shapes paths in `ViewerAdapter` call
-        # `_add_layer_to_viewer(self._viewer, layer)` before
-        # `self.register_shapes_layer(...)`. `_add_layer_to_viewer(...)` emits
-        # this raw insertion event, but Annotation should not adopt layers that
-        # were added by the ViewerAdapter. `QTimer.singleShot(0, ...)` queues the
-        # callback for the end of the current Qt event-loop turn, giving Spatiato
-        # time to register its own binding before we decide whether this is still
-        # an unbound native napari layer.
-        QTimer.singleShot(0, lambda layer=layer: self._maybe_adopt_native_shapes_layer(layer))
-
     def _maybe_adopt_native_shapes_layer(self, layer: object) -> None:
+        """Adopt a 2D Shapes layer the user created or imported through napari, from `unbound_layer_inserted`.
+
+        The adapter reports the layer once napari has finished inserting it,
+        while it is in the viewer and has no binding, so adopting it may
+        replace it, and cancelling the adoption may remove it.
+        """
         if not isinstance(layer, Shapes):
             return
-        if not self._viewer_contains_layer(layer):
-            return
-        if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
-            return
-        if getattr(layer, "ndim", 2) != 2:
+        if layer.ndim != 2:
             return
 
         sdata = self._app_state.sdata
@@ -680,13 +673,11 @@ class ShapesAnnotation(QWidget):
         self.shapes_target_change_requested.emit(create_target)
         if current_layer is not None and self._annotation_layer is current_layer:
             self._remove_pending_native_shapes_layer(layer)
-            if self._viewer_contains_layer(current_layer):
-                # Native file imports are inserted before Annotation can
-                # ask whether to discard. If the user cancels, remove that
-                # pending import and defer reactivation of the
-                # kept dirty annotation layer until napari finishes the
-                # insertion/removal event handling.
-                QTimer.singleShot(0, lambda: self._app_state.viewer_adapter.activate_layer(current_layer))
+            if self._app_state.viewer_adapter.is_layer_loaded(current_layer):
+                # napari made the pending import active when it inserted it,
+                # and removing it leaves no layer active. Make the kept
+                # annotation layer active again.
+                self._app_state.viewer_adapter.activate_layer(current_layer)
             self._refresh_create_layer_state()
             return
         if self._annotation_context.shapes_target != create_target:
@@ -694,7 +685,7 @@ class ShapesAnnotation(QWidget):
             # accept target changes; leave the native napari layer untouched.
             return
 
-        if not self._viewer_contains_layer(layer):
+        if not self._app_state.viewer_adapter.is_layer_loaded(layer):
             return
         if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
             return
@@ -703,21 +694,17 @@ class ShapesAnnotation(QWidget):
         self._adopt_native_shapes_layer(layer, shapes_name=shapes_name, coordinate_system=coordinate_system)
 
     def _remove_pending_native_shapes_layer(self, layer: Shapes) -> None:
-        if not self._viewer_contains_layer(layer):
+        adapter = self._app_state.viewer_adapter
+        if not adapter.is_layer_loaded(layer):
             return
-        if self._app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None:
-            return
-
-        layers = getattr(self._viewer, "layers", None)
-        remove_layer = getattr(layers, "remove", None)
-        if not callable(remove_layer):
+        if adapter.layer_bindings.get_binding(layer) is not None:
             return
 
         # Removing the pending import is widget-owned cleanup after the user
         # cancels adoption, so suppress layer-removal/active-layer callbacks
         # that should not reset or switch the still-dirty annotation session.
         with self._suppress_widget_owned_layer_transition_callbacks():
-            remove_layer(layer)
+            adapter.remove_unbound_layer(layer)
 
     @contextmanager
     def _suppress_widget_owned_layer_transition_callbacks(self) -> Generator[None]:
@@ -739,15 +726,6 @@ class ShapesAnnotation(QWidget):
         finally:
             self._is_handling_widget_owned_registration = previous_registration_guard
 
-    def _viewer_contains_layer(self, layer: object) -> bool:
-        layers = getattr(self._viewer, "layers", None)
-        if layers is None:
-            return False
-        try:
-            return any(candidate is layer for candidate in layers)
-        except TypeError:
-            return False
-
     def _unique_new_shapes_name_for_native_layer(self, layer: Shapes) -> str:
         sdata = self._app_state.sdata
         if sdata is None:
@@ -758,12 +736,7 @@ class ShapesAnnotation(QWidget):
         except ValueError:
             base_name = _DEFAULT_NEW_SHAPES_NAME
 
-        shapes_name = base_name
-        suffix = 1
-        while spatialdata_element_name_exists(sdata, shapes_name):
-            shapes_name = f"{base_name}_{suffix}"
-            suffix += 1
-        return shapes_name
+        return _free_shapes_name(sdata, base_name)
 
     def _adopt_native_shapes_layer(self, layer: Shapes, *, shapes_name: str, coordinate_system: str) -> None:
         sdata = self._app_state.sdata
@@ -1214,9 +1187,9 @@ class ShapesAnnotation(QWidget):
         source_shapes_index_feature_name = previous_session.source_shapes_index_feature_name
         if previous_session.mode == "create_new":
             source_shapes_index_feature_name = DEFAULT_SHAPES_INDEX_NAME
-            # The typed create-new name has now been consumed by the saved
-            # element, so reset the hidden field before it is shown again.
-            self._clear_consumed_new_shapes_name()
+            # The saved element has consumed the create-new name, so reset the
+            # hidden field before it is shown again.
+            self._reset_consumed_new_shapes_name()
 
         # Bring the Spatiato registry back in sync with the just-saved
         # SpatialData element. The same live layer can now represent a
@@ -1245,29 +1218,34 @@ class ShapesAnnotation(QWidget):
         )
         self._annotation_clean_snapshot = _capture_annotation_layer_snapshot(layer)
 
-    def _clear_consumed_new_shapes_name(self) -> None:
+    def _reset_consumed_new_shapes_name(self) -> None:
+        # The next context the field shows in, with no edit session, fills in
+        # the next free name, also when the user had typed the saved one.
+        self._new_shapes_name_is_suggested = True
         with QSignalBlocker(self.name_edit):
             self.name_edit.clear()
 
-    def _on_viewer_layer_removed(self, event: object) -> None:
+    def _on_shapes_layers_changed(self) -> None:
+        """End the session when its layer has left the viewer, from `shapes_layers_changed`.
+
+        The adapter emits the signal after it has unregistered a removed
+        shapes layer. The signal carries no layer, so this checks whether the
+        annotation layer is still in the viewer.
+        """
         # Coordinate-system and shapes-target changes can remove the annotation
         # layer programmatically through `_discard_annotation_layer(...)` or
         # `_close_clean_annotation_session(...)`; those paths own cleanup, so
-        # ignore the layer-removal event they emit. A removal from napari's
-        # layer list, and the Viewer's removal of a primary shapes layer after
+        # ignore the signal their removal causes. A removal from napari's layer
+        # list, and the Viewer's removal of a primary shapes layer after
         # `confirm_primary_shapes_layer_removal(...)`, rely on this handler for
         # the cleanup.
         if self._is_handling_widget_owned_layer_transition:
             return
 
-        layer = getattr(event, "value", None)
-        if layer is not self._annotation_layer:
+        layer = self._annotation_layer
+        if layer is None or self._app_state.viewer_adapter.is_layer_loaded(layer):
             return
 
-        # The adapter also listens for layer removals, but callback order is not
-        # part of the contract. Unregister defensively in case the widget
-        # observes this event first.
-        self._app_state.viewer_adapter.unregister_layer(layer)
         self._clear_annotation_state()
         self.shapes_target_change_requested.emit(_ShapesAnnotationTarget.create_new())
         self._refresh_create_layer_state()
@@ -1335,6 +1313,12 @@ class ShapesAnnotation(QWidget):
                     coordinate_system=coordinate_system,
                 )
             )
+            self.create_layer_button.setEnabled(False)
+            self._refresh_save_shapes_state()
+            return
+
+        if not self.name_edit.text().strip():
+            self._apply_status_card_spec(build_annotation_shapes_name_missing_card_spec())
             self.create_layer_button.setEnabled(False)
             self._refresh_save_shapes_state()
             return
@@ -1558,11 +1542,7 @@ class ShapesAnnotation(QWidget):
         if not self._annotation_layer_binding_matches():
             return False
 
-        active_layer = self._viewer.layers.selection.active
-        # napari may expose the active layer through a PublicOnlyProxy in
-        # plugin widgets; compare against the underlying layer when present.
-        active_layer = getattr(active_layer, "__wrapped__", active_layer)
-        return active_layer is layer
+        return self._app_state.viewer_adapter.get_active_layer() is layer
 
     def _apply_status_card_spec(self, spec: _ShapesAnnotationStatusCardSpec | None) -> None:
         if spec is None:
@@ -1693,7 +1673,7 @@ class ShapesAnnotation(QWidget):
 
         Unlike ``try_close_edit_session()``, this changes no state, also when
         the user accepts: the Viewer removes the layer afterwards, and
-        ``_on_viewer_layer_removed()`` then ends the session. Closing the
+        ``_on_shapes_layers_changed()`` then ends the session. Closing the
         session here first would make that handler ignore the removal and
         leave the removed element as the target.
         """
@@ -1768,3 +1748,13 @@ class ShapesAnnotation(QWidget):
             self._annotation_context.shapes_target is not None
             and self._annotation_context.shapes_target.mode == "create_new"
         )
+
+
+def _free_shapes_name(sdata: SpatialData, base_name: str) -> str:
+    """Return `base_name`, or else `base_name` with the first number suffix that no element of `sdata` has."""
+    shapes_name = base_name
+    suffix = 1
+    while spatialdata_element_name_exists(sdata, shapes_name):
+        shapes_name = f"{base_name}_{suffix}"
+        suffix += 1
+    return shapes_name

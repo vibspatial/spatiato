@@ -4,6 +4,8 @@ from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
+from _choice_input import choose
+from _napari_fakes import ActiveLayerSelection, EventEmitter
 
 import spatiato._app_state as app_state_module
 import spatiato._interactive as interactive_module
@@ -28,31 +30,15 @@ from spatiato.widgets.object_classification.widget import ObjectClassificationWi
 from spatiato.widgets.viewer.widget import ViewerWidget
 
 
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
 class DummyLayers(list):
     def __init__(self) -> None:
         super().__init__()
-        self.selection = SimpleNamespace(active=None, select_only=self._select_only)
+        self.selection = ActiveLayerSelection()
         self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
+            inserted=EventEmitter(),
+            removed=EventEmitter(),
+            reordered=EventEmitter(),
         )
-
-    def _select_only(self, layer: object) -> None:
-        self.selection.active = layer
 
 
 class DummyWindow:
@@ -773,23 +759,23 @@ def test_shared_viewer_and_object_widgets_keep_previous_coordinate_system_when_r
         app_state.set_sdata(first_sdata)
 
     assert app_state.coordinate_system == "global"
-    assert viewer_widget.coordinate_system_combo.currentText() == "global"
-    assert object_widget.coordinate_system_combo.currentText() == "global"
+    assert viewer_widget.coordinate_system_input.value() == "global"
+    assert object_widget.coordinate_system_input.value() == "global"
 
     with qtbot.waitSignal(app_state.coordinate_system_changed):
-        viewer_widget.coordinate_system_combo.setCurrentIndex(1)
+        choose(viewer_widget.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "local"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
 
     with qtbot.waitSignal(app_state.sdata_changed):
         app_state.set_sdata(second_sdata, discard_current=True)
 
     assert app_state.sdata is second_sdata
     assert app_state.coordinate_system == "local"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
 
 
 def test_shared_coordinate_participant_rejection_restores_initiating_widget_selectors(qtbot, monkeypatch) -> None:
@@ -808,17 +794,17 @@ def test_shared_coordinate_participant_rejection_restores_initiating_widget_sele
     participant = DummyCoordinateSystemChangeParticipant(lambda request: requests.append(request) or False)
     app_state.register_coordinate_system_change_participant(participant)
 
-    viewer_widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(viewer_widget.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "global"
-    assert viewer_widget.coordinate_system_combo.currentText() == "global"
-    assert object_widget.coordinate_system_combo.currentText() == "global"
+    assert viewer_widget.coordinate_system_input.value() == "global"
+    assert object_widget.coordinate_system_input.value() == "global"
 
-    object_widget.coordinate_system_combo.setCurrentIndex(1)
+    choose(object_widget.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "global"
-    assert viewer_widget.coordinate_system_combo.currentText() == "global"
-    assert object_widget.coordinate_system_combo.currentText() == "global"
+    assert viewer_widget.coordinate_system_input.value() == "global"
+    assert object_widget.coordinate_system_input.value() == "global"
     assert [request.source for request in requests] == ["viewer_widget", "object_classification_widget"]
 
 
@@ -848,26 +834,26 @@ def test_shared_viewer_and_object_widgets_select_first_coordinate_system_when_pr
         app_state.set_sdata(first_sdata)
 
     assert app_state.coordinate_system == "local"
-    assert viewer_widget.coordinate_system_combo.currentText() == "local"
-    assert object_widget.coordinate_system_combo.currentText() == "local"
+    assert viewer_widget.coordinate_system_input.value() == "local"
+    assert object_widget.coordinate_system_input.value() == "local"
 
     with qtbot.waitSignal(app_state.sdata_changed):
         app_state.set_sdata(second_sdata, discard_current=True)
 
     assert app_state.sdata is second_sdata
     assert app_state.coordinate_system == "alpha"
-    assert viewer_widget.coordinate_system_combo.currentText() == "alpha"
-    assert object_widget.coordinate_system_combo.currentText() == "alpha"
+    assert viewer_widget.coordinate_system_input.value() == "alpha"
+    assert object_widget.coordinate_system_input.value() == "alpha"
 
     with qtbot.waitSignal(app_state.sdata_changed):
         app_state.clear_sdata(discard_current=True)
 
     assert app_state.sdata is None
     assert app_state.coordinate_system is None
-    assert viewer_widget.coordinate_system_combo.count() == 0
-    assert object_widget.coordinate_system_combo.count() == 0
-    assert viewer_widget.coordinate_system_combo.currentIndex() == -1
-    assert object_widget.coordinate_system_combo.currentIndex() == -1
+    assert viewer_widget.coordinate_system_input.choices() == ()
+    assert object_widget.coordinate_system_input.choices() == ()
+    assert viewer_widget.coordinate_system_input.value() is None
+    assert object_widget.coordinate_system_input.value() is None
 
 
 def test_interactive_headless_sets_sdata_without_running_event_loop(monkeypatch, sdata_blobs) -> None:

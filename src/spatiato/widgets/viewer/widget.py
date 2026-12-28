@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import pandas as pd
 from harpy.io import read_zarr
 from pandas.api.types import is_bool_dtype, is_numeric_dtype, is_object_dtype, is_string_dtype
-from qtpy.QtCore import QSignalBlocker, Qt, QTimer
+from qtpy.QtCore import Qt, QTimer
 from qtpy.QtWidgets import (
     QFileDialog,
     QFormLayout,
@@ -43,27 +43,28 @@ from spatiato.core.spatialdata import (
     get_spatialdata_points_options_for_coordinate_system_from_sdata,
     get_spatialdata_shapes_options_for_coordinate_system_from_sdata,
 )
-from spatiato.viewer.adapter import ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
+from spatiato.viewer.adapter import BaseLayerBinding, ImageLayerBinding, LabelsLayerBinding, ShapesLayerBinding
 from spatiato.viewer.points_styling import PointsLoadResult
-from spatiato.widgets.image_layer_row import (
+from spatiato.widgets.common.icons import create_header_logo
+from spatiato.widgets.common.image_layer_row import (
     _normalized_color_or_none,
     _solid_color_from_layer,
 )
-from spatiato.widgets.shared_styles import (
-    ACTION_BUTTON_STYLESHEET,
-    WIDGET_MIN_WIDTH,
-    CompactComboBox,
-    StatusCardKind,
-    apply_scroll_content_surface,
-    apply_widget_surface,
-    create_form_label,
-    create_header_logo,
-    format_feedback_identifier,
-    set_status_card,
-)
+from spatiato.widgets.common.inputs import SearchableChoiceInput
+from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
+from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
+from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
+from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET
+from spatiato.widgets.common.text import format_feedback_identifier
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.spatialdata_replacement_dialog import confirm_spatialdata_replacement
 from spatiato.widgets.viewer._table_color_sources import LinkedTableColorSources
-from spatiato.widgets.viewer.disclosure import _CollapsibleSectionWidget, _DisclosureElementWidget
+from spatiato.widgets.viewer.disclosure import (
+    _CollapsibleSectionWidget,
+    _DisclosureElementList,
+    _DisclosureElementWidget,
+)
 from spatiato.widgets.viewer.image_widget import _ImageCardWidget
 from spatiato.widgets.viewer.labels_widget import _LabelsCardWidget
 from spatiato.widgets.viewer.points_controller import PointsController, PointsLoadRequest, PointsValueSource
@@ -81,10 +82,7 @@ from spatiato.widgets.viewer.status_card import (
     build_viewer_feedback_card_spec,
 )
 from spatiato.widgets.viewer.styled_layer_list import StyledLayerBinding, StyleSpec
-from spatiato.widgets.viewer.styles import (
-    EMPTY_STATE_STYLESHEET,
-    INPUT_CONTROL_STYLESHEET,
-)
+from spatiato.widgets.viewer.styles import EMPTY_STATE_STYLESHEET
 from spatiato.widgets.viewer.tiled_points_controller import TiledPointsController
 
 if TYPE_CHECKING:
@@ -126,9 +124,8 @@ class ViewerWidget(QWidget):
     ) -> None:
         super().__init__()
         self.setObjectName("viewer_widget")
-        apply_widget_surface(self)
+        apply_widget_root_style(self)
         self.setMinimumWidth(WIDGET_MIN_WIDTH)
-        self._viewer = napari_viewer
         self._app_state = get_or_create_app_state(napari_viewer)
         self._experimental_tiled_points = _experimental_tiled_points_enabled(experimental_tiled_points)
         if self._experimental_tiled_points:
@@ -176,6 +173,7 @@ class ViewerWidget(QWidget):
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
+        reserve_scroll_bar_space(self.scroll_area)
 
         self.scroll_content = QWidget()
         self.scroll_content.setObjectName("viewer_widget_scroll_content")
@@ -206,14 +204,15 @@ class ViewerWidget(QWidget):
 
         selector_layout = QFormLayout()
         selector_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # Stretch the fields on every platform: macOS's default keeps them at their size hint.
+        selector_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         selector_layout.setHorizontalSpacing(12)
         selector_layout.setVerticalSpacing(10)
 
-        self.coordinate_system_combo = CompactComboBox()
-        self.coordinate_system_combo.setObjectName("viewer_widget_coordinate_system_combo")
-        self.coordinate_system_combo.currentIndexChanged.connect(self._on_coordinate_system_changed)
-        self.coordinate_system_combo.setStyleSheet(INPUT_CONTROL_STYLESHEET)
-        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_combo)
+        self.coordinate_system_input = SearchableChoiceInput(placeholder_text="Search coordinate systems")
+        self.coordinate_system_input.setObjectName("viewer_widget_coordinate_system_input")
+        self.coordinate_system_input.value_changed.connect(self._on_coordinate_system_changed)
+        selector_layout.addRow(create_form_label("Coordinate system"), self.coordinate_system_input)
 
         self.global_action_feedback_label = QLabel("")
         self.global_action_feedback_label.setObjectName("viewer_widget_action_feedback")
@@ -225,11 +224,8 @@ class ViewerWidget(QWidget):
         self.images_empty_label.setWordWrap(True)
         self.images_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.images_section = QWidget()
-        self.images_section.setObjectName("viewer_widget_images_section")
-        self.images_section_layout = QVBoxLayout(self.images_section)
-        self.images_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.images_section_layout.setSpacing(8)
+        self.images_section = _DisclosureElementList(object_name="viewer_widget_images_section")
+        self.images_section_layout = self.images_section.rows_layout
         self.images_group = _CollapsibleSectionWidget(
             title="Images",
             object_name="viewer_widget_images_group",
@@ -246,11 +242,8 @@ class ViewerWidget(QWidget):
         self.labels_empty_label.setWordWrap(True)
         self.labels_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.labels_section = QWidget()
-        self.labels_section.setObjectName("viewer_widget_labels_section")
-        self.labels_section_layout = QVBoxLayout(self.labels_section)
-        self.labels_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.labels_section_layout.setSpacing(8)
+        self.labels_section = _DisclosureElementList(object_name="viewer_widget_labels_section")
+        self.labels_section_layout = self.labels_section.rows_layout
         self.labels_group = _CollapsibleSectionWidget(
             title="Labels",
             object_name="viewer_widget_labels_group",
@@ -267,11 +260,8 @@ class ViewerWidget(QWidget):
         self.shapes_empty_label.setWordWrap(True)
         self.shapes_empty_label.setStyleSheet(EMPTY_STATE_STYLESHEET)
 
-        self.shapes_section = QWidget()
-        self.shapes_section.setObjectName("viewer_widget_shapes_section")
-        self.shapes_section_layout = QVBoxLayout(self.shapes_section)
-        self.shapes_section_layout.setContentsMargins(0, 0, 0, 0)
-        self.shapes_section_layout.setSpacing(8)
+        self.shapes_section = _DisclosureElementList(object_name="viewer_widget_shapes_section")
+        self.shapes_section_layout = self.shapes_section.rows_layout
         self.shapes_group = _CollapsibleSectionWidget(
             title="Shapes",
             object_name="viewer_widget_shapes_group",
@@ -309,10 +299,15 @@ class ViewerWidget(QWidget):
         self.content_layout.addWidget(self.summary_label)
         self.content_layout.addLayout(selector_layout)
         self.content_layout.addWidget(self.global_action_feedback_label)
-        self.content_layout.addWidget(self.images_group)
-        self.content_layout.addWidget(self.labels_group)
-        self.content_layout.addWidget(self.shapes_group)
-        self.content_layout.addWidget(self.points_group)
+        # The sections sit closer together than the rest of the content.
+        sections_layout = QVBoxLayout()
+        sections_layout.setContentsMargins(0, 0, 0, 0)
+        sections_layout.setSpacing(6)
+        sections_layout.addWidget(self.images_group)
+        sections_layout.addWidget(self.labels_group)
+        sections_layout.addWidget(self.shapes_group)
+        sections_layout.addWidget(self.points_group)
+        self.content_layout.addLayout(sections_layout)
         self.content_layout.addStretch(1)
 
         self.scroll_area.setWidget(self.scroll_content)
@@ -332,6 +327,9 @@ class ViewerWidget(QWidget):
         self._app_state.viewer_adapter.image_layers_changed.connect(self._on_image_layers_changed)
         self._app_state.viewer_adapter.labels_layers_changed.connect(self._on_labels_layers_changed)
         self._app_state.viewer_adapter.shapes_layers_changed.connect(self._on_shapes_layers_changed)
+        # The cards highlight the row of napari's active layer, whether a row
+        # click or napari's layer list made it active.
+        self._app_state.viewer_adapter.active_layer_changed.connect(self._on_active_layer_changed)
         self.refresh_from_sdata(self._app_state.sdata)
 
     def closeEvent(self, event: Any) -> None:
@@ -384,34 +382,30 @@ class ViewerWidget(QWidget):
         """Refresh the widget when the shared loaded `SpatialData` changes."""
         self.refresh_from_sdata(sdata)
 
-    def _on_coordinate_system_changed(self, index: int) -> None:
+    def _on_coordinate_system_changed(self, coordinate_system: str) -> None:
         """Publish explicit user coordinate-system changes to shared app state."""
-        coordinate_system = self.coordinate_system_combo.itemData(index)
-        changed = self._app_state.set_coordinate_system(
-            coordinate_system if isinstance(coordinate_system, str) else None,
-            source="viewer_widget",
-        )
+        changed = self._app_state.set_coordinate_system(coordinate_system, source="viewer_widget")
         # changed is True
         #     → app state emits coordinate_system_changed
         #     → the shared event handler synchronizes all widgets
         #
         # changed is False
         #     → no event is emitted
-        #     → this initiating widget must restore its own combo
+        #     → this initiating widget must restore its own input
         if not changed:
-            self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+            self.coordinate_system_input.set_value(self._app_state.coordinate_system)
 
     def _on_app_state_coordinate_system_changed(self, event: CoordinateSystemChangedEvent) -> None:
-        """Refresh the combo and cards when the shared coordinate system changes.
+        """Refresh the coordinate system input and cards when the shared coordinate system changes.
 
         A change made by `set_sdata(...)` only clears the action feedback:
         `sdata_changed` follows it, and `refresh_from_sdata(...)` then
-        refreshes the combo and the cards once, for the new SpatialData object.
+        refreshes the input and the cards once, for the new SpatialData object.
         """
         self._clear_action_feedback()
         if event.source == SET_SDATA_COORDINATE_SYSTEM_SOURCE:
             return
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        self.coordinate_system_input.set_value(self._app_state.coordinate_system)
         self._refresh_coordinate_system_content()
 
     def _on_table_state_changed(self, event: object) -> None:
@@ -689,30 +683,24 @@ class ViewerWidget(QWidget):
 
     def refresh_from_sdata(self, sdata: SpatialData | None) -> None:
         """Refresh the viewer widget from the currently loaded `SpatialData`."""
-        with QSignalBlocker(self.coordinate_system_combo):
-            self.coordinate_system_combo.clear()
+        if sdata is None:
+            self.coordinate_system_input.set_choices((), value=None)
+            self.coordinate_system_input.setEnabled(False)
+            self.empty_state_label.show()
+            set_status_card(
+                self.summary_label,
+                title="No SpatialData Loaded",
+                lines=["No SpatialData loaded."],
+                kind="info",
+            )
+            self._clear_cards()
+            self._update_section_empty_states([], [], [], [])
+            return
 
-            if sdata is None:
-                self.empty_state_label.show()
-                set_status_card(
-                    self.summary_label,
-                    title="No SpatialData Loaded",
-                    lines=["No SpatialData loaded."],
-                    kind="info",
-                )
-                self.coordinate_system_combo.setEnabled(False)
-                self._clear_cards()
-                self._update_section_empty_states([], [], [], [])
-                return
-
-            coordinate_systems = get_coordinate_system_names_from_sdata(sdata)
-            for coordinate_system in coordinate_systems:
-                self.coordinate_system_combo.addItem(coordinate_system, coordinate_system)
-
-            self.empty_state_label.hide()
-            self.coordinate_system_combo.setEnabled(bool(coordinate_systems))
-
-        self._sync_coordinate_system_combo_selection(self._app_state.coordinate_system)
+        coordinate_systems = get_coordinate_system_names_from_sdata(sdata)
+        self.coordinate_system_input.set_choices(coordinate_systems, value=self._app_state.coordinate_system)
+        self.coordinate_system_input.setEnabled(bool(coordinate_systems))
+        self.empty_state_label.hide()
         self._refresh_coordinate_system_content()
 
     def _refresh_coordinate_system_content(self) -> None:
@@ -879,6 +867,8 @@ class ViewerWidget(QWidget):
             card.stack_remove_requested.connect(self._remove_image_stack_layer)
             card.stack_visibility_requested.connect(self._change_image_stack_visibility)
             card.stack_color_requested.connect(self._change_image_stack_color)
+            card.layer_activation_requested.connect(self._activate_card_layer)
+            card.set_active_layer(self._app_state.viewer_adapter.get_active_layer())
             row = _DisclosureElementWidget(
                 title=image_name,
                 object_name=f"viewer_widget_image_row_{image_name}",
@@ -956,7 +946,7 @@ class ViewerWidget(QWidget):
             )
 
     def _connect_card(self, card: _LabelsCardWidget | _ShapesCardWidget) -> None:
-        """Connect the intent signals of a labels or shapes card to their handlers.
+        """Connect the intent signals of a labels or shapes card to their handlers, and pass it the active layer.
 
         The handlers serve both card types, except the Fill handler, which only
         a shapes card has a signal for.
@@ -968,8 +958,10 @@ class ViewerWidget(QWidget):
         card.styled_source_remove_requested.connect(self._remove_styled_source)
         card.styled_sources_remove_all_requested.connect(self._remove_all_styled_sources)
         card.styled_source_visibility_requested.connect(self._change_styled_visibility)
+        card.layer_activation_requested.connect(self._activate_card_layer)
         if isinstance(card, _ShapesCardWidget):
             card.styled_source_fill_requested.connect(self._change_styled_shapes_fill)
+        card.set_active_layer(self._app_state.viewer_adapter.get_active_layer())
 
     def _rebuild_shapes_cards(
         self,
@@ -1236,6 +1228,24 @@ class ViewerWidget(QWidget):
             element_name=labels_name,
             coordinate_system=coordinate_system,
         )
+
+    def _on_active_layer_changed(self, active_layer: napari.layers.Layer | None) -> None:
+        """Highlight the row of napari's new active layer in every card."""
+        for card in (*self._image_cards, *self._labels_cards, *self._shape_cards):
+            card.set_active_layer(active_layer)
+
+    def _activate_card_layer(self, binding: BaseLayerBinding) -> None:
+        """Make the layer of a clicked row napari's active layer.
+
+        The card has checked that the row still holds `binding`. The click is
+        ignored when the binding is no longer registered for its layer, for
+        example because the layer was removed and the card's refresh is still
+        to come. napari's active-layer event then highlights the row.
+        """
+        adapter = self._app_state.viewer_adapter
+        if adapter.layer_bindings.get_binding(binding.layer) is not binding:
+            return
+        adapter.activate_layer(binding.layer)
 
     def _find_card(self, element_name: str) -> _LabelsCardWidget | _ShapesCardWidget | None:
         """Return the labels or shapes card of `element_name`.
@@ -2380,15 +2390,6 @@ class ViewerWidget(QWidget):
 
     def _clear_action_feedback(self) -> None:
         self._apply_status_card_spec(self.global_action_feedback_label, None)
-
-    def _sync_coordinate_system_combo_selection(self, coordinate_system: str | None) -> None:
-        with QSignalBlocker(self.coordinate_system_combo):
-            if coordinate_system is None:
-                self.coordinate_system_combo.setCurrentIndex(-1)
-                return
-
-            index = self.coordinate_system_combo.findData(coordinate_system)
-            self.coordinate_system_combo.setCurrentIndex(index)
 
 
 def _get_linked_tables(

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from html import unescape
-from types import SimpleNamespace
 
 import numpy as np
+from _choice_input import choose
+from _napari_fakes import NonActivatingDummyViewer, ProxyActiveAutoActivatingDummyViewer
 from napari.layers import Shapes
-from qtpy.QtWidgets import QComboBox, QLabel
+from qtpy.QtCore import QPoint
+from qtpy.QtWidgets import QLabel, QWidget
 from spatialdata import SpatialData
 
 import spatiato._app_state as app_state_module
@@ -16,102 +17,13 @@ import spatiato.widgets.spatial_query.widget as spatial_query_widget_module
 from spatiato._app_state import get_or_create_app_state
 from spatiato.widgets.annotation.models import AnnotationContext
 from spatiato.widgets.annotation.widget import AnnotationWidget
+from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.shapes_annotation.widget import ShapesAnnotation
 
 _SPACE_PAN_TIP_TEXT = (
     "Tip: while drawing in polygon, path, polyline or lasso mode, hold Space and drag to pan without ending the shape."
 )
-
-
-class DummyEventEmitter:
-    def __init__(self) -> None:
-        self._callbacks: list[Callable[[object], None]] = []
-
-    def connect(self, callback: Callable[[object], None]) -> None:
-        self._callbacks.append(callback)
-
-    def emit(self, value: object | None = None) -> None:
-        event = SimpleNamespace(value=value)
-        for callback in list(self._callbacks):
-            callback(event)
-
-
-class DummySelection:
-    def __init__(self) -> None:
-        self.events = SimpleNamespace(active=DummyEventEmitter())
-        self._active: object | None = None
-
-    @property
-    def active(self) -> object | None:
-        return self._active
-
-    @active.setter
-    def active(self, layer: object | None) -> None:
-        self._active = layer
-        self.events.active.emit(layer)
-
-    def select_only(self, layer: object) -> None:
-        self.active = layer
-
-
-class ProxyActiveDummySelection(DummySelection):
-    @DummySelection.active.setter
-    def active(self, layer: object | None) -> None:
-        self._active = None if layer is None else SimpleNamespace(__wrapped__=layer)
-        self.events.active.emit(layer)
-
-
-class DummyLayers(list):
-    def __init__(self, *, selection: DummySelection | None = None) -> None:
-        super().__init__()
-        self.selection = DummySelection() if selection is None else selection
-        self.events = SimpleNamespace(
-            inserted=DummyEventEmitter(),
-            removed=DummyEventEmitter(),
-            reordered=DummyEventEmitter(),
-        )
-
-    def remove(self, layer: object) -> None:
-        super().remove(layer)
-        self.events.removed.emit(layer)
-
-
-class DummyViewer:
-    def __init__(self) -> None:
-        self.layers = DummyLayers()
-
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        return layer
-
-
-class AutoActivatingDummyViewer(DummyViewer):
-    def add_layer(self, layer: object) -> object:
-        self.layers.append(layer)
-        self.layers.events.inserted.emit(layer)
-        self.layers.selection.active = layer
-        return layer
-
-
-class ProxyActiveAutoActivatingDummyViewer(AutoActivatingDummyViewer):
-    def __init__(self) -> None:
-        self.layers = DummyLayers(selection=ProxyActiveDummySelection())
-
-
-def _combo_texts(combo: QComboBox) -> list[str]:
-    return [combo.itemText(index) for index in range(combo.count())]
-
-
-def _combo_data(combo: QComboBox) -> list[object]:
-    return [combo.itemData(index) for index in range(combo.count())]
-
-
-def _combo_index_for_text(combo: QComboBox, text: str) -> int:
-    for index in range(combo.count()):
-        if combo.itemText(index) == text:
-            return index
-    return -1
 
 
 def _status_text(widget: ShapesAnnotation) -> str:
@@ -140,7 +52,7 @@ def _patch_coordinate_system_names(monkeypatch, coordinate_systems: list[str]) -
     )
 
 
-def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None) -> ShapesAnnotation:
+def _create_embedded_shapes_annotation(qtbot, viewer: NonActivatingDummyViewer | None = None) -> ShapesAnnotation:
     parent = AnnotationWidget(viewer)
     qtbot.addWidget(parent)
     child = parent.shapes_annotation
@@ -150,7 +62,7 @@ def _create_embedded_shapes_annotation(qtbot, viewer: DummyViewer | None = None)
     return child
 
 
-def _create_ready_annotation_widget(qtbot, viewer: DummyViewer, sdata: SpatialData) -> ShapesAnnotation:
+def _create_ready_annotation_widget(qtbot, viewer: NonActivatingDummyViewer, sdata: SpatialData) -> ShapesAnnotation:
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -183,6 +95,8 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     qtbot.addWidget(parent)
     widget = parent.shapes_annotation
 
+    # The page keeps one width whether or not it scrolls.
+    assert parent.scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert widget.app_state.sdata is None
     assert widget.selected_spatialdata is None
     assert widget.selected_coordinate_system is None
@@ -191,12 +105,14 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert header_logo is not None
     pixmap = header_logo.pixmap()
     assert (pixmap is not None and not pixmap.isNull()) or header_logo.text() == "spatiato"
-    assert parent.coordinate_system_combo.minimumWidth() == widget.name_edit.minimumWidth()
-    assert parent.coordinate_system_combo.count() == 0
-    assert parent.coordinate_system_combo.isEnabled() is False
-    assert parent.shapes_combo.count() == 0
-    assert parent.shapes_combo.isEnabled() is False
+    assert parent.coordinate_system_input.minimumWidth() == widget.name_edit.minimumWidth()
+    assert parent.coordinate_system_input.choices() == ()
+    assert parent.coordinate_system_input.isEnabled() is False
+    assert parent.shapes_input.choices() == ()
+    assert parent.shapes_input.isEnabled() is False
     assert parent.content_layout.indexOf(parent.shapes_annotation) < parent.content_layout.indexOf(parent.spatial_query)
+    assert parent.shapes_section_heading.text() == "Draw shapes"
+    assert parent.spatial_query_section_heading.text() == "Annotate objects in shapes"
     assert parent.spatial_query.annotation_context is parent.annotation_context
     assert parent.spatial_query.run_button.isEnabled() is False
     assert widget.create_layer_button.isEnabled() is False
@@ -210,9 +126,72 @@ def test_annotation_widget_starts_inactive_without_spatialdata(qtbot) -> None:
     assert "No SpatialData Loaded" in _status_text(widget)
 
 
+def _tops(parent: AnnotationWidget, *widgets: QWidget) -> list[int]:
+    return [widget.mapTo(parent.scroll_content, QPoint(0, 0)).y() for widget in widgets]
+
+
+def _field_x(parent: AnnotationWidget) -> set[int]:
+    spatial_query = parent.spatial_query
+    fields = [
+        parent.coordinate_system_input,
+        parent.shapes_input,
+        parent.shapes_annotation.name_edit,
+        spatial_query.labels_input,
+        spatial_query.table_input,
+        spatial_query.column_mode_combo,
+        spatial_query.existing_column_input,
+        spatial_query.new_column_edit,
+        spatial_query.annotation_action_combo,
+    ]
+    return {field.mapTo(parent.scroll_content, QPoint(0, 0)).x() for field in fields if field.isVisible()}
+
+
+def test_annotation_widget_has_a_section_per_tool_below_the_coordinate_system(qtbot) -> None:
+    parent = AnnotationWidget()
+    qtbot.addWidget(parent)
+    parent.resize(WIDGET_MIN_WIDTH, 1600)
+    with qtbot.waitExposed(parent):
+        parent.show()
+
+    tops = _tops(
+        parent,
+        parent.coordinate_system_input,
+        parent.shapes_section_heading,
+        parent.shapes_input,
+        parent.shapes_annotation,
+        parent.spatial_query_section_heading,
+        parent.spatial_query,
+    )
+
+    assert tops == sorted(tops)
+    assert len(set(tops)) == len(tops)
+
+
+def test_annotation_widget_starts_the_fields_of_its_three_forms_at_one_x(qtbot, sdata_blobs: SpatialData) -> None:
+    viewer = NonActivatingDummyViewer()
+    get_or_create_app_state(viewer).set_sdata(sdata_blobs)
+    parent = AnnotationWidget(viewer)
+    qtbot.addWidget(parent)
+    parent.resize(WIDGET_MIN_WIDTH, 1600)
+    with qtbot.waitExposed(parent):
+        parent.show()
+    spatial_query = parent.spatial_query
+    choose(spatial_query.labels_input, "blobs_labels")
+    assert spatial_query.selected_column_mode == "new"
+
+    qtbot.waitUntil(lambda: len(_field_x(parent)) == 1)
+    (field_x,) = _field_x(parent)
+
+    # "Existing column" replaces "New column name", a longer label: the fields stay where they are.
+    spatial_query.column_mode_combo.setCurrentIndex(spatial_query.column_mode_combo.findData("existing"))
+
+    qtbot.waitUntil(lambda: spatial_query.existing_column_input.isVisible())
+    assert _field_x(parent) == {field_x}
+
+
 def test_annotation_widget_destruction_unregisters_its_participants(qtbot) -> None:
     """Ensure Qt destruction cannot leave a stale parent-owned participant."""
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     widget = AnnotationWidget(viewer)
 
@@ -232,21 +211,22 @@ def test_annotation_widget_refreshes_when_shared_sdata_changes(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     app_state.set_sdata(sdata_blobs)
 
     assert widget.selected_spatialdata is sdata_blobs
-    assert _combo_texts(widget._test_parent.coordinate_system_combo) == ["global"]
-    assert _combo_data(widget._test_parent.coordinate_system_combo) == ["global"]
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.choices() == ("global",)
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert widget.selected_coordinate_system == "global"
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert widget.name_edit.isEnabled() is True
-    assert widget.create_layer_button.isEnabled() is False
+    # A free name is filled in, so the new shapes are ready to create.
+    assert widget.name_edit.text() == "new_shapes"
+    assert widget.create_layer_button.isEnabled() is True
     assert widget.save_shapes_button.isEnabled() is False
-    assert "Shapes element name must not be empty" in _status_text(widget)
+    assert 'Create shapes layer "new_shapes"' in _status_text(widget)
     assert widget._test_parent.spatial_query.selected_spatialdata is sdata_blobs
     assert widget._test_parent.spatial_query.selected_coordinate_system == "global"
 
@@ -266,7 +246,7 @@ def test_annotation_widget_shapes_context_updates_reuse_spatial_query_centers_st
         return real_status(*args, **kwargs)
 
     monkeypatch.setattr(spatial_query_widget_module, "canonical_centers_status", record_inspection)
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     parent = AnnotationWidget(viewer)
@@ -277,9 +257,7 @@ def test_annotation_widget_shapes_context_updates_reuse_spatial_query_centers_st
     assert inspection_count == 0
     assert spatial_query.selected_labels_name is None
 
-    labels_index = spatial_query.labels_combo.findData("blobs_labels")
-    assert labels_index >= 0
-    spatial_query.labels_combo.setCurrentIndex(labels_index)
+    choose(spatial_query.labels_input, "blobs_labels")
     spatial_query.new_column_edit.setText("reviewed_annotation")
     spatial_query.annotation_value_edit.setText("tumor")
 
@@ -288,7 +266,7 @@ def test_annotation_widget_shapes_context_updates_reuse_spatial_query_centers_st
     selected_labels_name = spatial_query.selected_labels_name
     selected_table_name = spatial_query.selected_table_name
 
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_polygons"))
+    choose(parent.shapes_input, "blobs_polygons")
 
     assert inspection_count == 1
     assert spatial_query.centers_status is centers_status
@@ -315,19 +293,19 @@ def test_annotation_widget_spatial_query_labels_activation_preserves_shapes_sess
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     parent = AnnotationWidget(viewer)
     qtbot.addWidget(parent)
-    parent.shapes_combo.setCurrentIndex(_combo_index_for_text(parent.shapes_combo, "blobs_polygons"))
+    choose(parent.shapes_input, "blobs_polygons")
     annotation_layer = parent.shapes_annotation._annotation_layer
     annotation_session = parent.shapes_annotation._annotation_session
     assert annotation_layer is not None
     assert annotation_session is not None
-    assert parent.spatial_query.labels_combo.count() > 1
+    assert len(parent.spatial_query.labels_input.choices()) > 1
 
-    parent.spatial_query.labels_combo.setCurrentIndex(1)
+    choose(parent.spatial_query.labels_input, parent.spatial_query.labels_input.choices()[1])
 
     assert parent.shapes_annotation._annotation_layer is annotation_layer
     assert parent.shapes_annotation._annotation_session is annotation_session
@@ -339,15 +317,13 @@ def test_annotation_widget_shapes_selector_auto_opens_existing_target(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     existing_shapes_name = "blobs_polygons"
 
-    index = _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    assert index >= 0
-    widget._test_parent.shapes_combo.setCurrentIndex(index)
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
 
     assert len(viewer.layers) == 1
     assert (
@@ -370,14 +346,12 @@ def test_annotation_widget_shapes_selector_defaults_back_to_create_when_existing
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     existing_shapes_name = next(iter(sdata_blobs.shapes))
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
 
     sdata_blobs.shapes.pop(existing_shapes_name)
     widget._test_parent.refresh_from_sdata(sdata_blobs)
@@ -385,7 +359,7 @@ def test_annotation_widget_shapes_selector_defaults_back_to_create_when_existing
     assert (
         widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
     )
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert widget.name_edit.isHidden() is False
 
 
@@ -395,14 +369,12 @@ def test_annotation_widget_coordinate_change_updates_app_state_and_clears_spatia
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     spatial_query = widget._test_parent.spatial_query
-    labels_index = spatial_query.labels_combo.findData("blobs_labels")
-    assert labels_index >= 0
-    spatial_query.labels_combo.setCurrentIndex(labels_index)
+    choose(spatial_query.labels_input, "blobs_labels")
     selected_layer = app_state.viewer_adapter.get_loaded_primary_labels_layer(
         sdata_blobs,
         "blobs_labels",
@@ -411,7 +383,7 @@ def test_annotation_widget_coordinate_change_updates_app_state_and_clears_spatia
     assert selected_layer is not None
     assert spatial_query.centers_status is not None
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert app_state.coordinate_system == "local"
     assert widget.selected_coordinate_system == "local"
@@ -428,13 +400,13 @@ def test_annotation_widget_external_coordinate_system_change_updates_selector(
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     app_state.set_coordinate_system("local", source="viewer_widget")
 
-    assert widget._test_parent.coordinate_system_combo.currentText() == "local"
+    assert widget._test_parent.coordinate_system_input.value() == "local"
     assert widget.selected_coordinate_system == "local"
 
 
@@ -442,14 +414,14 @@ def test_annotation_widget_disables_create_when_coordinate_system_is_cleared(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
     widget.name_edit.setText("new_regions")
     app_state.clear_coordinate_system(source="test")
 
-    assert widget._test_parent.coordinate_system_combo.currentIndex() == -1
+    assert widget._test_parent.coordinate_system_input.value() is None
     assert widget.selected_coordinate_system is None
     assert widget.create_layer_button.isEnabled() is False
     assert "Choose Coordinate System" in _status_text(widget)
@@ -461,7 +433,7 @@ def test_annotation_widget_cancelling_coordinate_change_preserves_annotation_lay
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -479,13 +451,13 @@ def test_annotation_widget_cancelling_coordinate_change_preserves_annotation_lay
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert discard_contexts == ["coordinate_system"]
     assert published_contexts == []
     assert parent.annotation_context is previous_context
     assert widget.app_state.coordinate_system == "global"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert widget.selected_coordinate_system == "global"
     assert list(viewer.layers) == [layer]
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None
@@ -508,7 +480,7 @@ def test_annotation_widget_accepted_dirty_coordinate_change_publishes_only_final
     newly accepted coordinate system and the child's final clean state.
     """
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     _add_polygon(viewer.layers[0])
@@ -518,7 +490,7 @@ def test_annotation_widget_accepted_dirty_coordinate_change_publishes_only_final
     parent.annotation_context_changed.connect(published_contexts.append)
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", lambda *, reason: True)
 
-    parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(parent.coordinate_system_input, "local")
 
     assert len(published_contexts) == 1
     assert published_contexts[0] is parent.annotation_context
@@ -532,7 +504,7 @@ def test_annotation_widget_rejects_external_coordinate_change_before_losing_unsa
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -554,7 +526,7 @@ def test_annotation_widget_rejects_external_coordinate_change_before_losing_unsa
     assert discard_contexts == ["coordinate_system"]
     assert coordinate_events == []
     assert widget.app_state.coordinate_system == "global"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "global"
+    assert widget._test_parent.coordinate_system_input.value() == "global"
     assert list(viewer.layers) == [layer]
     assert widget._annotation_layer is layer
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is not None
@@ -567,7 +539,7 @@ def test_annotation_widget_clean_coordinate_change_closes_empty_create_layer_wit
     sdata_blobs: SpatialData,
 ) -> None:
     _patch_coordinate_system_names(monkeypatch, ["global", "local"])
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -577,10 +549,10 @@ def test_annotation_widget_clean_coordinate_change_closes_empty_create_layer_wit
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", fail_if_confirmed)
 
-    widget._test_parent.coordinate_system_combo.setCurrentIndex(1)
+    choose(widget._test_parent.coordinate_system_input, "local")
 
     assert widget.app_state.coordinate_system == "local"
-    assert widget._test_parent.coordinate_system_combo.currentText() == "local"
+    assert widget._test_parent.coordinate_system_input.value() == "local"
     assert widget.selected_coordinate_system == "local"
     assert list(viewer.layers) == []
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(layer) is None
@@ -601,7 +573,7 @@ def test_annotation_widget_cancelling_target_change_preserves_annotation_layer(
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -615,12 +587,10 @@ def test_annotation_widget_cancelling_target_change_preserves_annotation_layer(
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", cancel_discard)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
 
     assert discard_contexts == ["shapes_target"]
-    assert widget._test_parent.shapes_combo.currentText() == "Create shapes..."
+    assert widget._test_parent.shapes_input.value() == "Create shapes..."
     assert (
         widget._annotation_context.shapes_target == shapes_annotation_widget_module._ShapesAnnotationTarget.create_new()
     )
@@ -638,7 +608,7 @@ def test_annotation_widget_clean_target_change_closes_empty_create_layer_without
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     widget.create_layer_button.click()
     layer = viewer.layers[0]
@@ -649,9 +619,7 @@ def test_annotation_widget_clean_target_change_closes_empty_create_layer_without
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", fail_if_confirmed)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, existing_shapes_name)
-    )
+    choose(widget._test_parent.shapes_input, existing_shapes_name)
 
     assert len(viewer.layers) == 1
     opened_layer = viewer.layers[0]
@@ -677,12 +645,10 @@ def test_annotation_widget_clean_saved_target_change_keeps_saved_layer_without_w
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     widget = _create_ready_annotation_widget(qtbot, viewer, sdata_blobs)
     spatial_query = widget._test_parent.spatial_query
-    labels_index = spatial_query.labels_combo.findData("blobs_labels")
-    assert labels_index >= 0
-    spatial_query.labels_combo.setCurrentIndex(labels_index)
+    choose(spatial_query.labels_input, "blobs_labels")
     spatial_query.new_column_edit.setText("reviewed_annotation")
     spatial_query.annotation_value_edit.setText("tumor")
     spatial_query_centers_status = spatial_query.centers_status
@@ -703,9 +669,7 @@ def test_annotation_widget_clean_saved_target_change_keeps_saved_layer_without_w
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", fail_if_confirmed)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
 
     assert saved_layer in viewer.layers
     assert widget.app_state.viewer_adapter.layer_bindings.get_binding(saved_layer) is not None
@@ -720,7 +684,7 @@ def test_annotation_widget_clean_existing_target_switch_preserves_layer_order(
     sdata_blobs: SpatialData,
 ) -> None:
     sdata_blobs.shapes["other_polygons"] = sdata_blobs.shapes["blobs_polygons"].copy()
-    viewer = DummyViewer()
+    viewer = NonActivatingDummyViewer()
     app_state = get_or_create_app_state(viewer)
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
@@ -730,17 +694,13 @@ def test_annotation_widget_clean_existing_target_switch_preserves_layer_order(
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", fail_if_confirmed)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     blobs_layer = widget._annotation_layer
     assert blobs_layer is not None
     assert widget._annotation_edit_guard.layer is blobs_layer
     assert "_drag_modes" in vars(blobs_layer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "other_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "other_polygons")
     other_layer = widget._annotation_layer
     assert other_layer is not None
     assert other_layer is not blobs_layer
@@ -749,9 +709,7 @@ def test_annotation_widget_clean_existing_target_switch_preserves_layer_order(
     assert "_drag_modes" not in vars(blobs_layer)
     assert "_drag_modes" in vars(other_layer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
 
     assert widget._annotation_layer is blobs_layer
     assert list(viewer.layers) == [blobs_layer, other_layer]
@@ -771,9 +729,7 @@ def test_annotation_widget_dirty_existing_target_switch_ignores_reloaded_old_act
     app_state.set_sdata(sdata_blobs)
     widget = _create_embedded_shapes_annotation(qtbot, viewer)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "blobs_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "blobs_polygons")
     dirty_layer = widget._annotation_layer
     assert isinstance(dirty_layer, Shapes)
     assert widget._annotation_session is not None
@@ -790,9 +746,7 @@ def test_annotation_widget_dirty_existing_target_switch_ignores_reloaded_old_act
 
     monkeypatch.setattr(widget, "_confirm_discard_annotation_layer", confirm_discard)
 
-    widget._test_parent.shapes_combo.setCurrentIndex(
-        _combo_index_for_text(widget._test_parent.shapes_combo, "other_polygons")
-    )
+    choose(widget._test_parent.shapes_input, "other_polygons")
 
     assert discard_contexts == ["shapes_target"]
     assert dirty_layer not in viewer.layers
@@ -800,7 +754,7 @@ def test_annotation_widget_dirty_existing_target_switch_ignores_reloaded_old_act
     assert widget._annotation_layer is not dirty_layer
     assert widget._annotation_session is not None
     assert widget._annotation_session.shapes_name == "other_polygons"
-    assert widget._test_parent.shapes_combo.currentText() == "other_polygons"
+    assert widget._test_parent.shapes_input.value() == "other_polygons"
     assert (
         getattr(viewer.layers.selection.active, "__wrapped__", viewer.layers.selection.active)
         is widget._annotation_layer

@@ -41,12 +41,12 @@ def _configuration_spec(
         (
             CanonicalCentersStatus("table", "absent"),
             "info",
-            'Centers for every labels element of table "table" will be calculated before querying.',
+            'Centers for every labels element of table "table" will be calculated first.',
         ),
         (
             CanonicalCentersStatus("table", "invalid", "harpy's technical reason"),
             "info",
-            'Centers for every labels element of table "table" will be recalculated before querying.',
+            'Centers for every labels element of table "table" will be recalculated first.',
         ),
     ],
     ids=["valid", "absent", "invalid"],
@@ -60,9 +60,9 @@ def test_spatial_query_status_describes_the_three_canonical_centers_states(
 
     visible_text = "\n".join(spec.lines)
     assert spec.source == "configuration"
-    assert spec.title == "Spatial Query Ready"
+    assert spec.title == "Ready to Annotate"
     assert spec.kind == expected_kind
-    assert 'Shapes "regions" will query labels "cells".' in visible_text
+    assert 'Objects of "cells" inside "regions" will be annotated.' in visible_text
     assert 'Target: New column "spatial_annotation".' in visible_text
     assert 'Action: Set annotation to "tumor".' in visible_text
     assert expected_centers_line in visible_text
@@ -70,6 +70,53 @@ def test_spatial_query_status_describes_the_three_canonical_centers_states(
     assert "harpy's technical reason" not in visible_text
     if centers_status.state == "invalid":
         assert spec.tooltip_message == "harpy's technical reason"
+
+
+def _annotation_error_spec(
+    *,
+    column_error: str | None = None,
+    column_error_is_next_step: bool = False,
+    mutation_error: str | None = None,
+    mutation_error_is_next_step: bool = False,
+):
+    return build_spatial_query_status_card_spec(
+        has_spatialdata=True,
+        coordinate_system="global",
+        saved_shapes_name="regions",
+        has_unsaved_shapes_changes=False,
+        labels_name="cells",
+        table_name="table",
+        centers_status=CanonicalCentersStatus("table", "valid"),
+        annotation_column_error=column_error,
+        annotation_column_description=None if column_error else 'New column "spatial_annotation"',
+        annotation_mutation_error=mutation_error,
+        annotation_mutation_description=None if mutation_error else 'Action: Set annotation to "tumor".',
+        layer_styling_error=None,
+        annotation_column_error_is_next_step=column_error_is_next_step,
+        annotation_mutation_error_is_next_step=mutation_error_is_next_step,
+    )
+
+
+@pytest.mark.parametrize(("is_next_step", "expected_kind"), [(True, "info"), (False, "warning")])
+def test_spatial_query_status_tone_of_an_annotation_column_error_follows_its_reason(
+    is_next_step: bool,
+    expected_kind: str,
+) -> None:
+    spec = _annotation_error_spec(column_error="Some column error.", column_error_is_next_step=is_next_step)
+
+    assert spec.title == "Annotation Column Not Ready"
+    assert spec.kind == expected_kind
+
+
+@pytest.mark.parametrize(("is_next_step", "expected_kind"), [(True, "info"), (False, "warning")])
+def test_spatial_query_status_tone_of_an_annotation_value_error_follows_its_reason(
+    is_next_step: bool,
+    expected_kind: str,
+) -> None:
+    spec = _annotation_error_spec(mutation_error="Some value error.", mutation_error_is_next_step=is_next_step)
+
+    assert spec.title == "Annotation Value Required"
+    assert spec.kind == expected_kind
 
 
 def test_spatial_query_status_says_a_detached_centers_job_is_still_writing() -> None:
@@ -91,9 +138,9 @@ def test_spatial_query_status_says_another_job_keeps_the_table_busy() -> None:
 @pytest.mark.parametrize(
     ("is_running", "kind", "expected_title"),
     [
-        (True, "info", "Spatial Query Running"),
-        (False, "success", "Spatial Query Complete"),
-        (False, "error", "Spatial Query Failed"),
+        (True, "info", "Annotating Objects"),
+        (False, "success", "Annotation Finished"),
+        (False, "error", "Annotation Failed"),
     ],
 )
 def test_spatial_query_controller_status_uses_the_unified_card(
