@@ -1992,7 +1992,9 @@ class FeatureExtractionWidget(QWidget):
 
     def _status_card_table_blocker(self) -> str | None:
         if self._table_target_state.create_table:
-            if self._table_target_state.error_text is not None or self._table_target_state.table_name is None:
+            if self._table_target_state.table_name is None:
+                return "create_empty"
+            if self._table_target_state.error_text is not None:
                 return "create_invalid"
             return None
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from html import unescape
 from types import SimpleNamespace
 
@@ -10,8 +11,8 @@ import pytest
 from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
 from napari.layers import Labels
-from qtpy.QtCore import QObject, Signal
-from qtpy.QtWidgets import QCheckBox, QLabel, QLineEdit, QScrollArea
+from qtpy.QtCore import QObject, QPoint, Signal
+from qtpy.QtWidgets import QCheckBox, QFormLayout, QLabel, QLineEdit, QScrollArea, QWidget
 from spatialdata import SpatialData
 from spatialdata.models import Image2DModel, Labels2DModel, TableModel
 from spatialdata.transformations import Identity
@@ -25,6 +26,7 @@ from spatiato.widgets.common.inputs import SearchableChoiceInput
 from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET
+from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
 from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionBindingState,
     FeatureExtractionResult,
@@ -237,8 +239,8 @@ def test_feature_extraction_widget_can_be_instantiated(qtbot) -> None:
     assert widget.coordinate_system_list.search_field.placeholderText() == "No coordinate systems to add"
     assert widget.triplet_card.isHidden()
     assert widget.calculate_button.isEnabled() is False
-    assert "No SpatialData Loaded" in widget.selection_status.text()
-    assert "shared Spatiato state" in unescape(widget.selection_status.text())
+    assert "No SpatialData Loaded" in widget.status_card.text()
+    assert "shared Spatiato state" in unescape(widget.status_card.text())
     assert all(button.text() != "Rescan Viewer" for button in widget.findChildren(type(widget.calculate_button)))
 
 
@@ -331,7 +333,7 @@ def test_feature_extraction_widget_seeds_from_shared_sdata_on_construction(
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
     assert widget.triplet_card.isHidden()
-    assert "Choose Coordinate Systems" in widget.selection_status.text()
+    assert "Choose Coordinate Systems" in widget.status_card.text()
     assert widget.selected_spatialdata is sdata_blobs
 
 
@@ -357,11 +359,11 @@ def test_feature_extraction_widget_shortens_long_coordinate_system_names(qtbot) 
     assert "…" in title.text()
     assert coordinate_system in _tooltip_text(title)
 
-    selection_status_text = unescape(widget.selection_status.text())
-    assert "Batch Incomplete" in selection_status_text
-    assert coordinate_system not in selection_status_text
-    assert "…" in selection_status_text
-    assert coordinate_system in _tooltip_text(widget.selection_status)
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Incomplete" in status_text
+    assert coordinate_system not in status_text
+    assert "…" in status_text
+    assert coordinate_system in _tooltip_text(widget.status_card)
 
 
 def test_feature_extraction_widget_refreshes_when_shared_sdata_changes(
@@ -375,7 +377,7 @@ def test_feature_extraction_widget_refreshes_when_shared_sdata_changes(
     qtbot.addWidget(widget)
 
     assert widget.segmentation_input.choices() == ()
-    assert "No SpatialData Loaded" in widget.selection_status.text()
+    assert "No SpatialData Loaded" in widget.status_card.text()
 
     app_state.set_sdata(sdata_blobs)
 
@@ -385,7 +387,7 @@ def test_feature_extraction_widget_refreshes_when_shared_sdata_changes(
     assert widget.selected_segmentation_name is None
     assert widget.selected_image_name is None
     assert widget.triplet_card.isHidden()
-    assert "Choose Coordinate Systems" in widget.selection_status.text()
+    assert "Choose Coordinate Systems" in widget.status_card.text()
     assert widget.selected_spatialdata is sdata_blobs
 
 
@@ -401,7 +403,7 @@ def test_feature_extraction_widget_populates_selector_flow_from_spatialdata(
     assert widget.coordinate_system_list.values() == ()
     assert widget.selected_coordinate_system is None
     assert widget.triplet_card.isHidden()
-    assert "Choose Coordinate Systems" in widget.selection_status.text()
+    assert "Choose Coordinate Systems" in widget.status_card.text()
 
     add_coordinate_system(widget, "global")
 
@@ -424,8 +426,8 @@ def test_feature_extraction_widget_populates_selector_flow_from_spatialdata(
     assert widget.selected_image_name is None
     assert widget.selected_table_name is None
     assert widget.selected_coordinate_system == "global"
-    assert "Batch Incomplete" in widget.selection_status.text()
-    assert widget.selection_status.toolTip() == ""
+    assert "Batch Incomplete" in widget.status_card.text()
+    assert widget.status_card.toolTip() == ""
 
 
 def test_feature_extraction_widget_filters_labels_and_images_by_coordinate_system(qtbot) -> None:
@@ -510,7 +512,7 @@ def test_feature_extraction_widget_shows_the_card_of_the_selected_coordinate_sys
 
     assert widget.selected_coordinate_system is None
     assert widget.triplet_card.isHidden()
-    assert "Choose Coordinate Systems" in widget.selection_status.text()
+    assert "Choose Coordinate Systems" in widget.status_card.text()
 
 
 def test_feature_extraction_widget_rows_say_what_is_left_to_choose(
@@ -816,26 +818,21 @@ def test_feature_extraction_widget_blocks_intensity_features_without_added_chann
     choose_choice(widget.image_input, 1)
     widget.output_key_line_edit.setText("features")
 
-    # No channels are added by default, so intensity feature extraction is blocked.
+    # No channels are added by default, so intensity feature extraction is blocked:
+    # the status card says so, as the next step of the extraction target.
     assert widget.selected_extraction_channel_names == ()
     assert widget.calculate_button.isEnabled() is False
-    assert not widget.intensity_features_hint.isHidden()
-    assert "add at least one channel" in widget.intensity_features_hint.text().lower()
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Incomplete" in status_text
+    assert "global: add at least one channel" in status_text
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_card.styleSheet()
 
-    # The same blocker also surfaces in the primary batch status, consistent with
-    # other incomplete staged extraction targets.
-    selection_status_text = unescape(widget.selection_status.text())
-    assert "Batch Incomplete" in selection_status_text
-    assert "add at least one channel" in selection_status_text.lower()
-    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.selection_status.styleSheet()
-    assert widget.controller_feedback.isHidden()
-
-    # Adding a channel unblocks calculation and clears the hint.
+    # Adding a channel unblocks calculation, and the card says the batch is ready.
     add_channel(widget, "0")
 
     assert widget.selected_extraction_channel_names == ("0",)
     assert widget.calculate_button.isEnabled() is True
-    assert widget.intensity_features_hint.isHidden()
+    assert "Batch Ready" in widget.status_card.text()
 
 
 def test_feature_extraction_widget_raises_when_selected_image_has_no_channel_axis(
@@ -987,7 +984,10 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
     assert widget.channel_list.search_field.placeholderText() == "No channels to add"
     assert not widget.channel_selection_note_label.isHidden()
     assert widget.channel_selection_note_label.text() == duplicate_channel_names_text
-    assert widget.intensity_features_hint.text() == duplicate_channel_names_text
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Incomplete" in status_text
+    assert "global: duplicate channel names" in status_text
+    assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.status_card.styleSheet()
     assert bind_batch_calls
     args, kwargs = bind_batch_calls[-1]
     assert args == (sdata_blobs, (), "table", ("mean",), "features")
@@ -1033,11 +1033,13 @@ def test_feature_extraction_widget_reports_per_card_batch_ready_status_for_valid
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
+    add_morphology_feature(widget, "area")
 
-    status_text = unescape(widget.selection_status.text())
+    status_text = unescape(widget.status_card.text())
     assert "Batch Ready" in status_text
+    assert "Ready to calculate." in status_text
     assert "global: blobs_labels (no image)" in status_text
-    assert widget.selection_status.toolTip() == ""
+    assert widget.status_card.toolTip() == ""
 
 
 def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_ready_status(qtbot) -> None:
@@ -1052,12 +1054,13 @@ def test_feature_extraction_widget_reports_one_line_per_checked_card_in_batch_re
     # Each coordinate system has one labels element, and it one image, so the cards fill them in.
     add_coordinate_system(widget, "aligned")
     add_coordinate_system(widget, "global")
+    add_morphology_feature(widget, "area")
 
-    status_text = unescape(widget.selection_status.text())
+    status_text = unescape(widget.status_card.text())
     assert "Batch Ready" in status_text
     assert "aligned: labels_aligned and image_aligned" in status_text
     assert "global: labels_global and image_global" in status_text
-    assert widget.selection_status.toolTip() == ""
+    assert widget.status_card.toolTip() == ""
 
 
 def test_feature_extraction_widget_selects_create_table_when_selected_segmentation_has_no_linked_table(
@@ -1082,9 +1085,12 @@ def test_feature_extraction_widget_selects_create_table_when_selected_segmentati
     assert widget.selected_new_table_name == "features_table"
     assert not widget.new_table_name_line_edit.isHidden()
     assert widget.selected_coordinate_system == "global"
-    assert "Batch Ready" in widget.selection_status.text()
-    assert "global: blobs_multiscale_labels (no image)" in widget.selection_status.text()
-    tooltip = unescape(widget.selection_status.toolTip()).replace("&#8203;", "").replace("\u200b", "")
+    add_morphology_feature(widget, "area")
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Ready" in status_text
+    assert 'Ready to create table "features_table" and calculate.' in status_text
+    assert "global: blobs_multiscale_labels (no image)" in status_text
+    tooltip = unescape(widget.status_card.toolTip()).replace("&#8203;", "").replace("\u200b", "")
     assert tooltip == ""
 
 
@@ -1214,9 +1220,9 @@ def test_feature_extraction_widget_create_table_binding_matches_expected_control
     assert widget._feature_extraction_controller.binding_state == expected_state
     assert widget.calculate_button.isEnabled() is True
     assert widget.calculate_button.toolTip() == ""
-    controller_feedback_text = unescape(widget.controller_feedback.text())
-    assert "Feature Extraction Ready" in controller_feedback_text
-    assert 'ready to create table "features_table" and calculate.' in controller_feedback_text
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Ready" in status_text
+    assert 'Ready to create table "features_table" and calculate.' in status_text
 
 
 def test_feature_extraction_widget_blocks_create_table_mode_for_missing_or_invalid_table_name(
@@ -1236,15 +1242,19 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_missing_or_inval
     assert widget.selected_table_mode == "create"
     assert widget.selected_new_table_name is None
     assert widget.calculate_button.isEnabled() is False
-    assert "Table Not Ready" in widget.selection_status.text()
-    assert "Enter a new table name." in widget.selection_status.text()
+    assert "Table Not Ready" in widget.status_card.text()
+    assert "Enter a new table name." in widget.status_card.text()
+    # An empty name is the next step, so the card is blue.
+    assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.status_card.styleSheet()
     assert "Enter a new table name." in unescape(widget.calculate_button.toolTip())
     assert widget._feature_extraction_controller.binding_state.triplets == ()
 
     widget.new_table_name_line_edit.setText("bad name")
 
     assert widget.calculate_button.isEnabled() is False
-    assert "Choose a valid table name." in widget.selection_status.text()
+    assert "Choose a valid table name." in widget.status_card.text()
+    # An invalid name is a problem, so the card is amber.
+    assert f"color: {STATUS_CARD_PALETTE['warning']['text']}" in widget.status_card.styleSheet()
     assert "Choose a valid table name." in unescape(widget.calculate_button.toolTip())
     assert widget._feature_extraction_controller.binding_state.triplets == ()
 
@@ -1264,16 +1274,16 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_table_name_colli
 
     assert widget.selected_table_mode == "create"
     assert widget.calculate_button.isEnabled() is False
-    assert "Table Not Ready" in widget.selection_status.text()
-    assert 'Table "table" already exists. Choose a different table name.' in widget.selection_status.text()
+    assert "Table Not Ready" in widget.status_card.text()
+    assert 'Table "table" already exists. Choose a different table name.' in widget.status_card.text()
     assert 'Table "table" already exists. Choose a different table name.' in unescape(widget.calculate_button.toolTip())
     assert widget._feature_extraction_controller.binding_state.triplets == ()
 
     widget.new_table_name_line_edit.setText("TABLE")
 
     assert widget.calculate_button.isEnabled() is False
-    assert "Table Not Ready" in widget.selection_status.text()
-    assert 'Table "TABLE" already exists. Choose a different table name.' in widget.selection_status.text()
+    assert "Table Not Ready" in widget.status_card.text()
+    assert 'Table "TABLE" already exists. Choose a different table name.' in widget.status_card.text()
     assert 'Table "TABLE" already exists. Choose a different table name.' in unescape(widget.calculate_button.toolTip())
     assert widget._feature_extraction_controller.binding_state.triplets == ()
 
@@ -1292,9 +1302,10 @@ def test_feature_extraction_widget_uses_batch_table_error_as_status_tooltip(
 
     add_coordinate_system(widget, "global")
     choose(widget.segmentation_input, "blobs_labels")
+    add_morphology_feature(widget, "area")
 
-    tooltip = unescape(widget.selection_status.toolTip()).replace("&#8203;", "").replace("\u200b", "")
-    assert "Table Not Ready" in widget.selection_status.text()
+    tooltip = unescape(widget.status_card.toolTip()).replace("&#8203;", "").replace("\u200b", "")
+    assert "Table Not Ready" in widget.status_card.text()
     assert "global: blobs_labels (no image)" in tooltip
     assert "duplicate values within that region" in tooltip
 
@@ -1331,32 +1342,180 @@ def test_feature_extraction_widget_offers_the_features_with_none_added(qtbot) ->
     assert widget.morphology_feature_list.search_field.placeholderText() == "Search and add morphology features"
     assert widget.selected_feature_names == ()
     assert widget.findChild(QCheckBox, "feature_extraction_overwrite_feature_key_checkbox") is None
-    assert widget.intensity_features_hint.isHidden()
 
 
-def test_feature_extraction_widget_places_feedback_above_main_controls(qtbot) -> None:
-    widget = FeatureExtractionWidget()
-
+def test_feature_extraction_widget_has_features_and_output_sections_then_one_status_card_above_calculate(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata_blobs))
     qtbot.addWidget(widget)
+    widget.resize(WIDGET_MIN_WIDTH, 1600)
+    widget.show()
+    qtbot.waitExposed(widget)
+    add_coordinate_system(widget, "global")
 
+    def top(target: QWidget) -> int:
+        return target.mapTo(widget.scroll_content, QPoint(0, 0)).y()
+
+    def x(target: QWidget) -> int:
+        return target.mapTo(widget.scroll_content, QPoint(0, 0)).x()
+
+    from_top_to_bottom = [
+        widget.coordinate_system_list.search_field,
+        widget.triplet_card,
+        widget.features_section_heading,
+        widget.channel_list.search_field,
+        widget.intensity_feature_list.search_field,
+        widget.morphology_feature_list.search_field,
+        widget.output_section_heading,
+        widget.table_input,
+        widget.output_key_line_edit,
+        widget.status_card,
+        widget.calculate_button,
+    ]
+    tops = [top(target) for target in from_top_to_bottom]
+
+    assert widget.features_section_heading.text() == "Features"
+    assert widget.output_section_heading.text() == "Output"
+    assert tops == sorted(tops)
+    assert len(set(tops)) == len(tops)
+    # One status card, just above Calculate.
     content_layout = widget.scroll_content.layout()
+    assert content_layout.indexOf(widget.status_card) + 1 == content_layout.indexOf(widget.calculate_action_row)
+    # The fields of the form above the card and of the form below it start at one x.
+    fields = [
+        widget.coordinate_system_list.search_field,
+        widget.channel_list.search_field,
+        widget.intensity_feature_list.search_field,
+        widget.morphology_feature_list.search_field,
+        widget.table_input,
+        widget.output_key_line_edit,
+    ]
+    assert len({x(field) for field in fields}) == 1
+    # The card's fields start at that x plus the card's inset, by which its labels are shifted too.
+    outer_label = next(
+        form.labelForField(widget.table_input)
+        for form in widget.scroll_content.findChildren(QFormLayout)
+        if form.labelForField(widget.table_input) is not None
+    )
+    card_label = widget.triplet_card_form.labelForField(widget.segmentation_input)
+    card_inset = x(card_label) - x(outer_label)
+    assert card_inset > 0
+    assert x(widget.segmentation_input) == x(widget.image_input) == x(widget.table_input) + card_inset
 
-    def widget_index(target) -> int:
-        for index in range(content_layout.count()):
-            item = content_layout.itemAt(index)
-            if item.widget() is target:
-                return index
-        return -1
 
-    selection_status_index = widget_index(widget.selection_status)
-    controller_feedback_index = widget_index(widget.controller_feedback)
-    triplet_card_index = widget_index(widget.triplet_card)
+def _shown_status_card(widget: FeatureExtractionWidget) -> tuple[str, str, tuple[str, ...], str]:
+    """Return what the status card shows: its title, its kind (by its colour), its lines, and its tooltip."""
+    spans = re.findall(r"<span[^>]*>(.*?)</span>", widget.status_card.text())
+    title, *lines = (unescape(span).replace("\u200b", "") for span in spans)
+    style_sheet = widget.status_card.styleSheet()
+    (kind,) = (kind for kind, palette in STATUS_CARD_PALETTE.items() if f"; color: {palette['text']};" in style_sheet)
+    return title, kind, tuple(lines), _tooltip_text(widget.status_card)
 
-    assert selection_status_index >= 0
-    assert controller_feedback_index >= 0
-    assert triplet_card_index >= 0
-    assert selection_status_index < triplet_card_index
-    assert controller_feedback_index < triplet_card_index
+
+def _where_the_card_names_the_target(lines: tuple[str, ...], tooltip: str) -> str:
+    """Return where the card names the extraction target of "global": under its message, in its tooltip, or nowhere."""
+    target = "global: blobs_labels"
+    if any(line.startswith(target) for line in lines[1:]):
+        return "card"
+    if target in tooltip:
+        return "tooltip"
+    return ""
+
+
+def _choose_labels(widget: FeatureExtractionWidget, labels_name: str) -> None:
+    choose(widget.segmentation_input, labels_name)
+
+
+def _remove_all_intensity_features(widget: FeatureExtractionWidget, _argument: None) -> None:
+    widget.intensity_feature_list.remove_all_button.click()
+
+
+def _choose_table(widget: FeatureExtractionWidget, table_choice: str) -> None:
+    choose(widget.table_input, table_choice)
+
+
+def _set_new_table_name(widget: FeatureExtractionWidget, table_name: str) -> None:
+    widget.new_table_name_line_edit.setText(table_name)
+
+
+def _set_feature_key(widget: FeatureExtractionWidget, feature_key: str) -> None:
+    widget.output_key_line_edit.setText(feature_key)
+
+
+def _click_calculate(widget: FeatureExtractionWidget, _argument: None) -> None:
+    widget.calculate_button.click()
+
+
+def test_feature_extraction_widget_status_card_says_the_first_thing_left_to_do(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    """The status card after each user action: the first thing left to do, in the order of the form.
+
+    That order is the SpatialData, the coordinate systems, the extraction
+    targets, the features, the table, and the feature matrix key. Then the card
+    shows the controller's message: a success in the one green card, which
+    names the extraction targets under the message; other cards name them in
+    their tooltip.
+    """
+    viewer = DummyViewer()
+    widget = FeatureExtractionWidget(viewer)
+    qtbot.addWidget(widget)
+    worker = _DeferredWorker()
+    widget._feature_extraction_controller._create_feature_extraction_worker = lambda _job: worker  # type: ignore[method-assign]
+
+    def load_blobs(widget: FeatureExtractionWidget, _argument: None) -> None:
+        widget.app_state.set_sdata(sdata_blobs)
+
+    def finish_calculation(widget: FeatureExtractionWidget, _argument: None) -> None:
+        # Stands in for harpy, which has written the matrix when the worker returns.
+        worker.returned.emit(
+            FeatureExtractionResult(
+                job_id=1,
+                labels_names=("blobs_labels",),
+                table_name="table",
+                feature_key="features",
+                regions=("blobs_labels",),
+            )
+        )
+        worker.finished.emit()
+
+    steps = [
+        # action                          argument           title                         kind       message starts with                                          targets    rule
+        (load_blobs,                      None,              "Choose Coordinate Systems",  "info",    "Choose one or more coordinate systems",                     "",        "the SpatialData first, then the coordinate systems"),
+        (add_coordinate_system,           "global",          "Batch Incomplete",           "info",    "global: choose a labels element",                           "",        "then the extraction targets"),
+        (_choose_labels,                  "blobs_labels",    "Choose Features",            "info",    "Add at least one intensity or morphology feature",          "tooltip", "then the features"),
+        (add_intensity_feature,           "mean",            "Batch Incomplete",           "info",    "global: choose an image",                                   "",        "intensity features need an image in every extraction target ..."),
+        (_choose_image,                   "blobs_image",     "Batch Incomplete",           "info",    "global: add at least one channel",                          "",        "... and a channel"),
+        (add_channel,                     "0",               "Batch Ready",                "success", "Ready to calculate.",                                       "card",    "all complete: the controller's success, in one green card"),
+        (_set_feature_key,                "",                "Enter a Feature Matrix Key", "info",    "Enter the key",                                             "tooltip", ""),
+        (_choose_table,                   "Create table...", "Enter a Feature Matrix Key", "info",    "Enter the key",                                             "tooltip", "the suggested new table name is valid"),
+        (_set_new_table_name,             "",                "Table Not Ready",            "info",    "Enter a new table name.",                                   "tooltip", "the table comes before the feature matrix key; an empty name is a next step ..."),
+        (_set_new_table_name,             "bad name",        "Table Not Ready",            "warning", "Choose a valid table name.",                                "tooltip", "... and an invalid name a problem"),
+        (_remove_all_intensity_features,  None,              "Choose Features",            "info",    "Add at least one intensity or morphology feature",          "tooltip", "the features come before the table"),
+        (add_morphology_feature,          "area",            "Table Not Ready",            "warning", "Choose a valid table name.",                                "tooltip", ""),
+        (_choose_table,                   "table",           "Enter a Feature Matrix Key", "info",    "Enter the key",                                             "tooltip", ""),
+        (_set_feature_key,                "features tst",    "Feature Extraction Warning", "warning", "Choose a valid feature matrix key.",                        "tooltip", "another controller message names the targets in the tooltip"),
+        (_set_feature_key,                "features",        "Batch Ready",                "success", "Ready to calculate.",                                       "card",    ""),
+        (_click_calculate,                None,              "Feature Extraction",         "info",    'Calculating "features" for labels element "blobs_labels".', "tooltip", ""),
+        (finish_calculation,              None,              "Batch Ready",                "success", 'Wrote "features" into table "table"',                       "card",    "the result of a calculation"),
+        (remove_coordinate_system,        "global",          "Choose Coordinate Systems",  "info",    "Choose one or more coordinate systems",                     "",        ""),
+    ]  # fmt: skip
+
+    title, kind, _lines, _tooltip = _shown_status_card(widget)
+    assert (title, kind) == ("No SpatialData Loaded", "info"), "on first open, without SpatialData"
+
+    for number, step in enumerate(steps, start=1):
+        action, argument, expected_title, expected_kind, expected_message, expected_targets, rule = step
+        action(widget, argument)
+
+        title, kind, lines, tooltip = _shown_status_card(widget)
+        failure = f"step {number}, {action.__name__}({argument!r}): {rule}"
+        assert (title, kind) == (expected_title, expected_kind), failure
+        assert lines[0].startswith(expected_message), failure
+        assert _where_the_card_names_the_target(lines, tooltip) == expected_targets, failure
 
 
 def test_feature_extraction_widget_reads_back_feature_selection_and_output_key(qtbot) -> None:
@@ -1373,26 +1532,6 @@ def test_feature_extraction_widget_reads_back_feature_selection_and_output_key(q
     assert widget.selected_feature_names == ("mean", "var", "area")
     assert widget.selected_feature_key == "object_features"
     assert widget.overwrite_feature_key is False
-    assert not widget.intensity_features_hint.isHidden()
-    assert "choose an image" in widget.intensity_features_hint.text()
-
-
-def test_feature_extraction_widget_hides_intensity_warning_when_image_is_selected(
-    qtbot,
-    sdata_blobs: SpatialData,
-) -> None:
-    viewer = make_viewer_with_shared_sdata(sdata_blobs)
-    widget = FeatureExtractionWidget(viewer)
-
-    qtbot.addWidget(widget)
-    add_coordinate_system(widget, "global")
-    select_segmentation(widget, "global", 0)
-    choose_choice(widget.image_input, 1)
-    add_intensity_feature(widget, "mean")
-    add_channel(widget, "0")
-
-    assert widget.selected_image_name == "blobs_image"
-    assert widget.intensity_features_hint.isHidden()
 
 
 def test_feature_extraction_widget_rebinds_controller_when_inputs_change(
@@ -1495,9 +1634,11 @@ def test_feature_extraction_widget_enables_calculate_for_valid_morphology_batch(
 
     assert widget.calculate_button.isEnabled() is True
     assert widget.calculate_button.toolTip() == ""
-    controller_feedback_text = unescape(widget.controller_feedback.text())
-    assert "Feature Extraction Ready" in controller_feedback_text
-    assert "ready to calculate." in controller_feedback_text.lower()
+    # One green card: the batch is ready, and the controller says so first.
+    status_text = unescape(widget.status_card.text())
+    assert "Batch Ready" in status_text
+    assert "Ready to calculate." in status_text
+    assert f"color: {STATUS_CARD_PALETTE['success']['text']}" in widget.status_card.styleSheet()
 
 
 def test_feature_extraction_widget_blocks_spatialdata_invalid_feature_key(
@@ -1518,9 +1659,9 @@ def test_feature_extraction_widget_blocks_spatialdata_invalid_feature_key(
     tooltip = unescape(widget.calculate_button.toolTip())
     assert "choose a valid feature matrix key" in tooltip
     assert "alphanumeric characters, underscores, dots and hyphens" in tooltip
-    feedback_text = unescape(widget.controller_feedback.text())
-    assert "Feature Extraction Warning" in feedback_text
-    assert "choose a valid feature matrix key" in feedback_text
+    status_text = unescape(widget.status_card.text())
+    assert "Feature Extraction Warning" in status_text
+    assert "Choose a valid feature matrix key" in status_text
 
 
 def test_feature_extraction_widget_keeps_calculate_disabled_for_intensity_features_without_image(
@@ -1539,8 +1680,7 @@ def test_feature_extraction_widget_keeps_calculate_disabled_for_intensity_featur
 
     assert widget.calculate_button.isEnabled() is False
     assert "choose an image for every extraction target" in unescape(widget.calculate_button.toolTip()).lower()
-    assert "choose an image" in widget.intensity_features_hint.text()
-    status_text = unescape(widget.selection_status.text())
+    status_text = unescape(widget.status_card.text())
     assert "Batch Incomplete" in status_text
     assert "global: choose an image" in status_text
 
@@ -1560,7 +1700,7 @@ def test_feature_extraction_widget_blocks_when_no_coordinate_system_is_checked(
     widget._bind_current_selection()
 
     assert widget.selected_coordinate_system is None
-    assert "Choose Coordinate Systems" in widget.selection_status.text()
+    assert "Choose Coordinate Systems" in widget.status_card.text()
     assert widget.calculate_button.isEnabled() is False
     assert "choose one or more coordinate systems" in unescape(widget.calculate_button.toolTip()).lower()
 
@@ -2193,5 +2333,5 @@ def test_feature_extraction_widget_clears_when_shared_sdata_is_cleared(
     assert widget.coordinate_system_list.values() == ()
     assert widget.triplet_card.isHidden()
     assert widget.calculate_button.isEnabled() is False
-    assert "No SpatialData Loaded" in widget.selection_status.text()
-    assert "shared Spatiato state" in unescape(widget.selection_status.text())
+    assert "No SpatialData Loaded" in widget.status_card.text()
+    assert "shared Spatiato state" in unescape(widget.status_card.text())

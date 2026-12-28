@@ -7,7 +7,9 @@ from typing import Literal
 from spatiato.widgets.common.status_card import StatusCardKind, validate_status_card_kind
 from spatiato.widgets.common.text import format_feedback_identifier
 
-_FeatureExtractionTableBlocker = Literal["choose_table", "no_eligible", "invalid", "create_invalid"] | None
+_FeatureExtractionTableBlocker = (
+    Literal["choose_table", "no_eligible", "invalid", "create_empty", "create_invalid"] | None
+)
 _COORDINATE_SYSTEM_STATUS_MAX_LENGTH = 28
 # A card lists at most this many extraction targets, then "and N more": the list
 # of coordinate systems above shows every one of them.
@@ -222,9 +224,14 @@ def _build_table_blocker_card_spec(
     elif table_blocker == "no_eligible":
         title = "Batch Incomplete"
         lines = ("No table annotates all currently staged labels elements.",)
-    elif table_blocker == "create_invalid":
+    elif table_blocker == "create_empty":
         title = "Table Not Ready"
-        lines = (table_tooltip_message or "Enter a new table name.",)
+        lines = ("Enter a new table name.",)
+    elif table_blocker == "create_invalid":
+        if table_tooltip_message is None:
+            raise ValueError("An invalid new table name needs the message that says why it is invalid.")
+        title = "Table Not Ready"
+        lines = (table_tooltip_message,)
     else:
         title = "Table Not Ready"
         lines = ("Selected table cannot currently be used for all staged labels elements.",)
@@ -236,8 +243,8 @@ def _build_table_blocker_card_spec(
     return _FeatureExtractionStatusCardSpec(
         title=title,
         lines=lines,
-        # Choosing a table is the next step; the other blockers are problems.
-        kind="info" if table_blocker == "choose_table" else "warning",
+        # Choosing a table and entering a new table name are next steps; the other blockers are problems.
+        kind="info" if table_blocker in ("choose_table", "create_empty") else "warning",
         tooltip_message=tooltip_message,
     )
 
