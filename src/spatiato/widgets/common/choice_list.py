@@ -6,7 +6,7 @@ import math
 from collections.abc import Sequence
 from functools import partial
 
-from qtpy.QtCore import QSize, QStringListModel, Qt, QTimer, Signal
+from qtpy.QtCore import QSize, QStringListModel, Qt, Signal
 from qtpy.QtGui import QFontMetricsF, QMouseEvent
 from qtpy.QtWidgets import (
     QCompleter,
@@ -72,8 +72,9 @@ class SearchableChoiceList(QWidget):
     and narrows the list to the choices that contain the typed text, in any
     case. The user adds a choice by picking it in the list, or with Return
     when the text names one choice that is not added, in any case, or is part
-    of exactly one of them. After each addition the field is empty and lists
-    the remaining choices again.
+    of exactly one of them. After each addition the field is empty and its
+    list stays closed, so that it does not cover the row just added. Typing
+    or a click in the field lists the remaining choices again.
 
     The list has a header and a box of rows. The header counts the added
     choices ("2 of 3 channels", or "No channels added"), followed by the note
@@ -135,7 +136,8 @@ class SearchableChoiceList(QWidget):
         `noun` names the choices in the plural, as in "2 of 3 channels".
         `placeholder_text` is the hint of the search field while it has
         choices to offer; `empty_placeholder_text` its hint when the list has
-        no choices, by default "No <noun> to add".
+        no choices, by default "No <noun> to add". The owner can change the
+        latter with `set_empty_placeholder_text(...)`.
         """
         super().__init__(parent)
         self._noun = noun
@@ -166,14 +168,6 @@ class SearchableChoiceList(QWidget):
         completer.setMaxVisibleItems(10)
         completer.popup().setStyleSheet(COMPLETER_POPUP_STYLESHEET)
         self.search_field.setCompleter(completer)
-
-        # The completer closes its list when the user picks a choice. The list
-        # opens again on the next turn, after the field is cleared: Qt can
-        # write the picked choice into the field again after the `activated`
-        # slots return.
-        self._reopen_timer = QTimer(self)
-        self._reopen_timer.setSingleShot(True)
-        self._reopen_timer.timeout.connect(self.search_field.show_completion_popup)
 
         completer.activated[str].connect(self._add_picked_text)
         self.search_field.returnPressed.connect(self._add_typed_text)
@@ -310,6 +304,11 @@ class SearchableChoiceList(QWidget):
         self._count_note = note
         self._refresh_header()
 
+    def set_empty_placeholder_text(self, text: str) -> None:
+        """Make `text` the hint of the search field while the list has no choices, such as why it has none."""
+        self._empty_placeholder_text = text
+        self._refresh_placeholder()
+
     def _validated_values(
         self,
         choices: tuple[str, ...],
@@ -366,8 +365,8 @@ class SearchableChoiceList(QWidget):
         # With the list open, Return reaches the field before the completer, so
         # the choice can be added already.
         self._add(text)
+        # Qt can write the picked choice into the field again after this slot returns.
         self.search_field.clear_after_accepted_completion(text)
-        self._reopen_timer.start(0)
 
     def _add_typed_text(self) -> None:
         value = resolve_typed_choice(self.search_field.text(), self._remaining_choices())
@@ -375,7 +374,6 @@ class SearchableChoiceList(QWidget):
             return
         self._add(value)
         self.search_field.clear()
-        self._reopen_timer.start(0)
 
     def _add_all(self, _checked: bool = False) -> None:
         selected = self._selected_value
@@ -403,16 +401,18 @@ class SearchableChoiceList(QWidget):
         self._change_by_user(self._values, value)
 
     def _refresh(self) -> None:
-        remaining = self._remaining_choices()
-        self._remaining_model.setStringList(list(remaining))
+        self._remaining_model.setStringList(list(self._remaining_choices()))
+        self._refresh_placeholder()
+        self._refresh_header()
+        self._reconcile_rows()
+
+    def _refresh_placeholder(self) -> None:
         if not self._choices:
             self.search_field.setPlaceholderText(self._empty_placeholder_text)
-        elif not remaining:
+        elif len(self._values) == len(self._choices):
             self.search_field.setPlaceholderText(f"All {self._noun} added")
         else:
             self.search_field.setPlaceholderText(self._placeholder_text)
-        self._refresh_header()
-        self._reconcile_rows()
 
     def _refresh_header(self) -> None:
         if self._values:

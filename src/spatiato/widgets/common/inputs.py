@@ -30,6 +30,8 @@ from spatiato.widgets.common.text import format_tooltip
 
 # QLineEdit.sizeHint makes room for this many "x" characters of text.
 _QT_LINE_EDIT_HINT_CHARACTERS = 17
+# The ways the user moves the focus into a field with the keyboard: Tab and Shift+Tab.
+_KEYBOARD_FOCUS_REASONS = frozenset({Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason})
 
 
 def resolve_typed_choice(text: str, choices: Sequence[str]) -> str | None:
@@ -155,7 +157,7 @@ class CompactLineEdit(QLineEdit):
 
 
 class CompleterPopupLineEdit(CompactLineEdit):
-    """Line edit that can open its completer popup when entered."""
+    """Line edit that can open its completer popup when the user enters it: with a click, Tab or Shift+Tab."""
 
     def __init__(
         self,
@@ -191,7 +193,12 @@ class CompleterPopupLineEdit(CompactLineEdit):
 
     def focusInEvent(self, event) -> None:
         super().focusInEvent(event)
-        self.show_completion_popup()
+        # Entering the field lists the choices: with a click, in `mousePressEvent`,
+        # or with the keyboard, here. Focus that comes back on its own does not:
+        # when the field's own list closes after a pick, or when the window is
+        # activated again, the list would open unasked.
+        if event.reason() in _KEYBOARD_FOCUS_REASONS:
+            self.show_completion_popup()
 
     def mousePressEvent(self, event) -> None:
         super().mousePressEvent(event)

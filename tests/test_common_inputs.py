@@ -1,8 +1,9 @@
 from html import unescape
 
 import pytest
-from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QLineEdit, QSizePolicy, QStyle, QStyleOptionFrame
+from qtpy.QtCore import QEvent, Qt
+from qtpy.QtGui import QFocusEvent
+from qtpy.QtWidgets import QApplication, QLineEdit, QSizePolicy, QStyle, QStyleOptionFrame
 
 from spatiato.widgets.common.inputs import (
     CompactComboBox,
@@ -263,6 +264,35 @@ def test_searchable_choice_input_lists_every_choice_on_a_click_on_the_chevron(qt
 
     assert choice_input.completer().popup().isVisible()
     assert choice_input.completer().completionCount() == 2
+
+
+@pytest.mark.parametrize(
+    ("reason", "lists_choices"),
+    [
+        (Qt.FocusReason.TabFocusReason, True),
+        (Qt.FocusReason.BacktabFocusReason, True),
+        (Qt.FocusReason.ShortcutFocusReason, False),
+        (Qt.FocusReason.PopupFocusReason, False),
+        (Qt.FocusReason.ActiveWindowFocusReason, False),
+        (Qt.FocusReason.OtherFocusReason, False),
+    ],
+    ids=lambda value: value.name if isinstance(value, Qt.FocusReason) else str(value),
+)
+def test_searchable_choice_input_lists_its_choices_when_the_keyboard_moves_the_focus_in(
+    qtbot,
+    reason: Qt.FocusReason,
+    lists_choices: bool,
+) -> None:
+    # Focus that comes back on its own, as when the list closes after a pick, opens nothing.
+    choice_input, _emitted = _choice_input(qtbot, ("global", "local"), value="global")
+    choice_input.resize(200, 32)
+    choice_input.show()
+    qtbot.waitExposed(choice_input)
+    choice_input.completer().popup().hide()
+
+    QApplication.sendEvent(choice_input, QFocusEvent(QEvent.Type.FocusIn, reason))
+
+    assert choice_input.completer().popup().isVisible() is lists_choices
 
 
 _LONG_CHOICE = "cell_labels_global_single_scale_region_of_interest_1"

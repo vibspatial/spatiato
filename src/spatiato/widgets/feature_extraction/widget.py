@@ -17,7 +17,6 @@ from qtpy.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -77,9 +76,9 @@ from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionTriplet,
 )
 from spatiato.widgets.feature_extraction.status_card import (
+    BLOCKING_REASON_ADD_CHANNEL,
     BLOCKING_REASON_CHOOSE_IMAGE,
     BLOCKING_REASON_CHOOSE_LABELS,
-    BLOCKING_REASON_SELECT_CHANNEL,
     _FeatureExtractionStatusCardSpec,
     build_feature_extraction_controller_feedback_card_spec,
     build_feature_extraction_selection_status_card_spec,
@@ -129,7 +128,6 @@ _FEATURE_HINT_WARNING_STYLESHEET = (
     "font-weight: 600; "
     "padding: 6px 8px;}"
 )
-_CHANNEL_SELECTION_PANEL_STYLESHEET = "QWidget { background: transparent; }"
 _NO_IMAGE_TEXT = "No image"
 _INTENSITY_FEATURES = ("sum", "mean", "var", "min", "max", "kurtosis", "skew")
 _MORPHOLOGY_FEATURES = (
@@ -168,11 +166,13 @@ def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataI
 # "No image" and "Create table..." are choices next to element names. Element
 # names have no spaces, so no element has either name.
 _CREATE_TABLE_OPTION_TEXT = "Create table..."
-_MAX_VISIBLE_EXTRACTION_CHANNELS = 5
 _FEATURE_GROUPS_TOP_SPACING = 12
 _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
-# What an empty Image or Table field says: why it is empty, and what to do first.
+# What an empty Image, Channels or Table field says: why it is empty, and what to do first.
 _IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
+_CHANNELS_NEED_IMAGE_TEXT = "Choose an image first"
+# The images in the cards have no channels the list can offer; the note under the list says why.
+_NO_CHANNELS_TO_ADD_TEXT = "No channels to add"
 _TABLE_NEEDS_COORDINATE_SYSTEM_TEXT = "Add a coordinate system first"
 _TABLE_NEEDS_LABELS_TEXT = "Choose a labels element first"
 _COORDINATE_SYSTEM_TOOLTIP = (
@@ -301,62 +301,57 @@ class _FeatureExtractionTableTargetState:
 
 @dataclass
 class _FeatureExtractionChannelSelectionMemory:
-    """Remember user channel selections across shared-schema refreshes.
+    """Remember the channels the user added, when the channels on offer change.
 
-    Terminology:
+    The channels on offer are those of the images in the cards, in their
+    order, such as `("DAPI", "CD3", "CD8")`: the schema. It changes when the
+    user chooses another image, or adds or removes a coordinate system. The
+    channel list then shows:
 
-    - `schema` means the current ordered tuple of channel names exposed by the
-      shared batch-compatible images, for example `("DAPI", "GFP")` or
-      `("0", "1", "2")`.
-    - `current_selection` is the last explicit channel subset chosen by the
-      user for the schema currently visible in the widget.
-    - `selections_by_schema` stores the last explicit user selection for each
-      previously seen ordered schema, keyed by that exact schema tuple. For
-      example, `{("0", "1", "2"): ("0", "2")}` means that when the widget
-      next sees the ordered channel schema `("0", "1", "2")`, it should
-      restore the user's earlier choice of channels `"0"` and `"2"`.
+    1. the channels added last, when the new schema has them all;
+    2. else the channels added last with exactly this schema;
+    3. else none, so that intensity features never run on every channel
+       without a choice of the user.
 
-    We keep this memory separate from `_FeatureExtractionBatchChannelState`
-    because it is longer-lived widget state rather than a pure snapshot of the
-    currently resolved batch channel compatibility.
+    Channels shown by rule 1 or 2 count as added: last, and with this schema.
+    None shown by rule 3 does not count, so that visiting an image without the
+    channels does not lose them. For example, with "DAPI" and "CD8" added on
+    an image with the schema `("DAPI", "CD3", "CD8")`, choosing an image with
+    the schema `("x", "y")` shows none, and choosing the first image again
+    shows "DAPI" and "CD8": by rule 1, or by rule 2 when the user added "y"
+    in between. Likewise, "DAPI" and "CD8" carried by rule 1 to an image with
+    the schema `("DAPI", "CD3", "CD8", "Ki67")` come back on that image by
+    rule 2.
+
+    The memory lives longer than `_FeatureExtractionBatchChannelState`, a
+    snapshot of the schema of the images in the cards: it is reset only when
+    the SpatialData changes.
     """
 
-    current_selection: tuple[str, ...] | None = None
+    last_selection: tuple[str, ...] = ()
     selections_by_schema: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict)
 
     def reset(self) -> None:
-        """Clear all remembered channel-selection state for the loaded `SpatialData`."""
-        self.current_selection = None
+        """Forget every added channel, for another SpatialData."""
+        self.last_selection = ()
         self.selections_by_schema.clear()
 
-    @staticmethod
-    def is_valid_for_schema(
-        schema: tuple[str, ...],
-        selection: tuple[str, ...] | None,
-    ) -> bool:
-        """Return whether a remembered selection still fits within one schema."""
-        if selection is None:
-            return False
-        schema_set = set(schema)
-        return all(channel_name in schema_set for channel_name in selection)
-
-    def resolve_for_schema(self, schema: tuple[str, ...]) -> tuple[str, ...]:
-        """Return the best selection to restore for one ordered channel schema."""
-        if self.is_valid_for_schema(schema, self.current_selection):
-            return self.current_selection  # type: ignore[return-value]
-
-        remembered_selection = self.selections_by_schema.get(schema)
-        if self.is_valid_for_schema(schema, remembered_selection):
-            return remembered_selection  # type: ignore[return-value]
-
-        # Default to no channels selected so intensity feature extraction never runs on every
-        # channel without an explicit choice from the user.
-        return ()
-
-    def remember_for_schema(self, schema: tuple[str, ...], selection: tuple[str, ...]) -> None:
-        """Persist one explicit user selection for the current ordered schema."""
-        self.current_selection = selection
+    def remember(self, schema: tuple[str, ...], selection: tuple[str, ...]) -> None:
+        """Remember `selection`, the channels added while `schema` was on offer, as the channels added last."""
+        self.last_selection = selection
         self.selections_by_schema[schema] = selection
+
+    def restore_for_schema(self, schema: tuple[str, ...]) -> tuple[str, ...]:
+        """Return the channels to show for `schema`, in its order, by the rules of the class docstring."""
+        last_channel_names = set(self.last_selection)
+        if last_channel_names and last_channel_names <= set(schema):
+            selection = tuple(channel_name for channel_name in schema if channel_name in last_channel_names)
+        else:
+            selection = self.selections_by_schema.get(schema, ())
+        # Channels shown from the memory count as added: last, and with this schema.
+        if selection:
+            self.remember(schema, selection)
+        return selection
 
 
 class FeatureExtractionWidget(QWidget):
@@ -403,8 +398,6 @@ class FeatureExtractionWidget(QWidget):
         self._selected_label_option: SpatialDataLabelsOption | None = None
         self._image_options: list[SpatialDataImageOption] = []
         self._selected_image_option: SpatialDataImageOption | None = None
-        self._batch_channel_names: list[str] = []
-        self._batch_channel_checkboxes: list[QCheckBox] = []
         self._channel_selection_memory = _FeatureExtractionChannelSelectionMemory()
         self._batch_channel_error: str | None = None
         self._batch_channel_state = _FeatureExtractionBatchChannelState(
@@ -502,43 +495,21 @@ class FeatureExtractionWidget(QWidget):
 
         self._create_triplet_card()
 
-        self.channel_selection_label = self._create_form_label("Channels")
-        self.channel_selection_container = QWidget()
-        self.channel_selection_container.setObjectName("feature_extraction_channel_selection_container")
-        self.channel_selection_container.setStyleSheet(_CHANNEL_SELECTION_PANEL_STYLESHEET)
-        self.channel_selection_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        channel_selection_layout = QVBoxLayout(self.channel_selection_container)
-        channel_selection_layout.setContentsMargins(0, 0, 0, 0)
-        channel_selection_layout.setSpacing(0)
-
-        self.channel_selection_scroll_area = QScrollArea()
-        self.channel_selection_scroll_area.setObjectName("feature_extraction_channel_selection_scroll_area")
-        self.channel_selection_scroll_area.setWidgetResizable(True)
-        self.channel_selection_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.channel_selection_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.channel_selection_scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.channel_selection_scroll_area.setStyleSheet("QScrollArea { border: 0px; background: transparent; }")
-        self.channel_selection_scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.channel_selection_scroll_area.setMinimumWidth(self.image_input.sizeHint().width())
-
-        self.channel_selection_list_widget = QWidget()
-        self.channel_selection_list_widget.setObjectName("feature_extraction_channel_selection_list")
-        self.channel_selection_list_widget.setStyleSheet(_CHANNEL_SELECTION_PANEL_STYLESHEET)
-        self.channel_selection_list_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.channel_selection_list_layout = QVBoxLayout(self.channel_selection_list_widget)
-        self.channel_selection_list_layout.setContentsMargins(0, 0, 0, 0)
-        self.channel_selection_list_layout.setSpacing(6)
-        self.channel_selection_scroll_area.setWidget(self.channel_selection_list_widget)
-        channel_selection_layout.addWidget(self.channel_selection_scroll_area)
+        # The channels of the images in the cards. While the list has none, its field says why.
+        self.channel_list = SearchableChoiceList(
+            noun="channels",
+            placeholder_text="Search and add channels",
+            empty_placeholder_text=_CHANNELS_NEED_IMAGE_TEXT,
+        )
+        self.channel_list.setObjectName("feature_extraction_channel_list")
+        self.channel_list.search_field.setObjectName("feature_extraction_channel_search_field")
+        self.channel_list.changed.connect(self._on_channel_list_changed)
+        # Says why the list cannot offer the channels of some or all images in the cards.
         self.channel_selection_note_label = QLabel()
         self.channel_selection_note_label.setObjectName("feature_extraction_channel_selection_note")
         self.channel_selection_note_label.setWordWrap(True)
         self.channel_selection_note_label.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
         self.channel_selection_note_label.hide()
-        channel_selection_layout.addWidget(self.channel_selection_note_label)
-
-        self.channel_selection_label.hide()
-        self.channel_selection_container.hide()
 
         self.table_input = SearchableChoiceInput(placeholder_text=_TABLE_NEEDS_COORDINATE_SYSTEM_TEXT)
         self.table_input.setObjectName("feature_extraction_table_input")
@@ -612,7 +583,9 @@ class FeatureExtractionWidget(QWidget):
 
         selector_layout.addRow(self._create_form_label("Coordinate systems"), self.coordinate_system_list.search_field)
         selector_layout.addRow(self.coordinate_system_list)
-        shared_controls_layout.addRow(self.channel_selection_label, self.channel_selection_container)
+        shared_controls_layout.addRow(self._create_form_label("Channels"), self.channel_list.search_field)
+        shared_controls_layout.addRow(self.channel_list)
+        shared_controls_layout.addRow(self.channel_selection_note_label)
         shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
         shared_controls_layout.addRow(self._create_form_label("Feature matrix key"), self.output_key_line_edit)
@@ -667,27 +640,28 @@ class FeatureExtractionWidget(QWidget):
 
     @property
     def selected_extraction_channel_names(self) -> tuple[str, ...] | None:
-        """Return selected batch extraction-channel names for the current schema.
+        """Return the added channels, in the order of the image's channels.
 
-        `None` means no channel schema/selector is currently available. `()`
-        means a selector is available, but no channel checkboxes are selected.
+        `None` means the channel list offers no channels. `()` means it offers
+        some, but none is added.
         """
-        if not self._batch_channel_names:
+        if not self.channel_list.choices():
             return None
 
-        return tuple(checkbox.text() for checkbox in self._batch_channel_checkboxes if checkbox.isChecked())
+        return self.channel_list.values()
 
     @property
     def selected_extraction_channel_indices(self) -> tuple[int, ...] | None:
-        """Return selected batch extraction-channel indices for the current schema.
+        """Return the indices of the added channels among the image's channels.
 
-        `None` means no channel schema/selector is currently available. `()`
-        means a selector is available, but no channel checkboxes are selected.
+        `None` means the channel list offers no channels. `()` means it offers
+        some, but none is added.
         """
-        if not self._batch_channel_names:
+        channel_names = self.channel_list.choices()
+        if not channel_names:
             return None
 
-        return tuple(index for index, checkbox in enumerate(self._batch_channel_checkboxes) if checkbox.isChecked())
+        return tuple(channel_names.index(channel_name) for channel_name in self.channel_list.values())
 
     @property
     def selected_table_name(self) -> str | None:
@@ -783,8 +757,6 @@ class FeatureExtractionWidget(QWidget):
         self._selected_label_option = None
         self._image_options = []
         self._selected_image_option = None
-        self._batch_channel_names = []
-        self._batch_channel_checkboxes = []
         self._channel_selection_memory.reset()
         self._batch_channel_error = None
         self._batch_channel_state = _FeatureExtractionBatchChannelState(
@@ -1448,20 +1420,12 @@ class FeatureExtractionWidget(QWidget):
         self._bind_current_selection()
 
     def _clear_batch_channel_options(self) -> None:
-        self._batch_channel_names = []
-        self._batch_channel_checkboxes = []
-
-        while self.channel_selection_list_layout.count():
-            item = self.channel_selection_list_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-
+        """Offer no channels, as before an image is chosen."""
+        # Setting the list from code emits nothing.
+        self.channel_list.set_choices((), values=())
+        self.channel_list.set_empty_placeholder_text(_CHANNELS_NEED_IMAGE_TEXT)
         self.channel_selection_note_label.clear()
         self.channel_selection_note_label.hide()
-        self.channel_selection_label.hide()
-        self.channel_selection_container.hide()
-        self.channel_selection_scroll_area.setMaximumHeight(0)
 
     def _selected_visible_image_options(self) -> list[tuple[str, SpatialDataImageOption]]:
         selected_images: list[tuple[str, SpatialDataImageOption]] = []
@@ -1563,65 +1527,25 @@ class FeatureExtractionWidget(QWidget):
         )
 
     def _refresh_batch_channel_options(self) -> None:
-        self._clear_batch_channel_options()
+        """Offer the channels of the images in the cards, with the remembered ones added."""
         self._batch_channel_state = self._resolve_batch_channel_state()
         self._batch_channel_error = self._batch_channel_state.error_text
-
         channel_names = self._batch_channel_state.channel_names
-        if not channel_names:
-            return
+        selected_channel_names = self._channel_selection_memory.restore_for_schema(channel_names)
 
-        current_schema = channel_names
-        selected_channel_names = self._channel_selection_memory.resolve_for_schema(current_schema)
-
-        self._batch_channel_names = list(current_schema)
-        self._channel_selection_memory.remember_for_schema(current_schema, selected_channel_names)
-        selected_channel_name_set = set(selected_channel_names)
-
-        channel_rows: list[QWidget] = []
-        for channel_name in current_schema:
-            checkbox = QCheckBox(channel_name)
-            checkbox.setObjectName(f"feature_extraction_channel_checkbox_{channel_name}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            checkbox.setChecked(channel_name in selected_channel_name_set)
-            checkbox.toggled.connect(self._on_channel_selection_changed)
-            self.channel_selection_list_layout.addWidget(checkbox)
-            self._batch_channel_checkboxes.append(checkbox)
-            channel_rows.append(checkbox)
-
-        self._set_channel_selection_scroll_height(channel_rows)
+        # Setting the list from code emits nothing.
+        self.channel_list.set_choices(channel_names, values=selected_channel_names)
+        self.channel_list.set_empty_placeholder_text(
+            _NO_CHANNELS_TO_ADD_TEXT if self._selected_visible_image_options() else _CHANNELS_NEED_IMAGE_TEXT
+        )
         self.channel_selection_note_label.setText(self._batch_channel_error or "")
-        self.channel_selection_note_label.setVisible(bool(self._batch_channel_error))
-        self.channel_selection_label.show()
-        self.channel_selection_container.show()
+        self.channel_selection_note_label.setVisible(self._batch_channel_error is not None)
 
-    def _on_channel_selection_changed(self, _checked: bool) -> None:
-        self._store_selected_batch_channel_names()
+    def _on_channel_list_changed(self, channel_names: tuple[str, ...], _selected_channel_name: object) -> None:
+        """Remember the channels the user added or removed, and rebind."""
+        self._channel_selection_memory.remember(self.channel_list.choices(), channel_names)
         self._update_intensity_features_hint()
         self._bind_current_selection()
-
-    def _store_selected_batch_channel_names(self) -> None:
-        if not self._batch_channel_names:
-            return
-
-        current_schema = tuple(self._batch_channel_names)
-        selected_channel_names = tuple(
-            checkbox.text() for checkbox in self._batch_channel_checkboxes if checkbox.isChecked()
-        )
-        self._channel_selection_memory.remember_for_schema(current_schema, selected_channel_names)
-
-    def _set_channel_selection_scroll_height(self, channel_rows: list[QWidget]) -> None:
-        visible_rows = channel_rows[:_MAX_VISIBLE_EXTRACTION_CHANNELS]
-        if not visible_rows:
-            self.channel_selection_scroll_area.setMaximumHeight(0)
-            return
-
-        visible_height = sum(row.sizeHint().height() for row in visible_rows)
-        visible_height += self.channel_selection_list_layout.spacing() * max(0, len(visible_rows) - 1)
-        margins = self.channel_selection_list_layout.contentsMargins()
-        visible_height += margins.top() + margins.bottom()
-        visible_height += self.channel_selection_scroll_area.frameWidth() * 2
-        self.channel_selection_scroll_area.setMaximumHeight(visible_height)
 
     def _resolve_staged_batch_state(self) -> _FeatureExtractionStagedBatchState:
         checked_coordinate_systems = tuple(self._checked_coordinate_system_names())
@@ -1691,7 +1615,7 @@ class FeatureExtractionWidget(QWidget):
         elif requires_image and self._batch_channel_error is not None:
             error_text = self._batch_channel_error
         elif has_empty_channel_selection:
-            error_text = "Select at least one channel before calculating intensity features."
+            error_text = "Add at least one channel before calculating intensity features."
 
         return _FeatureExtractionStagedBatchState(
             checked_coordinate_systems=checked_coordinate_systems,
@@ -1965,7 +1889,7 @@ class FeatureExtractionWidget(QWidget):
         return False
 
     def _has_empty_intensity_channel_selection(self) -> bool:
-        return bool(self._batch_channel_names) and self.selected_extraction_channel_names == ()
+        return self.selected_extraction_channel_names == ()
 
     def _update_intensity_features_hint(self) -> None:
         if not self._has_intensity_features_selected():
@@ -1998,7 +1922,7 @@ class FeatureExtractionWidget(QWidget):
 
         if self._has_empty_intensity_channel_selection():
             self.intensity_features_hint.setText(
-                "Intensity features are selected, so select at least one channel before calculating."
+                "Intensity features are selected, so add at least one channel before calculating."
             )
             self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
             self.intensity_features_hint.setVisible(True)
@@ -2124,7 +2048,7 @@ class FeatureExtractionWidget(QWidget):
             elif requires_image and coordinate_system in incompatible_coordinate_systems:
                 blocking_reason = channel_blocking_reason
             elif has_empty_channel_selection:
-                blocking_reason = BLOCKING_REASON_SELECT_CHANNEL
+                blocking_reason = BLOCKING_REASON_ADD_CHANNEL
 
             blocking_reasons_by_coordinate_system[coordinate_system] = blocking_reason
 

@@ -388,7 +388,7 @@ def test_feature_extraction_controller_requires_selected_channels_for_intensity_
     assert controller.status_kind == "warning"
     assert (
         controller.status_message
-        == "Feature extraction: select at least one channel before calculating intensity features."
+        == "Feature extraction: add at least one channel before calculating intensity features."
     )
     assert controller._prepare_feature_extraction_job(8, overwrite_feature_key=False) is None
 

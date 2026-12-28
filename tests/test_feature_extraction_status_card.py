@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from spatiato.widgets.feature_extraction.status_card import (
+    BLOCKING_REASON_ADD_CHANNEL,
     BLOCKING_REASON_CHOOSE_IMAGE,
     BLOCKING_REASON_CHOOSE_LABELS,
-    BLOCKING_REASON_SELECT_CHANNEL,
     build_feature_extraction_selection_status_card_spec,
     build_feature_extraction_status_card_entries,
 )
@@ -47,7 +47,7 @@ def test_selection_status_without_spatialdata_or_coordinate_systems_is_a_next_st
 
 @pytest.mark.parametrize(
     "blocking_reason",
-    [BLOCKING_REASON_CHOOSE_LABELS, BLOCKING_REASON_CHOOSE_IMAGE, BLOCKING_REASON_SELECT_CHANNEL],
+    [BLOCKING_REASON_CHOOSE_LABELS, BLOCKING_REASON_CHOOSE_IMAGE, BLOCKING_REASON_ADD_CHANNEL],
 )
 def test_incomplete_batch_that_waits_for_a_choice_is_a_next_step(blocking_reason: str) -> None:
     spec = _selection_spec({"global": blocking_reason, "aligned": None})

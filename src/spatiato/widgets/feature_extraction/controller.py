@@ -666,7 +666,7 @@ class FeatureExtractionController:
 
         if _has_empty_intensity_channel_selection(self._selected_triplets, self._selected_feature_names):
             self._set_status(
-                "Feature extraction: select at least one channel before calculating intensity features.",
+                "Feature extraction: add at least one channel before calculating intensity features.",
                 kind="warning",
             )
             return None
@@ -779,7 +779,7 @@ class FeatureExtractionController:
 
         if _has_empty_intensity_channel_selection(self._selected_triplets, self._selected_feature_names):
             self._set_status(
-                "Feature extraction: select at least one channel before calculating intensity features.",
+                "Feature extraction: add at least one channel before calculating intensity features.",
                 kind="warning",
             )
             return

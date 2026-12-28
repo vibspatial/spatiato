@@ -128,20 +128,32 @@ def test_choice_list_adds_a_picked_choice_and_offers_the_others_again(qtbot) -> 
     field._completion_clear_timer.timeout.emit()
 
     assert field.text() == ""
-    assert choice_list._reopen_timer.isActive()
 
 
-def test_choice_list_lists_the_remaining_choices_again_after_a_pick(qtbot) -> None:
+def test_choice_list_keeps_its_list_closed_after_a_pick_until_a_click(qtbot) -> None:
     page = _page(qtbot, show=True)
     choice_list = page.choice_list
-    completer = choice_list.search_field.completer()
+    field = choice_list.search_field
+    popup = field.completer().popup()
+    page.activateWindow()
+    qtbot.waitActive(page)
+    qtbot.mouseClick(field, Qt.MouseButton.LeftButton)
 
-    completer.activated[str].emit("CD3")
-    completer.popup().hide()
-    choice_list._reopen_timer.timeout.emit()
+    assert popup.isVisible()
 
-    assert completer.popup().isVisible()
-    assert completer.completionCount() == 2
+    cd3_center = popup.visualRect(popup.model().index(1, 0)).center()
+    qtbot.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=cd3_center)
+    # The focus comes back to the field after the list closes.
+    qtbot.wait(50)
+
+    # The list stays closed, so that it does not cover the row just added.
+    assert choice_list.values() == ("CD3",)
+    assert not popup.isVisible()
+
+    qtbot.mouseClick(field, Qt.MouseButton.LeftButton)
+
+    assert popup.isVisible()
+    assert popup.model().rowCount() == 2
 
 
 @pytest.mark.parametrize(
@@ -246,6 +258,25 @@ def test_choice_list_field_says_when_it_has_nothing_to_offer(qtbot) -> None:
     choice_list.set_values(_CHANNELS)
 
     assert field.placeholderText() == "All channels added"
+
+
+def test_choice_list_field_says_the_empty_text_its_owner_sets(qtbot) -> None:
+    page = _page(qtbot, _CHANNELS, empty_placeholder_text="Choose an image first")
+    choice_list = page.choice_list
+    field = choice_list.search_field
+
+    # The empty text waits while the list has choices.
+    choice_list.set_empty_placeholder_text("No channels to add")
+
+    assert field.placeholderText() == "Search and add channels"
+
+    choice_list.set_choices((), values=())
+
+    assert field.placeholderText() == "No channels to add"
+
+    choice_list.set_empty_placeholder_text("Choose an image first")
+
+    assert field.placeholderText() == "Choose an image first"
 
 
 def test_choice_list_shows_eight_rows_and_scrolls_the_others(qtbot) -> None:

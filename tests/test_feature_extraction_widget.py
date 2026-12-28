@@ -90,6 +90,13 @@ def remove_coordinate_system(widget: FeatureExtractionWidget, coordinate_system:
     widget.coordinate_system_list.row_for(coordinate_system).remove_button.click()
 
 
+def add_channel(widget: FeatureExtractionWidget, channel_name: str) -> None:
+    """Add `channel_name` to the channel list, as a user does: type its name, then Return."""
+    search_field = widget.channel_list.search_field
+    search_field.setText(channel_name)
+    search_field.returnPressed.emit()
+
+
 def select_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
     """Select the row of `coordinate_system`, so that the card shows it, as a click on the row does."""
     widget.coordinate_system_list.row_for(coordinate_system).clicked.emit()
@@ -731,7 +738,7 @@ def test_feature_extraction_widget_clears_blocked_remembered_segmentation_and_im
     assert widget._remembered_card_selection_by_coordinate_system["aligned"].image_identity is None
 
 
-def test_feature_extraction_widget_hides_channel_selection_without_image(
+def test_feature_extraction_widget_channel_list_says_to_choose_an_image_first(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -743,11 +750,13 @@ def test_feature_extraction_widget_hides_channel_selection_without_image(
     assert widget.selected_image_name is None
     assert widget.selected_extraction_channel_names is None
     assert widget.selected_extraction_channel_indices is None
-    assert widget.channel_selection_label.isHidden()
-    assert widget.channel_selection_container.isHidden()
+    assert not widget.channel_list.isHidden()
+    assert widget.channel_list.choices() == ()
+    assert widget.channel_list.search_field.placeholderText() == "Choose an image first"
+    assert widget.channel_selection_note_label.isHidden()
 
 
-def test_feature_extraction_widget_shows_selected_image_channels_and_defaults_to_no_selection(
+def test_feature_extraction_widget_offers_the_image_channels_with_none_added(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -758,18 +767,27 @@ def test_feature_extraction_widget_shows_selected_image_channels_and_defaults_to
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    choose_choice(widget.image_input, 1)
+    choose(widget.image_input, "blobs_image")
 
-    assert widget.selected_image_name == "blobs_image"
-    assert [checkbox.text() for checkbox in widget._batch_channel_checkboxes] == ["0", "1", "2"]
-    assert all(not checkbox.isChecked() for checkbox in widget._batch_channel_checkboxes)
+    assert widget.channel_list.choices() == ("0", "1", "2")
+    assert widget.channel_list.values() == ()
     assert widget.selected_extraction_channel_names == ()
     assert widget.selected_extraction_channel_indices == ()
-    assert not widget.channel_selection_label.isHidden()
-    assert not widget.channel_selection_container.isHidden()
+    assert widget.channel_list.search_field.placeholderText() == "Search and add channels"
+
+    add_channel(widget, "2")
+
+    assert widget.selected_extraction_channel_names == ("2",)
+    assert widget.selected_extraction_channel_indices == (2,)
+
+    # Without an image, the list offers nothing and says why.
+    choose(widget.image_input, "No image")
+
+    assert widget.selected_extraction_channel_names is None
+    assert widget.channel_list.search_field.placeholderText() == "Choose an image first"
 
 
-def test_feature_extraction_widget_blocks_intensity_features_without_selected_channels(
+def test_feature_extraction_widget_blocks_intensity_features_without_added_channels(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -784,22 +802,22 @@ def test_feature_extraction_widget_blocks_intensity_features_without_selected_ch
     choose_choice(widget.image_input, 1)
     widget.output_key_line_edit.setText("features")
 
-    # No channels are selected by default, so intensity feature extraction is blocked.
+    # No channels are added by default, so intensity feature extraction is blocked.
     assert widget.selected_extraction_channel_names == ()
     assert widget.calculate_button.isEnabled() is False
     assert not widget.intensity_features_hint.isHidden()
-    assert "select at least one channel" in widget.intensity_features_hint.text().lower()
+    assert "add at least one channel" in widget.intensity_features_hint.text().lower()
 
     # The same blocker also surfaces in the primary batch status, consistent with
     # other incomplete staged extraction targets.
     selection_status_text = unescape(widget.selection_status.text())
     assert "Batch Incomplete" in selection_status_text
-    assert "select at least one channel" in selection_status_text.lower()
+    assert "add at least one channel" in selection_status_text.lower()
     assert f"color: {STATUS_CARD_PALETTE['info']['text']}" in widget.selection_status.styleSheet()
     assert widget.controller_feedback.isHidden()
 
-    # Selecting a channel unblocks calculation and clears the hint.
-    widget._batch_channel_checkboxes[0].setChecked(True)
+    # Adding a channel unblocks calculation and clears the hint.
+    add_channel(widget, "0")
 
     assert widget.selected_extraction_channel_names == ("0",)
     assert widget.calculate_button.isEnabled() is True
@@ -833,7 +851,7 @@ def test_feature_extraction_widget_raises_when_selected_image_has_no_channel_axi
         widget._resolve_batch_channel_state()
 
 
-def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_incompatible_later_image(qtbot) -> None:
+def test_feature_extraction_widget_keeps_the_channel_list_for_an_incompatible_later_image(qtbot) -> None:
     sdata = _make_sdata(
         labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
         images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
@@ -846,8 +864,8 @@ def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_inc
 
     assert widget.selected_image_name == "image_aligned"
 
-    widget._batch_channel_checkboxes[0].setChecked(True)
-    widget._batch_channel_checkboxes[2].setChecked(True)
+    add_channel(widget, "0")
+    add_channel(widget, "2")
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
@@ -855,13 +873,50 @@ def test_feature_extraction_widget_keeps_shared_channel_selector_visible_for_inc
 
     assert widget.selected_image_name == "image_global"
     assert widget.selected_extraction_channel_names == ("0", "2")
-    assert [checkbox.text() for checkbox in widget._batch_channel_checkboxes] == ["0", "1", "2"]
-    assert not widget.channel_selection_label.isHidden()
-    assert not widget.channel_selection_container.isHidden()
+    assert widget.channel_list.choices() == ("0", "1", "2")
+    assert not widget.channel_selection_note_label.isHidden()
     assert widget.channel_selection_note_label.text() == "Channel names of selected images do not match."
 
 
-def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(qtbot) -> None:
+def test_feature_extraction_widget_keeps_the_added_channels_across_images(qtbot) -> None:
+    sdata = _make_sdata(
+        labels_by_coordinate_system={"global": ["labels"]},
+        images_by_labels={"labels": ["image_abc", "image_abcd", "image_xy"]},
+        channels_by_image={"image_abc": ["a", "b", "c"], "image_abcd": ["a", "b", "c", "d"], "image_xy": ["x", "y"]},
+    )
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
+    qtbot.addWidget(widget)
+
+    add_coordinate_system(widget, "global")
+    choose(widget.image_input, "image_abc")
+    add_channel(widget, "a")
+    add_channel(widget, "c")
+
+    # Another image with all the added channels keeps them.
+    choose(widget.image_input, "image_abcd")
+
+    assert widget.selected_extraction_channel_names == ("a", "c")
+
+    # An image without them shows none ...
+    choose(widget.image_input, "image_xy")
+
+    assert widget.channel_list.choices() == ("x", "y")
+    assert widget.selected_extraction_channel_names == ()
+
+    # ... and does not make the widget forget them.
+    choose(widget.image_input, "image_abc")
+
+    assert widget.selected_extraction_channel_names == ("a", "c")
+
+    # Channels kept on an image are remembered for it, also after channels added elsewhere.
+    choose(widget.image_input, "image_xy")
+    add_channel(widget, "y")
+    choose(widget.image_input, "image_abcd")
+
+    assert widget.selected_extraction_channel_names == ("a", "c")
+
+
+def test_feature_extraction_widget_remembers_the_added_channels_of_each_set_of_channels(qtbot) -> None:
     sdata = _make_sdata(
         labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
         images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
@@ -874,8 +929,8 @@ def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
 
     assert widget.selected_image_name == "image_global"
 
-    widget._batch_channel_checkboxes[0].setChecked(True)
-    widget._batch_channel_checkboxes[2].setChecked(True)
+    add_channel(widget, "0")
+    add_channel(widget, "2")
 
     assert widget.selected_extraction_channel_names == ("0", "2")
 
@@ -885,7 +940,7 @@ def test_feature_extraction_widget_remembers_shared_channel_selection_by_schema(
 
     assert widget.selected_image_name == "image_aligned"
 
-    widget._batch_channel_checkboxes[1].setChecked(True)
+    add_channel(widget, "b")
 
     assert widget.selected_extraction_channel_names == ("b",)
 
@@ -921,13 +976,16 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
     choose(widget.image_input, "duplicate_channels_image")
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
 
-    assert widget.selected_image_name == "duplicate_channels_image"
-    assert widget.channel_selection_label.isHidden()
-    assert widget.channel_selection_container.isHidden()
-    assert widget.intensity_features_hint.text() == (
+    duplicate_channel_names_text = (
         "One or more selected images expose duplicate channel names. "
         'Rename channels with "sdata.set_channel_names(...)" or choose a different image.'
     )
+    assert widget.selected_image_name == "duplicate_channels_image"
+    assert widget.channel_list.choices() == ()
+    assert widget.channel_list.search_field.placeholderText() == "No channels to add"
+    assert not widget.channel_selection_note_label.isHidden()
+    assert widget.channel_selection_note_label.text() == duplicate_channel_names_text
+    assert widget.intensity_features_hint.text() == duplicate_channel_names_text
     assert bind_batch_calls
     args, kwargs = bind_batch_calls[-1]
     assert args == (sdata_blobs, (), "table", ("mean",), "features")
@@ -948,8 +1006,8 @@ def test_feature_extraction_widget_channel_selection_is_independent_from_viewer_
     add_coordinate_system(feature_widget, "global")
     select_segmentation(feature_widget, "global", 0)
     choose_choice(feature_widget.image_input, 1)
-    feature_widget._batch_channel_checkboxes[1].setChecked(True)
-    feature_widget._batch_channel_checkboxes[2].setChecked(True)
+    add_channel(feature_widget, "1")
+    add_channel(feature_widget, "2")
 
     assert feature_widget.selected_extraction_channel_indices == (1, 2)
 
@@ -1314,7 +1372,7 @@ def test_feature_extraction_widget_hides_intensity_warning_when_image_is_selecte
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
-    widget._batch_channel_checkboxes[0].setChecked(True)
+    add_channel(widget, "0")
 
     assert widget.selected_image_name == "blobs_image"
     assert widget.intensity_features_hint.isHidden()
@@ -1382,8 +1440,8 @@ def test_feature_extraction_widget_binds_selected_channels_into_controller(
     select_segmentation(widget, "global", 0)
     widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
     choose_choice(widget.image_input, 1)
-    widget._batch_channel_checkboxes[0].setChecked(True)
-    widget._batch_channel_checkboxes[2].setChecked(True)
+    add_channel(widget, "0")
+    add_channel(widget, "2")
 
     assert bind_batch_calls
     args, kwargs = bind_batch_calls[-1]

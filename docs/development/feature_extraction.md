@@ -4,8 +4,8 @@ This document describes how Spatiato calculates a feature matrix with
 `hp.tb.add_feature_matrix(...)`, in particular when `obsm[feature_key]` already
 exists. It covers who decides what, what is rejected, and how memory and store
 relate. It also gives the rules by which the widget fills in the card of a
-coordinate system. It is an internal developer contract, not user
-documentation.
+coordinate system and keeps the channels the user added. It is an internal
+developer contract, not user documentation.
 
 ## Terminology
 
@@ -285,6 +285,26 @@ are narrow:
   rule above still applies. The widget forgets these choices when the
   SpatialData changes.
 
+## Keeping the added channels
+
+The channel list offers the channels of the first image in the cards, in the
+order of the image. A card whose image has other channel names, or channel
+names that repeat, cannot calculate intensity features; the note under the list
+says why. The user adds the channels to calculate intensity features on:
+
+- **None at first.** Intensity features never run on every channel without a
+  choice of the user.
+- **The added channels stay when the image changes.** When the channels on
+  offer change, because the user chose another image or added or removed a
+  coordinate system, the list shows the channels added last if the new image
+  has them all. Else it shows the channels added last with exactly these
+  channels on offer, else none. Channels the list shows this way count as
+  added, also with these channels on offer.
+- **An image without them does not lose them.** Showing none because nothing
+  fits does not count as a choice: choosing the earlier image again shows the
+  earlier channels. The widget forgets the added channels when the SpatialData
+  changes.
+
 ## Temporary parts
 
 These parts copy or call harpy internals until harpy offers a public check
@@ -313,7 +333,8 @@ use it, and these parts can go.
   [`src/spatiato/headless.py`](../../src/spatiato/headless.py).
 - Widget: `_calculate_feature_matrix` and `_on_controller_feature_matrix_changed`;
   for filling in a card, `_resolve_label_selections` (labels elements) and
-  `_recompute_triplet_card_state_for_coordinate_system` (images), in
+  `_recompute_triplet_card_state_for_coordinate_system` (images); for the added
+  channels, `_FeatureExtractionChannelSelectionMemory`, in
   [`src/spatiato/widgets/feature_extraction/widget.py`](../../src/spatiato/widgets/feature_extraction/widget.py).
 - Controller: `calculate`, `_run_feature_extraction_job`, `_on_worker_returned`
   and `_on_worker_errored` in
