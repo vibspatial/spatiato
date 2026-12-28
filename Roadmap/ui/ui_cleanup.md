@@ -367,8 +367,8 @@ renders on macOS.
 3. **Object Classification.** One status card; the user-class row without
    its box; sections; placeholders on the empty combos; no stale-model
    warning before a model exists.
-4. **Feature Extraction.** Agreed from before/after mockups at first open,
-   with two samples and with 60 samples:
+4. **Feature Extraction.** Done. Agreed from before/after mockups at first
+   open, with two samples and with 60 samples:
    - Labels, Image and Table become `SearchableChoiceInput`s (rule 10). "No
      image" and "Create table..." stay text choices: element names have no
      spaces, so no element has either name.
@@ -414,6 +414,29 @@ renders on macOS.
 
    `docs/development/feature_extraction.md` gets the rules for filling in a
    card.
+
+   Added along the way:
+   - "Table Busy", a blue card, while another job writes the table and nothing
+     else keeps Calculate off. During its own calculation, the card says what
+     that calculation does.
+   - The amber note under the channels goes too. An image whose channel names
+     the list cannot use is a problem only for intensity features: then the
+     status card names its sample ("global: channel names do not match"), and
+     the tooltip of Calculate names the images and says why. When every image
+     has duplicate channel names, the empty Channels field says "Duplicate
+     channel names".
+   - A click on a row's × or on "Add all" or "Remove all" no longer moves the
+     focus. Before, removing the last row hid the list with the focus in it,
+     and Qt moved the focus on as if Tab were pressed, which opened the list
+     of the next field.
+
+   Still open:
+   - After a calculation, the card keeps the title "Batch Ready" above 'Wrote
+     "features" into table "table"'.
+   - The controller still marks its next-step messages as warnings. The status
+     card catches those cases before the controller's message shows.
+   - At 20 pt, the hints in the narrow fields are cut: "Choose an imag…", "Add
+     a coordinat…".
 5. **Image Histogram.** Card title row; empty plot state; the "Not in viewer
    … Load" row; one-line card text. Done so far:
    - A full-width "Add histogram" button with a plus icon, above the cards.
