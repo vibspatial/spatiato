@@ -51,6 +51,19 @@ class _FeatureExtractionStatusCardSpec:
         validate_status_card_kind(self.kind)
 
 
+@dataclass(frozen=True)
+class _FeatureExtractionControllerStatus:
+    """The controller's message about the batch it is bound to, and its kind."""
+
+    message: str
+    kind: StatusCardKind
+
+    def __post_init__(self) -> None:
+        if not self.message:
+            raise ValueError("A Feature Extraction controller status needs a message.")
+        validate_status_card_kind(self.kind)
+
+
 def build_feature_extraction_status_card_entries(
     checked_coordinate_systems: Sequence[str],
     *,
@@ -69,14 +82,27 @@ def build_feature_extraction_status_card_entries(
     )
 
 
-def build_feature_extraction_selection_status_card_spec(
+def build_feature_extraction_status_card_spec(
     *,
     has_spatialdata: bool,
     checked_coordinate_systems: Sequence[str],
     entries: Sequence[_FeatureExtractionStatusCardEntry],
-    table_blocker: _FeatureExtractionTableBlocker = None,
-    table_tooltip_message: str | None = None,
+    has_features: bool,
+    table_blocker: _FeatureExtractionTableBlocker,
+    table_tooltip_message: str | None,
+    has_feature_key: bool,
+    controller_status: _FeatureExtractionControllerStatus | None,
 ) -> _FeatureExtractionStatusCardSpec:
+    """Return the widget's one status card: the first thing left to do, in the order of the form.
+
+    That order is: the SpatialData, the coordinate systems, the extraction
+    targets (their labels elements, images and channels), the features, the
+    table, and the feature matrix key. Once all of them are complete, the card
+    shows the controller's message about the batch, such as "Ready to
+    calculate." or the result of a calculation. A success message gives the
+    one green card, "Batch Ready", which names the extraction targets under the
+    message; other cards name them in their tooltip.
+    """
     if not has_spatialdata:
         return _FeatureExtractionStatusCardSpec(
             title="No SpatialData Loaded",
@@ -106,6 +132,14 @@ def build_feature_extraction_selection_status_card_spec(
             tooltip_message=tooltip_message,
         )
 
+    if not has_features:
+        return _build_complete_batch_card_spec(
+            title="Choose Features",
+            message="Add at least one intensity or morphology feature to calculate.",
+            kind="info",
+            entries=entries,
+        )
+
     if table_blocker is not None:
         return _build_table_blocker_card_spec(
             table_blocker=table_blocker,
@@ -113,35 +147,67 @@ def build_feature_extraction_selection_status_card_spec(
             table_tooltip_message=table_tooltip_message,
         )
 
-    lines, tooltip_message = _build_entry_card_lines(entries)
-    return _FeatureExtractionStatusCardSpec(
-        title="Batch Ready",
-        lines=lines,
-        kind="success",
-        tooltip_message=tooltip_message,
-    )
+    if not has_feature_key:
+        return _build_complete_batch_card_spec(
+            title="Enter a Feature Matrix Key",
+            message="Enter the key to store the feature matrix under in the table.",
+            kind="info",
+            entries=entries,
+        )
 
+    if controller_status is None:
+        # The controller is not bound to this batch yet.
+        lines, tooltip_message = _build_entry_card_lines(entries)
+        return _FeatureExtractionStatusCardSpec(
+            title="Batch Ready",
+            lines=lines,
+            kind="success",
+            tooltip_message=tooltip_message,
+        )
 
-def build_feature_extraction_controller_feedback_card_spec(
-    *,
-    is_visible: bool,
-    message: str,
-    kind: StatusCardKind,
-) -> _FeatureExtractionStatusCardSpec | None:
-    if not is_visible or not message:
-        return None
+    message = _format_controller_message(controller_status.message)
+    if controller_status.kind == "success":
+        lines, entry_tooltip_message = _build_entry_card_lines(entries)
+        return _FeatureExtractionStatusCardSpec(
+            title="Batch Ready",
+            lines=(message, *lines),
+            kind="success",
+            tooltip_message=None if entry_tooltip_message is None else f"{message}\n{entry_tooltip_message}",
+        )
 
     title_by_kind = {
         "error": "Feature Extraction Error",
         "warning": "Feature Extraction Warning",
-        "success": "Feature Extraction Ready",
         "info": "Feature Extraction",
     }
-    return _FeatureExtractionStatusCardSpec(
-        title=title_by_kind.get(kind, "Feature Extraction"),
-        lines=(message.removeprefix("Feature extraction: ").strip(),),
-        kind=kind,
+    return _build_complete_batch_card_spec(
+        title=title_by_kind[controller_status.kind],
+        message=message,
+        kind=controller_status.kind,
+        entries=entries,
     )
+
+
+def _build_complete_batch_card_spec(
+    *,
+    title: str,
+    message: str,
+    kind: StatusCardKind,
+    entries: Sequence[_FeatureExtractionStatusCardEntry],
+) -> _FeatureExtractionStatusCardSpec:
+    """Return a card with `message` about a complete batch, which names its extraction targets in the tooltip."""
+    return _FeatureExtractionStatusCardSpec(
+        title=title,
+        lines=(message,),
+        kind=kind,
+        tooltip_message="\n".join(_build_entry_tooltip_lines(entries)),
+    )
+
+
+def _format_controller_message(message: str) -> str:
+    """Return a controller message as a sentence of the card, without its "Feature extraction: " prefix."""
+    text = message.removeprefix("Feature extraction: ").strip()
+    return text[:1].upper() + text[1:]
 
 
 def _build_table_blocker_card_spec(

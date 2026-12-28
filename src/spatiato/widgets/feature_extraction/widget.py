@@ -45,7 +45,12 @@ from spatiato.core.validation import (
 from spatiato.widgets.common.choice_list import SearchableChoiceList
 from spatiato.widgets.common.icons import create_header_logo
 from spatiato.widgets.common.inputs import SearchableChoiceInput
-from spatiato.widgets.common.labels import _ElidedLabel, create_form_label
+from spatiato.widgets.common.labels import (
+    _ElidedLabel,
+    align_form_label_widths,
+    create_form_label,
+    create_section_heading,
+)
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
@@ -75,10 +80,10 @@ from spatiato.widgets.feature_extraction.status_card import (
     BLOCKING_REASON_ADD_CHANNEL,
     BLOCKING_REASON_CHOOSE_IMAGE,
     BLOCKING_REASON_CHOOSE_LABELS,
+    _FeatureExtractionControllerStatus,
     _FeatureExtractionStatusCardSpec,
-    build_feature_extraction_controller_feedback_card_spec,
-    build_feature_extraction_selection_status_card_spec,
     build_feature_extraction_status_card_entries,
+    build_feature_extraction_status_card_spec,
 )
 
 if TYPE_CHECKING:
@@ -516,9 +521,6 @@ class FeatureExtractionWidget(QWidget):
         self.intensity_feature_list = self._create_feature_list("intensity features", _INTENSITY_FEATURES)
         self.intensity_feature_list.setObjectName("feature_extraction_intensity_feature_list")
         self.intensity_feature_list.search_field.setObjectName("feature_extraction_intensity_feature_search_field")
-        self.intensity_features_hint = QLabel()
-        self.intensity_features_hint.setObjectName("feature_extraction_intensity_features_hint")
-        self.intensity_features_hint.setWordWrap(True)
 
         self.morphology_feature_list = self._create_feature_list("morphology features", _MORPHOLOGY_FEATURES)
         self.morphology_feature_list.setObjectName("feature_extraction_morphology_feature_list")
@@ -542,18 +544,19 @@ class FeatureExtractionWidget(QWidget):
             "Calculation is enabled once the shared SpatialData selection and feature choices form a valid extraction request.",
         )
 
-        self.selection_status = QLabel()
-        self.selection_status.setObjectName("feature_extraction_selection_status")
-        self.selection_status.setWordWrap(True)
-        self.selection_status.hide()
+        # The one status card of the widget, just above Calculate: what is left to do, or the batch to calculate.
+        self.status_card = QLabel()
+        self.status_card.setObjectName("feature_extraction_status_card")
+        self.status_card.setWordWrap(True)
 
-        self.controller_feedback = QLabel()
-        self.controller_feedback.setObjectName("feature_extraction_controller_feedback")
-        self.controller_feedback.setWordWrap(True)
-        self.controller_feedback.hide()
+        self.features_section_heading = create_section_heading("Features")
+        self.features_section_heading.setObjectName("feature_extraction_features_section_heading")
+        self.output_section_heading = create_section_heading("Output")
+        self.output_section_heading.setObjectName("feature_extraction_output_section_heading")
 
         selector_layout.addRow(self._create_form_label("Coordinate systems"), self.coordinate_system_list.search_field)
         selector_layout.addRow(self.coordinate_system_list)
+        shared_controls_layout.addRow(self.features_section_heading)
         shared_controls_layout.addRow(self._create_form_label("Channels"), self.channel_list.search_field)
         shared_controls_layout.addRow(self.channel_list)
         shared_controls_layout.addRow(self.channel_selection_note_label)
@@ -561,11 +564,11 @@ class FeatureExtractionWidget(QWidget):
             self._create_form_label("Intensity features"), self.intensity_feature_list.search_field
         )
         shared_controls_layout.addRow(self.intensity_feature_list)
-        shared_controls_layout.addRow(self.intensity_features_hint)
         shared_controls_layout.addRow(
             self._create_form_label("Morphology features"), self.morphology_feature_list.search_field
         )
         shared_controls_layout.addRow(self.morphology_feature_list)
+        shared_controls_layout.addRow(self.output_section_heading)
         shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
         shared_controls_layout.addRow(self._create_form_label("Feature matrix key"), self.output_key_line_edit)
@@ -574,12 +577,15 @@ class FeatureExtractionWidget(QWidget):
 
         content_layout.addWidget(title)
         content_layout.addLayout(selector_layout)
-        content_layout.addWidget(self.selection_status)
-        content_layout.addWidget(self.controller_feedback)
         content_layout.addWidget(self.triplet_card)
         content_layout.addLayout(shared_controls_layout)
+        content_layout.addWidget(self.status_card)
         content_layout.addWidget(self.calculate_action_row)
         content_layout.addStretch(1)
+        # The forms above the card, in it and below it share one label width: the
+        # fields of the outer forms start at one x, and those of the card at that
+        # x plus the card's inset, as do its labels.
+        align_form_label_widths(self, (selector_layout, self.triplet_card_form, shared_controls_layout))
 
         self._app_state.sdata_changed.connect(self._on_sdata_changed)
         self._app_state.table_state_changed.connect(self._on_table_state_changed)
@@ -592,7 +598,6 @@ class FeatureExtractionWidget(QWidget):
         #     worker finished
         #       → controller._on_worker_finished() → _clear_job(): busy mark released
         self.destroyed.connect(self._feature_extraction_controller.shutdown)
-        self._update_intensity_features_hint()
         self.refresh_from_sdata(self._app_state.sdata)
 
     @property
@@ -698,7 +703,6 @@ class FeatureExtractionWidget(QWidget):
         self._refresh_coordinate_systems()
         self._refresh_batch_channel_options()
         self._refresh_table_names()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _on_sdata_changed(self, sdata: SpatialData | None) -> None:
@@ -822,7 +826,8 @@ class FeatureExtractionWidget(QWidget):
         self.image_input.value_changed.connect(self._on_triplet_card_image_changed)
         self.image_note_label = self._create_triplet_card_note_label("feature_extraction_image_note")
 
-        form = QFormLayout()
+        self.triplet_card_form = QFormLayout()
+        form = self.triplet_card_form
         form.setContentsMargins(0, 0, 0, 0)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -1336,7 +1341,6 @@ class FeatureExtractionWidget(QWidget):
         )
         self._refresh_table_names()
         self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _on_triplet_card_segmentation_changed(self, display_name: str) -> None:
@@ -1361,7 +1365,6 @@ class FeatureExtractionWidget(QWidget):
         )
         self._refresh_table_names()
         self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _on_triplet_card_image_changed(self, display_name: str) -> None:
@@ -1378,7 +1381,6 @@ class FeatureExtractionWidget(QWidget):
         self._sync_remembered_card_selection_from_state(coordinate_system, next_state)
         self._show_card_states()
         self._refresh_batch_channel_options()
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _clear_batch_channel_options(self) -> None:
@@ -1509,7 +1511,6 @@ class FeatureExtractionWidget(QWidget):
         `_selected_row` is always `None`: the channel list has no selection.
         """
         self._channel_selection_memory.remember(self.channel_list.choices(), channel_names)
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _resolve_staged_batch_state(self) -> _FeatureExtractionStagedBatchState:
@@ -1732,7 +1733,6 @@ class FeatureExtractionWidget(QWidget):
 
         `_selected_row` is always `None`: the feature lists have no selection.
         """
-        self._update_intensity_features_hint()
         self._bind_current_selection()
 
     def _on_feature_key_changed(self, _text: str) -> None:
@@ -1848,58 +1848,8 @@ class FeatureExtractionWidget(QWidget):
     def _has_intensity_features_selected(self) -> bool:
         return bool(self.intensity_feature_list.values())
 
-    def _has_selected_segmentation_without_image(self) -> bool:
-        for coordinate_system in self._checked_coordinate_system_names():
-            state = self._triplet_card_states_by_coordinate_system.get(coordinate_system)
-            if state is None or state.selected_label_option is None:
-                continue
-            if state.selected_image_option is None:
-                return True
-        return False
-
     def _has_empty_intensity_channel_selection(self) -> bool:
         return self.selected_extraction_channel_names == ()
-
-    def _update_intensity_features_hint(self) -> None:
-        if not self._has_intensity_features_selected():
-            self.intensity_features_hint.setText("")
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_INFO_STYLESHEET)
-            self.intensity_features_hint.setVisible(False)
-            return
-
-        if self._has_selected_segmentation_without_image():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so choose an image for every extraction target before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if self._batch_channel_error is not None:
-            self.intensity_features_hint.setText(self._batch_channel_error)
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if not self._selected_visible_image_options():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so choose an image before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        if self._has_empty_intensity_channel_selection():
-            self.intensity_features_hint.setText(
-                "Intensity features are selected, so add at least one channel before calculating."
-            )
-            self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_WARNING_STYLESHEET)
-            self.intensity_features_hint.setVisible(True)
-            return
-
-        self.intensity_features_hint.setText("")
-        self.intensity_features_hint.setStyleSheet(_FEATURE_HINT_INFO_STYLESHEET)
-        self.intensity_features_hint.setVisible(False)
 
     def _validate_selected_table_binding(
         self,
@@ -1981,19 +1931,15 @@ class FeatureExtractionWidget(QWidget):
             self.selected_feature_key,
             create_table=self._table_target_state.create_table,
         )
-        self._update_selection_status()
-
-    def _update_selection_status(self) -> None:
-        self._update_primary_status_card()
-        self._update_feature_extraction_feedback()
+        self._update_status_card()
         self._update_calculate_controls()
 
-    def _build_selection_status_entries(self):
+    def _build_status_card_entries(self):
         checked_coordinate_systems = self._staged_batch_state.checked_coordinate_systems
         labels_names_by_coordinate_system: dict[str, str | None] = {}
         image_names_by_coordinate_system: dict[str, str | None] = {}
         blocking_reasons_by_coordinate_system: dict[str, str | None] = {}
-        channel_blocking_reason = self._selection_status_channel_blocking_reason()
+        channel_blocking_reason = self._status_card_channel_blocking_reason()
         incompatible_coordinate_systems = set(self._batch_channel_state.incompatible_coordinate_systems)
         requires_image = self._has_intensity_features_selected()
         has_empty_channel_selection = requires_image and self._has_empty_intensity_channel_selection()
@@ -2028,7 +1974,7 @@ class FeatureExtractionWidget(QWidget):
             blocking_reasons_by_coordinate_system=blocking_reasons_by_coordinate_system,
         )
 
-    def _selection_status_channel_blocking_reason(self) -> str | None:
+    def _status_card_channel_blocking_reason(self) -> str | None:
         if self._batch_channel_error is None:
             return None
 
@@ -2044,7 +1990,7 @@ class FeatureExtractionWidget(QWidget):
             return "channel names do not match"
         return "incompatible channel names"
 
-    def _selection_status_table_blocker(self) -> str | None:
+    def _status_card_table_blocker(self) -> str | None:
         if self._table_target_state.create_table:
             if self._table_target_state.error_text is not None or self._table_target_state.table_name is None:
                 return "create_invalid"
@@ -2056,34 +2002,24 @@ class FeatureExtractionWidget(QWidget):
             return "invalid"
         return None
 
-    def _apply_status_card_spec(
-        self,
-        label: QLabel,
-        spec: _FeatureExtractionStatusCardSpec | None,
-    ) -> None:
-        if spec is None:
-            label.setText("")
-            label.setToolTip("")
-            label.setVisible(False)
-            return
-
+    def _update_status_card(self) -> None:
+        spec: _FeatureExtractionStatusCardSpec = build_feature_extraction_status_card_spec(
+            has_spatialdata=self._app_state.sdata is not None,
+            checked_coordinate_systems=self._staged_batch_state.checked_coordinate_systems,
+            entries=self._build_status_card_entries(),
+            has_features=bool(self.selected_feature_names),
+            table_blocker=self._status_card_table_blocker(),
+            table_tooltip_message=self._table_target_state.error_text,
+            has_feature_key=self.selected_feature_key is not None,
+            controller_status=self._controller_status(),
+        )
         set_status_card(
-            label,
+            self.status_card,
             title=spec.title,
             lines=list(spec.lines),
             kind=spec.kind,
             tooltip_message=spec.tooltip_message,
         )
-
-    def _update_primary_status_card(self) -> None:
-        spec = build_feature_extraction_selection_status_card_spec(
-            has_spatialdata=self._app_state.sdata is not None,
-            checked_coordinate_systems=self._staged_batch_state.checked_coordinate_systems,
-            entries=self._build_selection_status_entries(),
-            table_blocker=self._selection_status_table_blocker(),
-            table_tooltip_message=self._table_target_state.error_text,
-        )
-        self._apply_status_card_spec(self.selection_status, spec)
 
     def _expected_controller_binding_state(self) -> FeatureExtractionBindingState:
         triplets: tuple[FeatureExtractionTriplet, ...] = ()
@@ -2104,21 +2040,17 @@ class FeatureExtractionWidget(QWidget):
         # holds an older request than the widget's currently resolved UI state.
         return self._feature_extraction_controller.binding_state == self._expected_controller_binding_state()
 
-    def _should_show_controller_feedback(self) -> bool:
-        return (
+    def _controller_status(self) -> _FeatureExtractionControllerStatus | None:
+        """Return the controller's message about the staged batch, or `None` while it is bound to another one."""
+        controller = self._feature_extraction_controller
+        if not (
             self._staged_batch_state.is_bindable
             and self._table_target_state.is_ready
             and self._controller_is_bound_to_staged_batch()
-            and bool(self._feature_extraction_controller.status_message)
-        )
-
-    def _update_feature_extraction_feedback(self) -> None:
-        spec = build_feature_extraction_controller_feedback_card_spec(
-            is_visible=self._should_show_controller_feedback(),
-            message=self._feature_extraction_controller.status_message,
-            kind=self._feature_extraction_controller.status_kind,
-        )
-        self._apply_status_card_spec(self.controller_feedback, spec)
+            and controller.status_message
+        ):
+            return None
+        return _FeatureExtractionControllerStatus(message=controller.status_message, kind=controller.status_kind)
 
     def _get_calculate_button_blocking_reason(self) -> str | None:
         if self.selected_spatialdata is None:
@@ -2172,7 +2104,7 @@ class FeatureExtractionWidget(QWidget):
         self._set_tooltip(self.calculate_button, blocking_reason)
 
     def _on_controller_state_changed(self) -> None:
-        self._update_feature_extraction_feedback()
+        self._update_status_card()
         self._update_calculate_controls()
 
     def _on_table_busy_state_changed(self, value: object) -> None:
