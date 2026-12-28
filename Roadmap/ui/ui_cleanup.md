@@ -364,9 +364,25 @@ renders on macOS.
    the create choice apart by its text. Left as they are for now: the shapes
    buttons that stay disabled until there is a layer; hiding them until they
    apply is a choice about the workflow.
-3. **Object Classification.** One status card; the user-class row without
-   its box; sections; placeholders on the empty combos; no stale-model
-   warning before a model exists.
+3. **Object Classification.** One status card; a class list in place of the
+   user-class box; sections; placeholders on the empty combos; no stale-model
+   warning before a model exists. Agreed so far:
+   - Done together with
+     [named classifications](../object_classification_custom/named_classifications.md):
+     the user names the annotation column and its classes, so one table holds
+     several classifiers. That brings a field for the annotation column, the
+     class list, and Color by for the chosen column. It changes
+     `spatiato.core`, the controllers and what the widget does, an exception
+     to the non-goals, agreed because the same form changes either way.
+   - The "Register feature matrix" row shows only when the chosen feature
+     matrix has no metadata, the one state its button can fix. A matrix with
+     metadata has no row, also when that metadata does not match the matrix:
+     the widget does not overwrite metadata that is already there. Messages
+     about metadata then no longer mention the button.
+   - A matrix without metadata is a next step, an `info` card (rule 2): one
+     click on "Register feature matrix" fixes it. The controller marks it as
+     a next step. Metadata that does not match the matrix, a matrix that
+     cannot be used and a matrix gone from `.obsm` stay `warning`.
 4. **Feature Extraction.** Done. Agreed from before/after mockups at first
    open, with two samples and with 60 samples:
    - Labels, Image and Table become `SearchableChoiceInput`s (rule 10). "No
@@ -514,7 +530,5 @@ renders on macOS.
   sentence case.
 - **Tone of `info`.** Is the filled blue `info` card quiet enough for next-step
   messages, or do they need a quieter kind without a fill?
-- **"Register feature matrix".** Show the row only when the chosen feature
-  matrix has no metadata, instead of a disabled button most of the time?
 - **Histogram button wording.** "Show histogram" or "Calculate", as in Feature
   Extraction?
