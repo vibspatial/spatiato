@@ -97,6 +97,20 @@ def add_channel(widget: FeatureExtractionWidget, channel_name: str) -> None:
     search_field.returnPressed.emit()
 
 
+def add_intensity_feature(widget: FeatureExtractionWidget, feature_name: str) -> None:
+    """Add `feature_name` to the intensity features, as a user does: type its name, then Return."""
+    search_field = widget.intensity_feature_list.search_field
+    search_field.setText(feature_name)
+    search_field.returnPressed.emit()
+
+
+def add_morphology_feature(widget: FeatureExtractionWidget, feature_name: str) -> None:
+    """Add `feature_name` to the morphology features, as a user does: type its name, then Return."""
+    search_field = widget.morphology_feature_list.search_field
+    search_field.setText(feature_name)
+    search_field.returnPressed.emit()
+
+
 def select_coordinate_system(widget: FeatureExtractionWidget, coordinate_system: str) -> None:
     """Select the row of `coordinate_system`, so that the card shows it, as a click on the row does."""
     widget.coordinate_system_list.row_for(coordinate_system).clicked.emit()
@@ -243,7 +257,7 @@ def test_feature_extraction_widget_destruction_keeps_the_table_busy_until_worker
     monkeypatch.setattr(controller, "_create_feature_extraction_worker", lambda _job: worker)
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     assert app_state.is_table_busy(sdata_blobs, "table") is False
     assert widget.calculate_button.isEnabled()
@@ -276,7 +290,7 @@ def test_feature_extraction_widget_disables_write_and_reload_of_its_table_with_t
     monkeypatch.setattr(widget._feature_extraction_controller, "_create_feature_extraction_worker", lambda _job: worker)
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     controls.bind(backed_sdata_blobs, "table", "blobs_labels")
     reload_events: list[TableStateChangedEvent] = []
     app_state.table_state_changed.connect(
@@ -798,7 +812,7 @@ def test_feature_extraction_widget_blocks_intensity_features_without_added_chann
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
+    add_intensity_feature(widget, "mean")
     choose_choice(widget.image_input, 1)
     widget.output_key_line_edit.setText("features")
 
@@ -962,7 +976,7 @@ def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_err
     add_coordinate_system(widget, "global")
     choose(widget.segmentation_input, "blobs_labels")
     choose(widget.image_input, "duplicate_channels_image")
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
+    add_intensity_feature(widget, "mean")
 
     duplicate_channel_names_text = (
         "One or more selected images expose duplicate channel names. "
@@ -1146,7 +1160,7 @@ def test_feature_extraction_widget_binds_create_table_mode_into_controller(
 
     add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     assert widget.selected_table_mode == "create"
     assert bind_batch_calls
@@ -1178,7 +1192,7 @@ def test_feature_extraction_widget_create_table_binding_matches_expected_control
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     expected_state = FeatureExtractionBindingState(
         sdata=sdata_blobs,
@@ -1215,7 +1229,7 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_missing_or_inval
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     widget.new_table_name_line_edit.clear()
 
@@ -1245,7 +1259,7 @@ def test_feature_extraction_widget_blocks_create_table_mode_for_table_name_colli
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.new_table_name_line_edit.setText("table")
 
     assert widget.selected_table_mode == "create"
@@ -1285,7 +1299,7 @@ def test_feature_extraction_widget_uses_batch_table_error_as_status_tooltip(
     assert "duplicate values within that region" in tooltip
 
 
-def test_feature_extraction_widget_exposes_grouped_feature_checkboxes(qtbot) -> None:
+def test_feature_extraction_widget_offers_the_features_with_none_added(qtbot) -> None:
     widget = FeatureExtractionWidget()
 
     qtbot.addWidget(widget)
@@ -1295,13 +1309,27 @@ def test_feature_extraction_widget_exposes_grouped_feature_checkboxes(qtbot) -> 
     # The page keeps one width whether or not it scrolls.
     assert scroll_area.findChild(_ScrollBarSpaceReserver) is not None
     assert scroll_area.widgetResizable()
-    assert widget.intensity_features_group.title() == "Intensity features"
-    assert widget.morphology_features_group.title() == "Morphology features"
     assert widget.calculate_button.styleSheet() == MAIN_ACTION_BUTTON_STYLESHEET
-    assert widget.findChild(QCheckBox, "feature_checkbox_mean") is not None
-    assert widget.findChild(QCheckBox, "feature_checkbox_var") is not None
-    assert widget.findChild(QCheckBox, "feature_checkbox_area") is not None
-    assert widget.findChild(QCheckBox, "feature_checkbox_perimeter") is not None
+    assert widget.intensity_feature_list.choices() == ("sum", "mean", "var", "min", "max", "kurtosis", "skew")
+    assert widget.morphology_feature_list.choices() == (
+        "area",
+        "eccentricity",
+        "major_axis_length",
+        "minor_axis_length",
+        "perimeter",
+        "convex_area",
+        "equivalent_diameter",
+        "major_minor_axis_ratio",
+        "perim_square_over_area",
+        "major_axis_equiv_diam_ratio",
+        "convex_hull_resid",
+        "centroid_dif",
+    )
+    assert widget.intensity_feature_list.values() == ()
+    assert widget.morphology_feature_list.values() == ()
+    assert widget.intensity_feature_list.search_field.placeholderText() == "Search and add intensity features"
+    assert widget.morphology_feature_list.search_field.placeholderText() == "Search and add morphology features"
+    assert widget.selected_feature_names == ()
     assert widget.findChild(QCheckBox, "feature_extraction_overwrite_feature_key_checkbox") is None
     assert widget.intensity_features_hint.isHidden()
 
@@ -1336,9 +1364,10 @@ def test_feature_extraction_widget_reads_back_feature_selection_and_output_key(q
 
     qtbot.addWidget(widget)
 
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
-    widget.findChild(QCheckBox, "feature_checkbox_var").setChecked(True)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    # Added out of order: the features keep the order of their lists, intensity first.
+    add_morphology_feature(widget, "area")
+    add_intensity_feature(widget, "var")
+    add_intensity_feature(widget, "mean")
     widget.output_key_line_edit.setText("object_features")
 
     assert widget.selected_feature_names == ("mean", "var", "area")
@@ -1359,7 +1388,7 @@ def test_feature_extraction_widget_hides_intensity_warning_when_image_is_selecte
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
     choose_choice(widget.image_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
+    add_intensity_feature(widget, "mean")
     add_channel(widget, "0")
 
     assert widget.selected_image_name == "blobs_image"
@@ -1385,7 +1414,7 @@ def test_feature_extraction_widget_rebinds_controller_when_inputs_change(
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features")
 
     assert bind_batch_calls
@@ -1426,7 +1455,7 @@ def test_feature_extraction_widget_binds_selected_channels_into_controller(
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
+    add_intensity_feature(widget, "mean")
     choose_choice(widget.image_input, 1)
     add_channel(widget, "0")
     add_channel(widget, "2")
@@ -1461,7 +1490,7 @@ def test_feature_extraction_widget_enables_calculate_for_valid_morphology_batch(
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features")
 
     assert widget.calculate_button.isEnabled() is True
@@ -1482,7 +1511,7 @@ def test_feature_extraction_widget_blocks_spatialdata_invalid_feature_key(
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features tst")
 
     assert widget.calculate_button.isEnabled() is False
@@ -1505,7 +1534,7 @@ def test_feature_extraction_widget_keeps_calculate_disabled_for_intensity_featur
 
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_mean").setChecked(True)
+    add_intensity_feature(widget, "mean")
     widget.output_key_line_edit.setText("features")
 
     assert widget.calculate_button.isEnabled() is False
@@ -1525,7 +1554,7 @@ def test_feature_extraction_widget_blocks_when_no_coordinate_system_is_checked(
 
     qtbot.addWidget(widget)
 
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features")
     assert widget.coordinate_system_list.values() == ()
     widget._bind_current_selection()
@@ -1544,7 +1573,7 @@ def test_feature_extraction_widget_does_not_launch_controller_while_calculation_
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features")
 
     calls: list[bool | None] = []
@@ -1568,7 +1597,7 @@ def test_feature_extraction_widget_does_not_launch_non_overwrite_run_while_calcu
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("new_features")
 
     overwrite_calls: list[bool | None] = []
@@ -1592,7 +1621,7 @@ def test_feature_extraction_widget_does_not_prompt_before_overwriting_while_calc
     widget = FeatureExtractionWidget(viewer)
 
     qtbot.addWidget(widget)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("existing_features")
     sdata_blobs.tables["table"].obsm["existing_features"] = np.zeros((sdata_blobs.tables["table"].n_obs, 1))
 
@@ -1614,7 +1643,7 @@ def test_feature_extraction_widget_does_not_prompt_for_existing_feature_key_in_c
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     choose_choice(widget.segmentation_input, 1)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("existing_features")
     sdata_blobs.tables["table"].obsm["existing_features"] = np.zeros((sdata_blobs.tables["table"].n_obs, 1))
 
@@ -1665,7 +1694,7 @@ def _ready_widget(qtbot, sdata: SpatialData, feature_key: str) -> FeatureExtract
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText(feature_key)
     assert widget.selected_table_name == "table"
     assert widget.calculate_button.isEnabled() is True
@@ -1846,7 +1875,7 @@ def test_feature_extraction_widget_promotes_created_table_to_existing_selection(
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     assert widget.selected_table_mode == "create"
     assert widget.selected_new_table_name == "new_table"
@@ -1898,7 +1927,7 @@ def test_feature_extraction_widget_uses_existing_overwrite_prompt_after_created_
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
 
     sdata_blobs.tables["new_table"] = sdata_blobs.tables["table"].copy()
     sdata_blobs.tables["new_table"].obsm["features"] = np.zeros((sdata_blobs.tables["new_table"].n_obs, 1))
@@ -1933,7 +1962,7 @@ def _launch_create_table_job(qtbot, sdata: SpatialData) -> tuple[FeatureExtracti
     select_segmentation(widget, "global", 0)
     choose(widget.table_input, "Create table...")
     widget.new_table_name_line_edit.setText("new_table")
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.calculate_button.click()
     assert worker.started is True
     return widget, worker
@@ -2110,7 +2139,7 @@ def test_feature_extraction_widget_adopts_reloaded_feature_matrix_state_without_
     qtbot.addWidget(widget)
     add_coordinate_system(widget, "global")
     select_segmentation(widget, "global", 0)
-    widget.findChild(QCheckBox, "feature_checkbox_area").setChecked(True)
+    add_morphology_feature(widget, "area")
     widget.output_key_line_edit.setText("features_1")
     table = backed_sdata_blobs.tables["table"]
     del table.obsm["features_1"]

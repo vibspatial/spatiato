@@ -11,7 +11,6 @@ from matplotlib.colors import to_rgba
 from napari.components import ViewerModel
 from napari.layers import Labels
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QCheckBox
 from spatialdata import SpatialData, read_zarr
 
 import spatiato.widgets.object_classification.controller as classifier_module
@@ -82,9 +81,8 @@ def _configure_feature_extraction(widget: FeatureExtractionWidget, *, feature_ke
     widget.coordinate_system_list.search_field.setText("global")
     widget.coordinate_system_list.search_field.returnPressed.emit()
     choose(widget.segmentation_input, "blobs_labels")
-    feature_checkbox = widget.findChild(QCheckBox, "feature_checkbox_area")
-    assert feature_checkbox is not None
-    feature_checkbox.setChecked(True)
+    widget.morphology_feature_list.search_field.setText("area")
+    widget.morphology_feature_list.search_field.returnPressed.emit()
     widget.output_key_line_edit.setText(feature_key)
     assert widget.selected_table_name == "table"
     assert widget.calculate_button.isEnabled()

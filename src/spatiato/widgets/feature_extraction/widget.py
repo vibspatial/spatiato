@@ -7,11 +7,9 @@ from typing import TYPE_CHECKING, Literal
 
 from qtpy.QtCore import QSignalBlocker, Qt
 from qtpy.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -51,7 +49,6 @@ from spatiato.widgets.common.labels import _ElidedLabel, create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE, set_status_card
-from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _FEATURE_CHECKBOX_STYLESHEET
 from spatiato.widgets.common.stylesheets import (
     MAIN_ACTION_BUTTON_STYLESHEET,
     PRIMARY_BUTTON_STYLESHEET,
@@ -68,7 +65,6 @@ from spatiato.widgets.common.theme import (
     WIDGET_WARNING_TEXT_COLOR,
 )
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
-from spatiato.widgets.common.theme import WIDGET_SURFACE_COLOR as _WIDGET_SURFACE_COLOR
 from spatiato.widgets.feature_extraction.controller import (
     FeatureExtractionBindingState,
     FeatureExtractionController,
@@ -91,24 +87,6 @@ if TYPE_CHECKING:
 
 
 _INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QLineEdit")
-_FEATURE_GROUP_STYLESHEET = (
-    "QGroupBox {"
-    f"background-color: {WIDGET_PANEL_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; "
-    "border-radius: 10px; "
-    f"color: {WIDGET_TEXT_COLOR}; "
-    "font-weight: 700; "
-    "margin-top: 10px; "
-    "padding: 12px 12px 10px 12px;}"
-    "QGroupBox QComboBox, QGroupBox QLineEdit {"
-    "font-weight: 400;"
-    "}"
-    "QGroupBox::title {"
-    "subcontrol-origin: margin; "
-    "left: 12px; "
-    f"padding: 0 6px; color: {WIDGET_TEXT_COLOR}; background-color: {_WIDGET_SURFACE_COLOR};"
-    "}"
-)
 _FEATURE_HINT_INFO_PALETTE = STATUS_CARD_PALETTE["info"]
 _FEATURE_HINT_INFO_STYLESHEET = (
     "QLabel {"
@@ -166,7 +144,6 @@ def _find_option_by_display_name[OptionT: (SpatialDataLabelsOption, SpatialDataI
 # "No image" and "Create table..." are choices next to element names. Element
 # names have no spaces, so no element has either name.
 _CREATE_TABLE_OPTION_TEXT = "Create table..."
-_FEATURE_GROUPS_TOP_SPACING = 12
 _CHOOSE_SEGMENTATION_TEXT = "Choose a labels element"
 # What an empty Image, Channels or Table field says: why it is empty, and what to do first.
 _IMAGE_NEEDS_LABELS_TEXT = "Choose labels first"
@@ -431,7 +408,6 @@ class FeatureExtractionWidget(QWidget):
         self._coordinate_systems: list[str] = []
         self._checked_coordinate_systems: list[str] = []
         self._selected_coordinate_system: str | None = None
-        self._feature_checkboxes: dict[str, QCheckBox] = {}
         # One resolved card state per added coordinate system; the card shows
         # the state of the selected one, which `_triplet_card_state` mirrors.
         self._triplet_card_states_by_coordinate_system: dict[str, _FeatureExtractionTripletCardState] = {}
@@ -537,21 +513,16 @@ class FeatureExtractionWidget(QWidget):
             'This key names the feature matrix created by the Feature Extraction widget. It will appear in the Object Classification widget under "Feature matrix". The matrix is stored in the selected table as `.obsm[output_key]`, with companion metadata in `.uns["feature_matrices"][output_key]`.',
         )
 
-        self.intensity_features_group = self._create_feature_group(
-            "Intensity features",
-            _INTENSITY_FEATURES,
-            object_name="feature_extraction_intensity_features_group",
-        )
+        self.intensity_feature_list = self._create_feature_list("intensity features", _INTENSITY_FEATURES)
+        self.intensity_feature_list.setObjectName("feature_extraction_intensity_feature_list")
+        self.intensity_feature_list.search_field.setObjectName("feature_extraction_intensity_feature_search_field")
         self.intensity_features_hint = QLabel()
         self.intensity_features_hint.setObjectName("feature_extraction_intensity_features_hint")
         self.intensity_features_hint.setWordWrap(True)
-        self.intensity_features_group.layout().addWidget(self.intensity_features_hint)
 
-        self.morphology_features_group = self._create_feature_group(
-            "Morphology features",
-            _MORPHOLOGY_FEATURES,
-            object_name="feature_extraction_morphology_features_group",
-        )
+        self.morphology_feature_list = self._create_feature_list("morphology features", _MORPHOLOGY_FEATURES)
+        self.morphology_feature_list.setObjectName("feature_extraction_morphology_feature_list")
+        self.morphology_feature_list.search_field.setObjectName("feature_extraction_morphology_feature_search_field")
 
         self.calculate_action_row = QWidget()
         self.calculate_action_row.setObjectName("feature_extraction_calculate_action_row")
@@ -586,6 +557,15 @@ class FeatureExtractionWidget(QWidget):
         shared_controls_layout.addRow(self._create_form_label("Channels"), self.channel_list.search_field)
         shared_controls_layout.addRow(self.channel_list)
         shared_controls_layout.addRow(self.channel_selection_note_label)
+        shared_controls_layout.addRow(
+            self._create_form_label("Intensity features"), self.intensity_feature_list.search_field
+        )
+        shared_controls_layout.addRow(self.intensity_feature_list)
+        shared_controls_layout.addRow(self.intensity_features_hint)
+        shared_controls_layout.addRow(
+            self._create_form_label("Morphology features"), self.morphology_feature_list.search_field
+        )
+        shared_controls_layout.addRow(self.morphology_feature_list)
         shared_controls_layout.addRow(self._create_form_label("Table"), self.table_input)
         shared_controls_layout.addRow(self.new_table_name_label, self.new_table_name_line_edit)
         shared_controls_layout.addRow(self._create_form_label("Feature matrix key"), self.output_key_line_edit)
@@ -598,9 +578,6 @@ class FeatureExtractionWidget(QWidget):
         content_layout.addWidget(self.controller_feedback)
         content_layout.addWidget(self.triplet_card)
         content_layout.addLayout(shared_controls_layout)
-        content_layout.addSpacing(_FEATURE_GROUPS_TOP_SPACING)
-        content_layout.addWidget(self.intensity_features_group)
-        content_layout.addWidget(self.morphology_features_group)
         content_layout.addWidget(self.calculate_action_row)
         content_layout.addStretch(1)
 
@@ -696,9 +673,8 @@ class FeatureExtractionWidget(QWidget):
 
     @property
     def selected_feature_names(self) -> tuple[str, ...]:
-        """Return selected feature names in stable UI order."""
-        ordered_features = (*_INTENSITY_FEATURES, *_MORPHOLOGY_FEATURES)
-        return tuple(feature for feature in ordered_features if self._feature_checkboxes[feature].isChecked())
+        """Return the added features: the intensity features, then the morphology features, each in their list's order."""
+        return (*self.intensity_feature_list.values(), *self.morphology_feature_list.values())
 
     @property
     def selected_feature_key(self) -> str | None:
@@ -872,27 +848,13 @@ class FeatureExtractionWidget(QWidget):
             _FeatureExtractionCardSelection(label_identity=None, image_identity=None, chose_no_image=False),
         )
 
-    def _create_feature_group(self, title: str, feature_names: tuple[str, ...], *, object_name: str) -> QGroupBox:
-        group = QGroupBox(title)
-        group.setObjectName(object_name)
-        group.setStyleSheet(_FEATURE_GROUP_STYLESHEET)
-        layout = QVBoxLayout(group)
-        layout.setContentsMargins(12, 18, 12, 8)
-        layout.setSpacing(8)
-
-        feature_layout = QVBoxLayout()
-        feature_layout.setContentsMargins(0, 0, 0, 0)
-        feature_layout.setSpacing(6)
-        for feature_name in feature_names:
-            checkbox = QCheckBox(feature_name)
-            checkbox.setObjectName(f"feature_checkbox_{feature_name}")
-            checkbox.setStyleSheet(_FEATURE_CHECKBOX_STYLESHEET)
-            checkbox.toggled.connect(self._on_feature_selection_changed)
-            self._feature_checkboxes[feature_name] = checkbox
-            feature_layout.addWidget(checkbox)
-
-        layout.addLayout(feature_layout)
-        return group
+    def _create_feature_list(self, noun: str, feature_names: tuple[str, ...]) -> SearchableChoiceList:
+        """Create a list of features to add, such as the intensity features, with none added."""
+        feature_list = SearchableChoiceList(noun=noun, placeholder_text=f"Search and add {noun}")
+        # Setting the list from code emits nothing.
+        feature_list.set_choices(feature_names, values=())
+        feature_list.changed.connect(self._on_feature_list_changed)
+        return feature_list
 
     def _set_tooltip(self, widget: QWidget, message: str) -> None:
         widget.setToolTip(format_tooltip(message))
@@ -1541,8 +1503,11 @@ class FeatureExtractionWidget(QWidget):
         self.channel_selection_note_label.setText(self._batch_channel_error or "")
         self.channel_selection_note_label.setVisible(self._batch_channel_error is not None)
 
-    def _on_channel_list_changed(self, channel_names: tuple[str, ...], _selected_channel_name: object) -> None:
-        """Remember the channels the user added or removed, and rebind."""
+    def _on_channel_list_changed(self, channel_names: tuple[str, ...], _selected_row: object) -> None:
+        """Remember the channels the user added or removed, and rebind.
+
+        `_selected_row` is always `None`: the channel list has no selection.
+        """
         self._channel_selection_memory.remember(self.channel_list.choices(), channel_names)
         self._update_intensity_features_hint()
         self._bind_current_selection()
@@ -1762,7 +1727,11 @@ class FeatureExtractionWidget(QWidget):
         self._sync_coordinate_system_list()
         self._recompute_card_states()
 
-    def _on_feature_selection_changed(self, _checked: bool) -> None:
+    def _on_feature_list_changed(self, _list_feature_names: tuple[str, ...], _selected_row: object) -> None:
+        """Adopt the features the user added or removed, in either list.
+
+        `_selected_row` is always `None`: the feature lists have no selection.
+        """
         self._update_intensity_features_hint()
         self._bind_current_selection()
 
@@ -1877,7 +1846,7 @@ class FeatureExtractionWidget(QWidget):
         return dialog.exec() == QDialog.DialogCode.Accepted
 
     def _has_intensity_features_selected(self) -> bool:
-        return any(self._feature_checkboxes[name].isChecked() for name in _INTENSITY_FEATURES)
+        return bool(self.intensity_feature_list.values())
 
     def _has_selected_segmentation_without_image(self) -> bool:
         for coordinate_system in self._checked_coordinate_system_names():
