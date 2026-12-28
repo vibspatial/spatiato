@@ -366,23 +366,88 @@ renders on macOS.
    apply is a choice about the workflow.
 3. **Object Classification.** One status card; a class list in place of the
    user-class box; sections; placeholders on the empty combos; no stale-model
-   warning before a model exists. Agreed so far:
+   warning before a model exists. Agreed from before/after mockups at first
+   open, with labels chosen, with a new annotation column, with too few
+   annotations, ready to train, trained, stale, and for each feature matrix
+   problem:
    - Done together with
      [named classifications](../object_classification_custom/named_classifications.md):
      the user names the annotation column and its classes, so one table holds
      several classifiers. That brings a field for the annotation column, the
-     class list, and Color by for the chosen column. It changes
-     `spatiato.core`, the controllers and what the widget does, an exception
-     to the non-goals, agreed because the same form changes either way.
+     class list, and Color by for the chosen column; that document describes
+     them. It changes `spatiato.core`, the controllers and what the widget
+     does, an exception to the non-goals, agreed because the same form changes
+     either way.
+   - The coordinate system, labels element and table, which both sections
+     use, sit at the top without a heading, as in Annotation and Feature
+     Extraction. Then three section headings (rule 6): "Annotate objects"
+     (Annotations, Color by, Classes, Picked object, then "Assign (A)" and
+     "Clear (R)"), "Classify objects" (Feature matrix, "Register feature
+     matrix" when it shows, Training scope, Prediction scope, Auto-train) and
+     "Table state" (Write table state and Reload table state). The feature
+     matrix is in "Classify objects" because only training and predicting use
+     it: annotating needs none. The form labels of all sections have one width
+     (`align_form_label_widths`).
+   - Write table state and Reload table state have a section of their own,
+     because they save and reload the annotations as much as the predictions:
+     a user who only annotates needs them too. Their feedback card, today
+     "Persistence Updated", sits in that section, under the buttons. Annotation
+     keeps its buttons under "Annotate objects in shapes", the one section
+     there that writes the table; "Draw shapes" has Save shapes and Reload
+     shapes.
+   - One status card, just above "Train classifier" and "Export classifier",
+     as in Annotation (rule 3). It replaces the five cards of today:
+     Classifier Preparation, Selection, the annotation feedback, the
+     classifier feedback and the warning card. The counts, scopes and features
+     of the Classifier Preparation card go in its tooltip. A row of "Picked
+     object", such as "12 · CD8+", takes the place of the Selection card.
+   - The card in the main states. It shows the first state that applies, in
+     the order of the page, so a table without a feature matrix first leads
+     the user through annotating, which needs none:
+
+     | State | Title | Kind |
+     | --- | --- | --- |
+     | No labels element chosen | Choose Labels | `info` |
+     | No annotation column chosen | Choose a Column | `info` |
+     | A new column without classes | Add Classes | `info` |
+     | Fewer than 2 annotated objects, or objects in fewer than 2 classes | Annotate Objects | `info` |
+     | The table has no feature matrix | Calculate Features | `info` |
+     | A matrix without metadata | Register Feature Matrix | `info` |
+     | Metadata that does not match the matrix | Feature Matrix Unusable | `warning` |
+     | Enough annotations to train | Ready to Train | `success` |
+     | Trained | Classifier Trained | `success` |
+     | The annotations changed after training | Classifier Stale | `warning` |
+
+     "Annotate Objects" says "Annotate at least 2 objects, in at least 2
+     classes." A table without a feature matrix is a next step: 'Table
+     "table" has no feature matrix. Calculate one in Feature Extraction.'
+     Today it is an amber "Feature Metadata Warning".
+   - Empty fields say why they are empty (rule 8): Table "Choose labels
+     first"; Feature matrix "Choose a table first", or "No feature matrix in
+     this table"; Annotations "Choose a table first", then "Choose or create a
+     column"; Classes "Choose a column first".
+   - The scopes read "Whole table" and "Selected labels", in place of "All
+     eligible annotated rows in table", "All eligible rows in table" and
+     "Selected labels element only", which are cut at 20 pt. Their tooltips
+     say what each scope takes in.
    - The "Register feature matrix" row shows only when the chosen feature
      matrix has no metadata, the one state its button can fix. A matrix with
      metadata has no row, also when that metadata does not match the matrix:
      the widget does not overwrite metadata that is already there. Messages
-     about metadata then no longer mention the button.
+     about metadata then no longer mention the button. The button spans the
+     "Classify objects" form, under Feature matrix: in the field column its
+     text is cut at 20 pt.
    - A matrix without metadata is a next step, an `info` card (rule 2): one
      click on "Register feature matrix" fixes it. The controller marks it as
      a next step. Metadata that does not match the matrix, a matrix that
      cannot be used and a matrix gone from `.obsm` stay `warning`.
+   - At 20 pt a `CompactComboBox` is at least 250 px wide, wider than the
+     field column (226 px). A form whose fields are all such combo boxes then
+     lays its fields over its labels: in a first mockup, where "Classify
+     objects" had only the two scopes, "Training scope" showed as "T". With
+     Feature matrix in that form, the combo boxes are only narrowed, but any
+     form of combo boxes only would hit it, so `CompactComboBox` gets a lower
+     minimum.
 4. **Feature Extraction.** Done. Agreed from before/after mockups at first
    open, with two samples and with 60 samples:
    - Labels, Image and Table become `SearchableChoiceInput`s (rule 10). "No

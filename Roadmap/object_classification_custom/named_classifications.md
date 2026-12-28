@@ -1,7 +1,7 @@
 # Named Classifications In Object Classification
 
-Status: data model agreed, with renaming and removing a class. The widget's
-layout follows from the Object Classification mockups, step 3 of
+Status: data model and widget agreed, with renaming and removing a class. The
+widget's layout was agreed from the Object Classification mockups, step 3 of
 [`ui/ui_cleanup.md`](../ui/ui_cleanup.md).
 
 ## Goal
@@ -144,35 +144,39 @@ A clean break, without migration:
 
 ## The Widget
 
-The layout follows from the mockups of step 3 of the UI cleanup. What changes:
+Agreed from the mockups of step 3 of the UI cleanup, which also has the rest
+of the layout. The annotation parts sit in the "Annotate objects" section:
 
-- A field for the annotation column, a `SearchableChoiceInput` with "Create
-  column…", as Feature Extraction offers "Create table…".
-- A class list in place of the user-class box: per class a colour swatch, its
-  name and how many objects have it; a field that adds a class by name; a
-  click on a row makes it the active class. A assigns the active class to the
-  picked object, and R clears it. A class can be removed and renamed from the
-  list.
-- Color by offers the annotations, the predictions or the confidence of the
-  chosen column, in place of three fixed column names.
+- **Annotations**, a `SearchableChoiceInput` that lists the annotation columns
+  and "Create column…", as Feature Extraction lists the tables and "Create
+  table…". "Create column…" shows a "New column name" field. The new column is
+  written to the table with its first class, so the widget never writes an
+  empty column.
+- **A column with integer classes** is not offered. While no column is chosen,
+  the status card names the columns it leaves out, for example 'Left out:
+  "user_class", whose classes are numbers.'
+- **Color by**, under Annotations, offers the annotations, the predictions or
+  the confidence of the chosen column, in place of three fixed column names.
+- **Classes**, in place of the user-class box: a field that adds a class by
+  name, then the class list in the Viewer's rounded list box. Each row shows
+  its number, a colour swatch, the class name, how many objects have it, and a
+  ×. A click on a row, or its number key (1 to 9), makes that class the active
+  class, and the active row is highlighted.
+- **Removing and renaming:** the × removes a class, and asks first when
+  objects have it. A double-click on a class name renames it in place.
+- **Picked object**, a form row with the picked object and its class, for
+  example "12 · CD8+", or "Click an object in the viewer" in grey. Under it,
+  "Assign (A)" gives the picked object the active class and "Clear (R)" clears
+  its class. They were "Add (A)" and "Remove (R)"; "Add" would now read as
+  adding a class.
 - The widget trains one model at a time, for the chosen annotation column.
   Choosing another column rebinds, as choosing another table does: the model is
   dropped, and nothing is reported stale.
 
-To settle with the mockups:
-
-- the name of the annotation column field;
-- how the widget says that it leaves out a column with integer classes, such
-  as the `user_class` of an earlier version;
-- whether "Create column…" writes the new column at once, or with its first
-  class;
-- whether the number keys pick a class;
-- how a class is removed and renamed in the list.
-
 ## Order Of The Work
 
 1. Mockups of Object Classification with the new fields (step 3 of the UI
-   cleanup).
+   cleanup). Done.
 2. Core: the annotation column and class names
    (`set_user_class_for_rows(...)` and its validation), and removing and
    renaming a class.
