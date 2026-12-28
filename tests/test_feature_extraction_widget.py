@@ -19,7 +19,7 @@ from spatialdata.transformations import Identity
 
 import spatiato.widgets.feature_extraction.controller as feature_extraction_controller_module
 import spatiato.widgets.feature_extraction.widget as feature_extraction_widget_module
-from spatiato._app_state import TableDirtySnapshot, TableStateChangedEvent, get_or_create_app_state
+from spatiato._app_state import TableBusyMark, TableDirtySnapshot, TableStateChangedEvent, get_or_create_app_state
 from spatiato.core.feature_extraction import calculate_feature_matrix
 from spatiato.core.persistence import TableComponentPath
 from spatiato.widgets.common.inputs import SearchableChoiceInput
@@ -1456,9 +1456,11 @@ def test_feature_extraction_widget_status_card_says_the_first_thing_left_to_do(
 
     That order is the SpatialData, the coordinate systems, the extraction
     targets, the features, the table, and the feature matrix key. Then the card
-    shows the controller's message: a success in the one green card, which
-    names the extraction targets under the message; other cards name them in
-    their tooltip.
+    says "Table Busy" while Calculate waits for another job that writes the
+    table, unless the controller finds a problem first. Otherwise it shows the
+    controller's message: a success in the one green card, which names the
+    extraction targets under the message; other cards name them in their
+    tooltip.
     """
     viewer = DummyViewer()
     widget = FeatureExtractionWidget(viewer)
@@ -1482,6 +1484,16 @@ def test_feature_extraction_widget_status_card_says_the_first_thing_left_to_do(
         )
         worker.finished.emit()
 
+    other_jobs: list[TableBusyMark] = []
+
+    def start_other_job(widget: FeatureExtractionWidget, _argument: None) -> None:
+        # Stands in for the job of another widget, such as the centers calculation of Spatial Query.
+        reason = "Annotation is still writing canonical centers."
+        other_jobs.append(widget.app_state.mark_table_busy(sdata_blobs, "table", reason=reason))
+
+    def finish_other_job(widget: FeatureExtractionWidget, _argument: None) -> None:
+        widget.app_state.release_table_busy(other_jobs.pop())
+
     steps = [
         # action                          argument           title                         kind       message starts with                                          targets    rule
         (load_blobs,                      None,              "Choose Coordinate Systems",  "info",    "Choose one or more coordinate systems",                     "",        "the SpatialData first, then the coordinate systems"),
@@ -1499,7 +1511,11 @@ def test_feature_extraction_widget_status_card_says_the_first_thing_left_to_do(
         (_choose_table,                   "table",           "Enter a Feature Matrix Key", "info",    "Enter the key",                                             "tooltip", ""),
         (_set_feature_key,                "features tst",    "Feature Extraction Warning", "warning", "Choose a valid feature matrix key.",                        "tooltip", "another controller message names the targets in the tooltip"),
         (_set_feature_key,                "features",        "Batch Ready",                "success", "Ready to calculate.",                                       "card",    ""),
-        (_click_calculate,                None,              "Feature Extraction",         "info",    'Calculating "features" for labels element "blobs_labels".', "tooltip", ""),
+        (start_other_job,                 None,              "Table Busy",                 "info",    'Table "table" is busy: Annotation is still writing',       "tooltip", "once all is complete, a wait for another job that writes the table ..."),
+        (_set_feature_key,                "features tst",    "Feature Extraction Warning", "warning", "Choose a valid feature matrix key.",                        "tooltip", "... comes after a problem the controller finds"),
+        (_set_feature_key,                "features",        "Table Busy",                 "info",    'Table "table" is busy: Annotation is still writing',       "tooltip", ""),
+        (finish_other_job,                None,              "Batch Ready",                "success", "Ready to calculate.",                                       "card",    "the wait is over"),
+        (_click_calculate,                None,              "Feature Extraction",         "info",    'Calculating "features" for labels element "blobs_labels".', "tooltip", "its own job keeps the table busy too, but says what it does"),
         (finish_calculation,              None,              "Batch Ready",                "success", 'Wrote "features" into table "table"',                       "card",    "the result of a calculation"),
         (remove_coordinate_system,        "global",          "Choose Coordinate Systems",  "info",    "Choose one or more coordinate systems",                     "",        ""),
     ]  # fmt: skip

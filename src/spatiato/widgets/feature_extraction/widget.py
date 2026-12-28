@@ -2013,6 +2013,7 @@ class FeatureExtractionWidget(QWidget):
             table_blocker=self._status_card_table_blocker(),
             table_tooltip_message=self._table_target_state.error_text,
             has_feature_key=self.selected_feature_key is not None,
+            table_busy_message=self._table_busy_message(),
             controller_status=self._controller_status(),
         )
         set_status_card(
@@ -2054,6 +2055,24 @@ class FeatureExtractionWidget(QWidget):
             return None
         return _FeatureExtractionControllerStatus(message=controller.status_message, kind=controller.status_kind)
 
+    def _table_busy_message(self) -> str | None:
+        """Return why Calculate waits for another job that writes the bound table, or `None`.
+
+        Only when nothing else keeps Calculate off. The controller's own job
+        also keeps the table busy, but blocks Calculate itself and has its own
+        status (`table_busy_state_changed` refreshes this).
+        """
+        controller = self._feature_extraction_controller
+        if not (self._controller_is_bound_to_staged_batch() and controller.can_calculate):
+            return None
+        binding = controller.binding_state
+        if binding.table_name is None:
+            return None
+        busy_reasons = self._app_state.table_busy_reasons(binding.sdata, binding.table_name)
+        if not busy_reasons:
+            return None
+        return format_table_busy_message(binding.table_name, busy_reasons)
+
     def _get_calculate_button_blocking_reason(self) -> str | None:
         if self.selected_spatialdata is None:
             return "Load a SpatialData object first."
@@ -2087,14 +2106,8 @@ class FeatureExtractionWidget(QWidget):
         if not self._feature_extraction_controller.can_calculate:
             return self._feature_extraction_controller.status_message
 
-        # Another job, for example a Spatial Query center calculation, writes
-        # the table (`table_busy_state_changed` refreshes this).
-        binding = self._feature_extraction_controller.binding_state
-        busy_reasons = self._app_state.table_busy_reasons(binding.sdata, binding.table_name)
-        if busy_reasons and binding.table_name is not None:
-            return format_table_busy_message(binding.table_name, busy_reasons)
-
-        return None
+        # Another job, for example a Spatial Query center calculation, writes the table.
+        return self._table_busy_message()
 
     def _update_calculate_controls(self) -> None:
         blocking_reason = self._get_calculate_button_blocking_reason()
@@ -2110,12 +2123,13 @@ class FeatureExtractionWidget(QWidget):
         self._update_calculate_controls()
 
     def _on_table_busy_state_changed(self, value: object) -> None:
-        """Disable or enable Calculate while a job writes the bound table."""
+        """Say "Table Busy", and disable Calculate, while another job writes the bound table; undo both after it."""
         if not isinstance(value, TableBusyStateChangedEvent):
             return
         binding = self._feature_extraction_controller.binding_state
         if value.sdata is not binding.sdata or value.table_name != binding.table_name:
             return
+        self._update_status_card()
         self._update_calculate_controls()
 
     def _on_controller_table_selection_refresh_required(self, result: FeatureExtractionResult) -> None:

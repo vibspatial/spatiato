@@ -93,6 +93,7 @@ def build_feature_extraction_status_card_spec(
     table_blocker: _FeatureExtractionTableBlocker,
     table_tooltip_message: str | None,
     has_feature_key: bool,
+    table_busy_message: str | None,
     controller_status: _FeatureExtractionControllerStatus | None,
 ) -> _FeatureExtractionStatusCardSpec:
     """Return the widget's one status card: the first thing left to do, in the order of the form.
@@ -100,6 +101,8 @@ def build_feature_extraction_status_card_spec(
     That order is: the SpatialData, the coordinate systems, the extraction
     targets (their labels elements, images and channels), the features, the
     table, and the feature matrix key. Once all of them are complete, the card
+    says "Table Busy" while `table_busy_message` says why Calculate waits for
+    another job that writes the table, a wait and not a problem. Otherwise it
     shows the controller's message about the batch, such as "Ready to
     calculate." or the result of a calculation. A success message gives the
     one green card, "Batch Ready", which names the extraction targets under the
@@ -153,6 +156,14 @@ def build_feature_extraction_status_card_spec(
         return _build_complete_batch_card_spec(
             title="Enter a Feature Matrix Key",
             message="Enter the key to store the feature matrix under in the table.",
+            kind="info",
+            entries=entries,
+        )
+
+    if table_busy_message is not None:
+        return _build_complete_batch_card_spec(
+            title="Table Busy",
+            message=table_busy_message,
             kind="info",
             entries=entries,
         )

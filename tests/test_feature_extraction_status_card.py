@@ -13,6 +13,7 @@ from spatiato.widgets.feature_extraction.status_card import (
 
 _CHANNEL_PROBLEM = "selected images have incompatible channel names"
 _READY = _FeatureExtractionControllerStatus(message="Feature extraction: ready to calculate.", kind="success")
+_TABLE_BUSY = 'Table "table" is busy: Annotation is still writing canonical centers.'
 
 
 def _status_spec(
@@ -22,6 +23,7 @@ def _status_spec(
     table_blocker: str | None = None,
     table_tooltip_message: str | None = None,
     has_feature_key: bool = True,
+    table_busy_message: str | None = None,
     controller_status: _FeatureExtractionControllerStatus | None = _READY,
 ):
     coordinate_systems = tuple(blocking_reasons)
@@ -39,6 +41,7 @@ def _status_spec(
         table_blocker=table_blocker,
         table_tooltip_message=table_tooltip_message,
         has_feature_key=has_feature_key,
+        table_busy_message=table_busy_message,
         controller_status=controller_status,
     )
 
@@ -53,6 +56,7 @@ def test_status_card_without_spatialdata_or_coordinate_systems_is_a_next_step(ha
         table_blocker="no_eligible",
         table_tooltip_message=None,
         has_feature_key=False,
+        table_busy_message=None,
         controller_status=None,
     )
 
@@ -142,18 +146,37 @@ def test_invalid_new_table_name_says_why_it_is_invalid() -> None:
 
 
 def test_status_card_says_the_first_thing_left_to_do_in_the_order_of_the_form() -> None:
-    nothing_done = {"has_features": False, "table_blocker": "choose_table", "has_feature_key": False}
+    # A busy table throughout: the wait for it comes after everything the form asks for.
+    nothing_done = {
+        "has_features": False,
+        "table_blocker": "choose_table",
+        "has_feature_key": False,
+        "table_busy_message": _TABLE_BUSY,
+    }
 
     incomplete = _status_spec({"global": BLOCKING_REASON_CHOOSE_LABELS}, **nothing_done)
     no_features = _status_spec({"global": None}, **nothing_done)
-    no_table = _status_spec({"global": None}, table_blocker="choose_table", has_feature_key=False)
-    no_feature_key = _status_spec({"global": None}, has_feature_key=False)
+    no_table = _status_spec(
+        {"global": None}, table_blocker="choose_table", has_feature_key=False, table_busy_message=_TABLE_BUSY
+    )
+    no_feature_key = _status_spec({"global": None}, has_feature_key=False, table_busy_message=_TABLE_BUSY)
+    table_busy = _status_spec({"global": None}, table_busy_message=_TABLE_BUSY)
 
     assert incomplete.title == "Batch Incomplete"
     assert (no_features.title, no_features.kind) == ("Choose Features", "info")
     assert (no_table.title, no_table.kind) == ("Batch Incomplete", "info")
     assert no_table.lines == ("Choose a table that annotates all staged labels elements.",)
     assert (no_feature_key.title, no_feature_key.kind) == ("Enter a Feature Matrix Key", "info")
+    # Then the wait, before the controller's message.
+    assert table_busy.title == "Table Busy"
+
+
+def test_busy_table_is_a_wait_that_names_the_targets_in_the_tooltip() -> None:
+    spec = _status_spec({"global": None, "aligned": None}, table_busy_message=_TABLE_BUSY)
+
+    assert (spec.title, spec.kind) == ("Table Busy", "info")
+    assert spec.lines == (_TABLE_BUSY,)
+    assert spec.tooltip_message == "global: blobs_labels and blobs_image\naligned: blobs_labels and blobs_image"
 
 
 def test_complete_batch_that_waits_for_a_choice_names_its_targets_in_the_tooltip() -> None:
