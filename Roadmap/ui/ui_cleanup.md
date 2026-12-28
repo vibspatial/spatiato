@@ -94,7 +94,9 @@ These rules apply to every widget in the cleanup:
     that lists every choice on entry and narrows the list as the user types.
 11. **Several choices are added from a search field**, not checked in a list
     of checkboxes, as the Viewer adds coloured layers. The field offers the
-    names not added yet and opens its list again after each pick. Under it, a
+    names not added yet. After a pick its list stays closed, as the Viewer's
+    does, so that it does not cover the row just added; typing or a click in
+    the field opens it again. Under it, a
     header counts the added names ("2 of 3 channels"), with "Add all" while
     some names are left and "Remove all" while the list has rows; one row per
     added name, with a ×, in the order of the data, not of the picks. The rows
