@@ -49,8 +49,8 @@ class _TwoForms(QWidget):
 def _show(qtbot, page: _TwoForms) -> None:
     qtbot.addWidget(page)
     page.resize(400, 300)
-    page.show()
-    qtbot.waitExposed(page)
+    with qtbot.waitExposed(page):
+        page.show()
 
 
 def test_section_heading_is_a_title_on_a_line_across_the_form(qtbot) -> None:
@@ -106,8 +106,8 @@ def test_aligned_forms_measure_their_labels_again_when_napari_font_size_changes(
     align_form_label_widths(page, (page.first_form, page.second_form))
     qtbot.addWidget(window)
     window.resize(400, 300)
-    window.show()
-    qtbot.waitExposed(window)
+    with qtbot.waitExposed(window):
+        window.show()
     qtbot.waitUntil(lambda: len(page.field_x()) == 1)
     (field_x,) = page.field_x()
 

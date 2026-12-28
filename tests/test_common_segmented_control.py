@@ -42,7 +42,7 @@ def test_segmented_control_is_as_high_as_an_input_field(qtbot) -> None:
     line_edit.setStyleSheet(build_input_control_stylesheet("QLineEdit"))
     layout.addWidget(control)
     layout.addWidget(line_edit)
-    root.show()
-    qtbot.waitExposed(root)
+    with qtbot.waitExposed(root):
+        root.show()
 
     assert control.height() == line_edit.height()

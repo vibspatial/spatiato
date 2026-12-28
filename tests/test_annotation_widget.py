@@ -150,8 +150,8 @@ def test_annotation_widget_has_a_section_per_tool_below_the_coordinate_system(qt
     parent = AnnotationWidget()
     qtbot.addWidget(parent)
     parent.resize(WIDGET_MIN_WIDTH, 1600)
-    parent.show()
-    qtbot.waitExposed(parent)
+    with qtbot.waitExposed(parent):
+        parent.show()
 
     tops = _tops(
         parent,
@@ -173,8 +173,8 @@ def test_annotation_widget_starts_the_fields_of_its_three_forms_at_one_x(qtbot, 
     parent = AnnotationWidget(viewer)
     qtbot.addWidget(parent)
     parent.resize(WIDGET_MIN_WIDTH, 1600)
-    parent.show()
-    qtbot.waitExposed(parent)
+    with qtbot.waitExposed(parent):
+        parent.show()
     spatial_query = parent.spatial_query
     choose(spatial_query.labels_input, "blobs_labels")
     assert spatial_query.selected_column_mode == "new"

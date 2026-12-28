@@ -278,8 +278,8 @@ def test_image_layer_row_with_its_color_button_is_as_high_as_a_layer_row(qtbot) 
     qtbot.addWidget(container)
     image_row = _ImageLayerRow(binding, display_label="DAPI", accessibility_label="channel DAPI", parent=container)
     layer_row = _LayerRow(_labels_binding(), display_label="cells", accessibility_label="layer cells", parent=container)
-    container.show()
-    qtbot.waitExposed(container)
+    with qtbot.waitExposed(container):
+        container.show()
 
     assert image_row.color_button.height() == image_row.remove_button.height()
     assert image_row.sizeHint().height() == layer_row.sizeHint().height()
@@ -292,8 +292,8 @@ def test_layer_row_requests_activation_for_a_left_click_outside_its_buttons_and_
     checkbox = QCheckBox("Fill")
     row.add_control(checkbox)
     row.set_warning("Source `obs: celltype` is no longer available.")
-    row.show()
-    qtbot.waitExposed(row)
+    with qtbot.waitExposed(row):
+        row.show()
     activations: list[str] = []
     row.activation_requested.connect(lambda: activations.append("activate"))
 
@@ -324,8 +324,8 @@ def test_layer_row_is_highlighted_only_while_it_is_active(qtbot) -> None:
     qtbot.addWidget(container)
     row = _make_row(_labels_binding())
     row.setParent(container)
-    container.show()
-    qtbot.waitExposed(container)
+    with qtbot.waitExposed(container):
+        container.show()
 
     def colors() -> tuple[str, str]:
         # Two points in the row's margins, beside the eye button and beside the
@@ -377,8 +377,8 @@ def test_load_layer_row_has_the_height_and_label_position_of_a_layer_row(qtbot) 
     qtbot.addWidget(container)
     load_row = _LoadLayerRow(accessibility_label="labels layer cells", parent=container)
     layer_row = _LayerRow(_labels_binding(), display_label="cells", accessibility_label="layer cells", parent=container)
-    container.show()
-    qtbot.waitExposed(container)
+    with qtbot.waitExposed(container):
+        container.show()
 
     assert load_row.sizeHint().height() == layer_row.sizeHint().height()
     assert load_row.status_label.x() == layer_row.layer_label.x()
@@ -387,8 +387,8 @@ def test_load_layer_row_has_the_height_and_label_position_of_a_layer_row(qtbot) 
 def test_load_layer_row_without_eye_slot_starts_its_text_at_its_left_margin(qtbot) -> None:
     row = _LoadLayerRow(accessibility_label="channel 0", reserve_eye_slot=False)
     qtbot.addWidget(row)
-    row.show()
-    qtbot.waitExposed(row)
+    with qtbot.waitExposed(row):
+        row.show()
 
     assert row.status_label.x() == row.layout().contentsMargins().left()
 
@@ -398,8 +398,8 @@ def test_load_layer_row_puts_its_controls_between_its_text_and_load(qtbot) -> No
     other_control = QCheckBox("Other")
     row = _LoadLayerRow(accessibility_label="channel 0", controls=(color_control, other_control))
     qtbot.addWidget(row)
-    row.show()
-    qtbot.waitExposed(row)
+    with qtbot.waitExposed(row):
+        row.show()
 
     widgets = [row.status_label, color_control, other_control, row.load_button]
     left_edges = [widget.mapTo(row, QPoint(0, 0)).x() for widget in widgets]

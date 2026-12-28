@@ -257,8 +257,8 @@ def test_searchable_choice_input_keeps_its_text_out_of_the_chevron(qtbot) -> Non
 def test_searchable_choice_input_lists_every_choice_on_a_click_on_the_chevron(qtbot) -> None:
     choice_input, _emitted = _choice_input(qtbot, ("global", "local"), value="global")
     choice_input.resize(200, 32)
-    choice_input.show()
-    qtbot.waitExposed(choice_input)
+    with qtbot.waitExposed(choice_input):
+        choice_input.show()
 
     qtbot.mouseClick(choice_input, Qt.MouseButton.LeftButton, pos=choice_input.chevron_rect().center().toPoint())
 
@@ -286,8 +286,8 @@ def test_searchable_choice_input_lists_its_choices_when_the_keyboard_moves_the_f
     # Focus that comes back on its own, as when the list closes after a pick, opens nothing.
     choice_input, _emitted = _choice_input(qtbot, ("global", "local"), value="global")
     choice_input.resize(200, 32)
-    choice_input.show()
-    qtbot.waitExposed(choice_input)
+    with qtbot.waitExposed(choice_input):
+        choice_input.show()
     choice_input.completer().popup().hide()
 
     QApplication.sendEvent(choice_input, QFocusEvent(QEvent.Type.FocusIn, reason))

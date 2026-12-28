@@ -201,6 +201,11 @@ class SearchableChoiceList(QWidget):
         set_small_text(self.remove_all_button)
         self.remove_all_button.setToolTip(format_tooltip(f"Remove all {noun}"))
         self.remove_all_button.clicked.connect(self._remove_all)
+        # A button that hides after its click must not hold the focus then (see
+        # `_RowScrollArea`): a click does not focus these buttons, on any platform,
+        # as macOS's style already does; Tab still reaches them.
+        self.add_all_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.remove_all_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
         # The count takes the room the buttons leave, and ends in "…" when it does not fit.
         header_layout.addWidget(self.count_label, 1)
@@ -505,6 +510,8 @@ class _ChoiceRow(QWidget):
         self.remove_button.setAccessibleName(f"Remove {value}")
         self.remove_button.setToolTip(format_tooltip(f"Remove {value}"))
         self.remove_button.clicked.connect(lambda _checked=False: self.remove_requested.emit())
+        # The × goes with its row, so a click does not focus it, as the header's buttons.
+        self.remove_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
         # The detail takes the room the name leaves; without a detail, it is empty room.
         layout.addWidget(self.name_label)
@@ -605,6 +612,11 @@ class _RowScrollArea(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        # The rows need no keyboard focus, and a click on a row or its × must not
+        # put the focus here: the list box hides with its last row, and Qt then
+        # moves the focus it holds to the next field as if Tab were pressed,
+        # which opens that field's list.
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def sizeHint(self) -> QSize:
         # The width of the rows' text is no reason for a wider dock: the names elide.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QFormLayout, QWidget
+from qtpy.QtWidgets import QApplication, QFormLayout, QWidget
 
 from spatiato.widgets.common.choice_list import SearchableChoiceList
 from spatiato.widgets.common.labels import create_form_label
@@ -50,8 +50,8 @@ def _page(
     page = _Page(choice_list)
     qtbot.addWidget(page)
     if show:
-        page.show()
-        qtbot.waitExposed(page)
+        with qtbot.waitExposed(page):
+            page.show()
     return page
 
 
@@ -135,8 +135,8 @@ def test_choice_list_keeps_its_list_closed_after_a_pick_until_a_click(qtbot) -> 
     choice_list = page.choice_list
     field = choice_list.search_field
     popup = field.completer().popup()
-    page.activateWindow()
-    qtbot.waitActive(page)
+    with qtbot.waitActive(page):
+        page.activateWindow()
     qtbot.mouseClick(field, Qt.MouseButton.LeftButton)
 
     assert popup.isVisible()
@@ -206,6 +206,35 @@ def test_choice_list_removes_a_choice_with_its_remove_button(qtbot) -> None:
     assert _row_names(choice_list) == ["DAPI", "CD8"]
     assert _offered(choice_list) == ["CD3"]
     assert page.emitted == [(("DAPI", "CD8"), None)]
+
+
+def test_choice_list_keeps_the_focus_and_every_list_closed_when_its_last_row_is_removed(qtbot) -> None:
+    channels = SearchableChoiceList(noun="channels", placeholder_text="Search and add channels")
+    channels.set_choices(_CHANNELS, values=())
+    features = SearchableChoiceList(noun="features", placeholder_text="Search and add features")
+    features.set_choices(("area", "perimeter"), values=())
+    page = QWidget()
+    form = QFormLayout(page)
+    form.addRow(create_form_label("Channels"), channels.search_field)
+    form.addRow(channels)
+    form.addRow(create_form_label("Features"), features.search_field)
+    form.addRow(features)
+    qtbot.addWidget(page)
+    with qtbot.waitActive(page):
+        page.show()
+        page.activateWindow()
+    channels.search_field.setFocus()
+    _type_and_return(channels, "DAPI")
+
+    qtbot.mouseClick(channels.row_for("DAPI").remove_button, Qt.MouseButton.LeftButton)
+
+    # The list box hides with its last row. Had the click put the focus in it,
+    # Qt would move the focus on as if Tab were pressed, and open a field's list.
+    assert channels.values() == ()
+    assert not channels.list_box.isVisible()
+    assert QApplication.focusWidget() is channels.search_field
+    assert not channels.search_field.completer().popup().isVisible()
+    assert not features.search_field.completer().popup().isVisible()
 
 
 def test_choice_list_shows_add_all_while_choices_are_left_and_remove_all_while_some_are_added(qtbot) -> None:
@@ -299,8 +328,8 @@ def test_choice_list_shows_whole_names_in_rows_with_room(qtbot) -> None:
     page = _page(qtbot, choices, values=choices)
     page.choice_list.set_detail("DAPI", "nuclei · cells")
     page.resize(430, page.sizeHint().height())
-    page.show()
-    qtbot.waitExposed(page)
+    with qtbot.waitExposed(page):
+        page.show()
 
     shown_names = [row.name_label.text() for row in page.choice_list.rows]
 

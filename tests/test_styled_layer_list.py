@@ -457,8 +457,8 @@ def test_styled_layer_list_moves_focus_to_the_fill_checkbox_of_a_rebuilt_row(qtb
     qtbot.addWidget(styled_list)
     binding = _styled_shapes_binding(AREA_COLUMN)
     styled_list.set_styled_bindings([binding])
-    styled_list.show()
-    qtbot.waitExposed(styled_list)
+    with qtbot.waitExposed(styled_list):
+        styled_list.show()
     old_checkbox = styled_list.fill_checkbox_for(AREA_COLUMN)
     old_checkbox.setFocus()
     qtbot.waitUntil(lambda: styled_list.window().focusWidget() is old_checkbox)

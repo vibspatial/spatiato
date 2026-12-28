@@ -346,8 +346,8 @@ def test_feature_extraction_widget_shortens_long_coordinate_system_names(qtbot) 
     widget = FeatureExtractionWidget(viewer)
     qtbot.addWidget(widget)
     widget.resize(430, 900)
-    widget.show()
-    qtbot.waitExposed(widget)
+    with qtbot.waitExposed(widget):
+        widget.show()
 
     add_coordinate_system(widget, coordinate_system)
 
@@ -1351,8 +1351,8 @@ def test_feature_extraction_widget_has_features_and_output_sections_then_one_sta
     widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata_blobs))
     qtbot.addWidget(widget)
     widget.resize(WIDGET_MIN_WIDTH, 1600)
-    widget.show()
-    qtbot.waitExposed(widget)
+    with qtbot.waitExposed(widget):
+        widget.show()
     add_coordinate_system(widget, "global")
 
     def top(target: QWidget) -> int:

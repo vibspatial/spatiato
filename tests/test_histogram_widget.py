@@ -291,8 +291,8 @@ def test_histogram_widget_card_fits_the_minimum_dock_width(qtbot, sdata_blobs: S
     widget = make_widget_with_viewer_and_sdata(qtbot, viewer, sdata_blobs)
     _card_id, card = add_valid_histogram_card(widget)
     widget.resize(WIDGET_MIN_WIDTH, 1200)
-    widget.show()
-    qtbot.waitExposed(widget)
+    with qtbot.waitExposed(widget):
+        widget.show()
     content = widget.scroll_area.widget()
 
     def content_fits() -> bool:
@@ -747,8 +747,8 @@ def test_histogram_widget_settings_panel_stays_compact_at_dock_width(qtbot, sdat
     assert "padding: 3px 10px" in card.settings_toggle.styleSheet()
     assert card.settings_panel.sizeHint().width() <= 340
 
-    widget.show()
-    qtbot.waitExposed(widget)
+    with qtbot.waitExposed(widget):
+        widget.show()
     for control in (
         card.scale_combo,
         card.bins_spin,

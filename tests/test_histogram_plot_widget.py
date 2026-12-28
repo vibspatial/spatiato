@@ -151,8 +151,8 @@ def make_wide_result(*, log_y: bool = False) -> HistogramResult:
 
 def show_plot_widget(qtbot, plot_widget: _HistogramPlotWidget) -> None:
     plot_widget.resize(400, 240)
-    plot_widget.show()
-    qtbot.waitExposed(plot_widget)
+    with qtbot.waitExposed(plot_widget):
+        plot_widget.show()
 
 
 class FakeWheelEvent:

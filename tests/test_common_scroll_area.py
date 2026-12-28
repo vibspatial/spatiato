@@ -52,8 +52,8 @@ def _set_scroll_bar_style(scroll_bar: QScrollBar, *, floats: bool) -> None:
 
 def _show_page(qtbot, scroll_area: QScrollArea) -> None:
     scroll_area.resize(_PAGE_WIDTH, _PAGE_HEIGHT)
-    scroll_area.show()
-    qtbot.waitExposed(scroll_area)
+    with qtbot.waitExposed(scroll_area):
+        scroll_area.show()
 
 
 def _set_content_height(qtbot, scroll_area: QScrollArea, content: QWidget, height: int) -> None:
