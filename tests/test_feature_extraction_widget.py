@@ -878,76 +878,64 @@ def test_feature_extraction_widget_keeps_the_channel_list_for_an_incompatible_la
     assert widget.channel_selection_note_label.text() == "Channel names of selected images do not match."
 
 
-def test_feature_extraction_widget_keeps_the_added_channels_across_images(qtbot) -> None:
-    sdata = _make_sdata(
+def _make_channel_memory_sdata() -> SpatialData:
+    """One coordinate system with one labels element and three images that fit it, each with other channels."""
+    return _make_sdata(
         labels_by_coordinate_system={"global": ["labels"]},
         images_by_labels={"labels": ["image_abc", "image_abcd", "image_xy"]},
         channels_by_image={"image_abc": ["a", "b", "c"], "image_abcd": ["a", "b", "c", "d"], "image_xy": ["x", "y"]},
     )
-    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
+
+
+def _choose_image(widget: FeatureExtractionWidget, image_name: str) -> None:
+    choose(widget.image_input, image_name)
+
+
+def _remove_channel(widget: FeatureExtractionWidget, channel_name: str) -> None:
+    widget.channel_list.row_for(channel_name).remove_button.click()
+
+
+def _remove_all_channels(widget: FeatureExtractionWidget, _argument: None) -> None:
+    widget.channel_list.remove_all_button.click()
+
+
+def _load_another_sdata(widget: FeatureExtractionWidget, _argument: None) -> None:
+    # As after the user's Proceed on replacing the loaded SpatialData.
+    widget.app_state.set_sdata(_make_channel_memory_sdata(), discard_current=True)
+
+
+def test_feature_extraction_widget_channel_list_remembers_the_added_channels(qtbot) -> None:
+    """The rows the channel list shows after each user action, and the rule that makes them so."""
+    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(_make_channel_memory_sdata()))
     qtbot.addWidget(widget)
+    steps = [
+        # action                    argument      rows afterwards  rule
+        (add_coordinate_system,     "global",     (),              "three images fit, so none is filled in"),
+        (_choose_image,             "image_abc",  (),              "none at first"),
+        (add_channel,               "a",          ("a",),          ""),
+        (add_channel,               "c",          ("a", "c"),      ""),
+        (_choose_image,             "image_abcd", ("a", "c"),      "the new image has them all"),
+        (_choose_image,             "image_xy",   (),              "none fit the new image ..."),
+        (_choose_image,             "image_abc",  ("a", "c"),      "... and none are lost"),
+        (_choose_image,             "image_xy",   (),              ""),
+        (add_channel,               "y",          ("y",),          ""),
+        (_choose_image,             "image_abcd", ("a", "c"),      "the channels added last with these channels, also when kept, not added"),
+        (_remove_channel,           "c",          ("a",),          ""),
+        (_choose_image,             "image_abc",  ("a",),          "the channels added last win over those of this image"),
+        (_remove_all_channels,      None,         (),              ""),
+        (_choose_image,             "image_xy",   ("y",),          "no channels added is not carried to another image"),
+        (remove_coordinate_system,  "global",     (),              "without an image, nothing to offer"),
+        (add_coordinate_system,     "global",     ("y",),          "the card gets its image back, and the channels with it"),
+        (_load_another_sdata,       None,         (),              ""),
+        (add_coordinate_system,     "global",     (),              ""),
+        (_choose_image,             "image_xy",   (),              "another SpatialData forgets the added channels"),
+    ]  # fmt: skip
 
-    add_coordinate_system(widget, "global")
-    choose(widget.image_input, "image_abc")
-    add_channel(widget, "a")
-    add_channel(widget, "c")
+    for number, (action, argument, expected_rows, rule) in enumerate(steps, start=1):
+        action(widget, argument)
 
-    # Another image with all the added channels keeps them.
-    choose(widget.image_input, "image_abcd")
-
-    assert widget.selected_extraction_channel_names == ("a", "c")
-
-    # An image without them shows none ...
-    choose(widget.image_input, "image_xy")
-
-    assert widget.channel_list.choices() == ("x", "y")
-    assert widget.selected_extraction_channel_names == ()
-
-    # ... and does not make the widget forget them.
-    choose(widget.image_input, "image_abc")
-
-    assert widget.selected_extraction_channel_names == ("a", "c")
-
-    # Channels kept on an image are remembered for it, also after channels added elsewhere.
-    choose(widget.image_input, "image_xy")
-    add_channel(widget, "y")
-    choose(widget.image_input, "image_abcd")
-
-    assert widget.selected_extraction_channel_names == ("a", "c")
-
-
-def test_feature_extraction_widget_remembers_the_added_channels_of_each_set_of_channels(qtbot) -> None:
-    sdata = _make_sdata(
-        labels_by_coordinate_system={"aligned": ["labels_aligned"], "global": ["labels_global"]},
-        images_by_labels={"labels_aligned": ["image_aligned"], "labels_global": ["image_global"]},
-        channels_by_image={"image_aligned": ["a", "b"], "image_global": ["0", "1", "2"]},
-    )
-    widget = FeatureExtractionWidget(make_viewer_with_shared_sdata(sdata))
-    qtbot.addWidget(widget)
-
-    add_coordinate_system(widget, "global")
-
-    assert widget.selected_image_name == "image_global"
-
-    add_channel(widget, "0")
-    add_channel(widget, "2")
-
-    assert widget.selected_extraction_channel_names == ("0", "2")
-
-    remove_coordinate_system(widget, "global")
-
-    add_coordinate_system(widget, "aligned")
-
-    assert widget.selected_image_name == "image_aligned"
-
-    add_channel(widget, "b")
-
-    assert widget.selected_extraction_channel_names == ("b",)
-
-    remove_coordinate_system(widget, "aligned")
-    add_coordinate_system(widget, "global")
-
-    assert widget.selected_extraction_channel_names == ("0", "2")
+        shown_rows = tuple(row.value for row in widget.channel_list.rows)
+        assert shown_rows == expected_rows, f"step {number}, {action.__name__}({argument!r}): {rule}"
 
 
 def test_feature_extraction_widget_surfaces_duplicate_channel_names_as_batch_error_for_intensity_features(
