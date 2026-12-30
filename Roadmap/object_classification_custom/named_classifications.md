@@ -2,7 +2,7 @@
 
 Status: data model and widget agreed, with renaming and removing a class. The
 widget's layout was agreed from the Object Classification mockups, step 3 of
-[`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 and 2 of the
+[`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 to 3 of the
 [order of the work](#order-of-the-work) are done.
 
 ## Goal
@@ -80,22 +80,34 @@ For an annotation column `cd8`:
   refused.
 - **The prediction column has the annotation column's classes.** Each
   training gives the prediction column exactly the categories the annotation
-  column has at that moment, in the same order. Today
-  `_update_table_prediction_state(...)` keeps every category the prediction
-  column ever had; a removed class would then stay in it for good.
+  column has at that moment, in the same order. Before,
+  `_update_table_prediction_state(...)` kept every category the prediction
+  column ever had; a removed class would then stay in it for good. A
+  prediction outside the prediction scope whose class the annotation column no
+  longer has loses its class and its confidence.
+- **Clearing the predictions**, when training is not possible, keeps the
+  prediction column's classes and colours; it empties the rows of the
+  prediction scope only.
 - **Colours.** The annotation column's colours line up with its categories. A
-  new class gets the first default colour that no other class of the column
-  has. Today a new class gets the default colour of its position; after a
-  class is removed, that colour can be one another class already has. A
+  new class gets the first default colour that no class has, neither in the
+  annotation column nor in its prediction column, which can still have a
+  removed class until the next training. A removed class that the predictions
+  still have gets its colour back when it is added again, unless another class
+  has that colour by then. Before, a new class got the default colour of its
+  position; after a class is removed, that colour can be one another class
+  already has. A
   prediction takes the colour its class has in the annotation column, so the
   two columns' colours line up one to one.
 - **Which columns can be the annotation column:** a categorical column whose
   categories are strings, or that has no categories yet; not the region or
   instance column; and not a prediction column, that is, a column with a
   `classifier_config` entry. Or a new column the user names.
-- **No overwriting.** When the prediction column exists without a
-  `classifier_config` entry, it is a column of the user's own: training stops
-  with a message that names it, instead of writing over it.
+- **No overwriting.** When the prediction or confidence column exists without
+  a `classifier_config` entry that records this annotation column, it is a
+  column of the user's own: training stops with a message that names it,
+  instead of writing over it. The check is
+  `validate_classification_columns(...)`, which the writers call before they
+  write.
 
 ## Removing And Renaming A Class
 
@@ -114,6 +126,10 @@ For an annotation column `cd8`:
   prediction column; the class keeps its colour, in both. The model is marked
   stale, only when there is a model, because the model in memory, and so its
   export, still has the old name.
+- **Renaming to the name of a removed class** that the predictions still have
+  first clears the predictions of that removed class and takes it out of the
+  prediction column: they are stale, and the name is now another class's.
+  Otherwise the prediction column would have two classes of one name.
 - **A name that is in use** is refused. Merging two classes is not renaming;
   it would be a feature of its own.
 - Spatial Query shares the classes: a value typed there adds a class to the
@@ -140,6 +156,10 @@ A clean break, without migration:
   itself, so headless predictions follow the same naming rule as the widget's.
 - A prediction takes its class's colour from the target table's annotation
   column; when that column has no colour for the class, from the bundle.
+- **Headless keeps classes.** It predicts only the regions it is asked to, so
+  the prediction column keeps the classes it has, and gets the bundle's other
+  classes after them. It does not take out a class, as training in the widget
+  does: that would clear the predictions of other regions.
 
 ## Spatial Query
 
@@ -200,19 +220,43 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
      importing it from the classifier module, which imports the annotation
      module, would be an import cycle.
 3. Core: the derived prediction columns, with the annotation column's
-   classes, string classes and colours by class name
-   (`_update_table_prediction_state(...)`,
-   `validate_object_classification_table_state(...)`) and the config entry,
+   classes, string classes and colours by class name, and the config entry,
    which records the annotation column. Renaming a class also renames it in
-   the prediction column. The rule `f"{column}_pred"` goes in `columns.py`.
-4. The export bundle, version 3, and the headless entry points.
+   the prediction column. Done:
+   - The rules `prediction_column(...)` and `prediction_confidence_column(...)`
+     are in `columns.py`.
+   - The prediction writer takes the classes and their colours from its
+     caller, and works the same for class names and integers. The widget
+     keeps training on the integer `user_class` and writing `pred_class` until
+     step 6, under the new rules: `pred_class` gets the classes of
+     `user_class`, in its order and with its colours, and the widget's entry
+     records `user_class` as its annotation column.
+   - Headless records no annotation column (`None`) until step 4.
+   - The no-overwriting check, `validate_classification_columns(...)`, is
+     there; headless calls it from step 4, the widget from step 6. The legacy
+     `pred_class` of the widget is not checked.
+4. The export bundle, version 3, and the headless entry points. Headless
+   records the annotation column in its entry, and calls
+   `validate_classification_columns(...)` before it writes.
 5. Spatial Query: the special case and the reserved names, and colours of
    typed values by the rule of the annotation columns.
 6. The widget, in small steps, with the cleanup items of step 3. It moves to
-   the new annotation functions; `set_user_class_for_rows(...)` and
-   `USER_CLASS_COLUMN` are then removed.
+   the new annotation functions and the derived prediction columns, and calls
+   `validate_classification_columns(...)` when it binds and before it writes;
+   `set_user_class_for_rows(...)`, `USER_CLASS_COLUMN`, `pred_class` and
+   `validate_object_classification_table_state(...)` are then removed.
+   - **A message when stored colours are replaced.** When the stored colours do
+     not fit the classes, for example after an edit in another tool, every
+     class gets a default colour, also those whose colour was valid: it is
+     unknown which colour belonged to which class. The widget tells the user
+     so. `AnnotationStateChange` says that the colours changed, but not yet
+     why, so the core has to report the reason.
 7. Docs: `docs/development/classifier.md`,
    `docs/development/labels_coloring.md`, the README and the notebooks.
+   `docs/development/annotation_columns.md` has the contract between an
+   annotation column, its classes, colours and predictions. It was written
+   before step 4, because steps 4 to 6 build on it. It starts with a list of
+   what does not follow the contract yet: each step takes out what it solves.
 
 Each step has its own tests and leaves a working widget.
 
