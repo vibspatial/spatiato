@@ -6,8 +6,10 @@ widget and in the headless API. It covers what is read and where, what is
 written to the table, and how a trained model is exported and applied to other
 data. It is an internal developer contract, not user documentation.
 
-Not covered here: how objects are annotated in the viewer, how classes are
-colored on the Labels layer, how features are calculated
+Not covered here: how annotation columns, their classes, colors and predictions
+relate ([`annotation_columns.md`](annotation_columns.md)), how objects are
+annotated in the viewer, how classes are colored on the Labels layer
+([`labels_coloring.md`](labels_coloring.md)), how features are calculated
 ([`feature_extraction.md`](feature_extraction.md)), and how Write and Reload
 work ([`table_state.md`](table_state.md)).
 
@@ -76,7 +78,7 @@ work ([`table_state.md`](table_state.md)).
 The widget trains and predicts in one job; headless only applies an exported
 model. Both read feature values in one place,
 `_read_rows_with_finite_features(...)`, and write predictions through the
-same function, `_update_table_prediction_state(...)`, both in
+same function, `write_prediction_state(...)`, both in
 [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
 
 **Widget.** The controller trains and predicts in one job, in a worker thread;
@@ -238,23 +240,36 @@ is tracked in
 
 ## What is written to the table
 
-`_update_table_prediction_state(...)` writes the predictions, for the widget
-and for headless alike:
+`write_prediction_state(...)` writes the predictions, for the widget and for
+headless alike:
 
-1. every row of the prediction scope is cleared first, class and confidence,
-   so an old prediction cannot survive on a row whose features are now invalid;
-2. the rows with finite features get their class and confidence;
-3. a class id the column did not have yet is added as a category; existing
-   categories are kept;
-4. the colors are derived again: a class id that is also a user class gets the
-   user class's color, any other a default color per id
-   (`_derive_prediction_palette(...)`). The stored prediction colors are never
-   used as a source.
+1. the prediction column gets exactly the classes its caller gives, in that
+   order, with their colors. A row whose class is not among them loses its
+   class and its confidence, also outside the prediction scope;
+2. every row of the prediction scope is cleared, class and confidence, so an
+   old prediction cannot survive on a row whose features are now invalid;
+3. the rows with finite features get their class and confidence. Any other row
+   outside the scope keeps its prediction.
+
+The widget and headless differ only in which classes they give:
+
+- the widget gives the classes `user_class` has at that moment
+  (`prediction_classes_from_annotations(...)`), so a class removed from the
+  annotations also leaves the predictions;
+- headless gives the classes the column has, then the bundle's other classes
+  (`prediction_classes_from_column_and_classifier(...)`), because it predicts
+  only the regions it is asked to, and must not drop the predictions of the
+  others.
+
+Either way, a class of the annotation column takes its color there. Any other
+class takes the first default color no class has yet. The stored prediction
+colors are never used as a source.
 
 Missing columns are created; a column, or the colors, is written only when it
 changes. The result, `PredictionStateChange`, says which changed. Clearing for
-an ineligible result (`_clear_predictions_for_row_positions(...)`) never
-creates the columns: without them there is nothing to clear.
+an ineligible result (`clear_predictions_for_row_positions(...)`) keeps the
+classes and colors, and never creates the columns: without them there is
+nothing to clear.
 
 The classifier config entry (`build_classifier_config_entry(...)`) holds:
 
@@ -262,6 +277,7 @@ The classifier config entry (`build_classifier_config_entry(...)`) holds:
 | --- | --- | --- |
 | `source` | `"widget"` | `"apply_classifier"` |
 | `pred_class_column`, `pred_confidence_column` | `pred_class`, `pred_class_confidence` | the caller's column and its derived confidence column |
+| `annotation_column` | `user_class` | `None` |
 | `feature_key` | the selected key | the key it applied to |
 | `prediction_regions` | the labels elements of the prediction scope | the requested labels elements, or every one of the table |
 | `prediction_timestamp` | when it was trained, or when it was found ineligible | when it was applied |
@@ -418,7 +434,7 @@ calculate its features this way.
 
 | Situation | Found by | Table changed? | Widget | Headless |
 | --- | --- | --- | --- | --- |
-| Invalid class or prediction columns | `validate_object_classification_table_state`, before binding; headless: `_update_table_prediction_state` and `_derive_prediction_palette`, after reading and predicting | no | table not bound, status card | exception, for `user_class` and the columns it writes; the confidence range and missing values are not checked |
+| Invalid class or prediction columns | `validate_object_classification_table_state`, before binding; headless: `prediction_classes_from_column_and_classifier`, after reading and predicting | no | table not bound, status card | exception, for `user_class` and the columns it writes; the confidence range and missing values are not checked |
 | Feature matrix or its metadata record missing, invalid or mismatched, also a matrix without columns | the summary (`"metadata"`); headless: `_validate_feature_matrix_compatible_with_bundle` | no | Train disabled, status | exception |
 | No table rows in the prediction scope, fewer than 2 labeled rows or 2 classes | the summary (`"data"`) | Auto-train: prediction scope cleared; reason recorded if `pred_class` exists | Train disabled, status | – |
 | Fewer than 2 labeled rows or 2 classes after skipping rows without finite features | the worker | prediction scope cleared; reason recorded if `pred_class` exists | status | – |
@@ -435,22 +451,22 @@ calculate its features this way.
 
 - Core: `apply_classifier`, `build_classifier_config_entry`,
   `store_classifier_config_entry`, `get_classifier_config_entry`,
-  `prediction_confidence_column`, `validate_object_classification_table_state`,
+  `validate_object_classification_table_state`,
+  `validate_classification_columns`, `validate_prediction_columns`,
   `_validate_feature_matrix_compatible_with_bundle`,
   `_validate_estimator_matches_feature_matrix`, `_resolve_prediction_regions`,
-  `_read_rows_with_finite_features`, `_update_table_prediction_state`,
-  `_clear_predictions_for_row_positions` and `_derive_prediction_palette` in
+  `_read_rows_with_finite_features`, `PredictionClasses`,
+  `prediction_classes_from_annotations`,
+  `prediction_classes_from_column_and_classifier`, `_annotation_class_colors`,
+  `ScopePredictions`, `write_classifier_predictions`,
+  `write_prediction_state`, `_read_existing_prediction_columns` and
+  `clear_predictions_for_row_positions` in
   [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
-- Annotations: `set_user_class_for_rows`, `get_annotation_column_names`,
-  `read_annotation_classes`, `count_annotation_classes`,
-  `create_annotation_column`, `add_annotation_class`,
-  `remove_annotation_class`, `rename_annotation_class`,
-  `set_annotation_class_for_rows` and `_annotation_column_problem` in
+- Annotations: `set_user_class_for_rows` in
   [`src/spatiato/core/object_classification/annotation.py`](../../src/spatiato/core/object_classification/annotation.py);
-  `CLASSIFIER_CONFIG_KEY` in
-  [`src/spatiato/core/object_classification/columns.py`](../../src/spatiato/core/object_classification/columns.py);
-  `next_unused_default_color` in
-  [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py);
+  the functions for annotation columns, their classes and colors, and the names
+  derived from them, are listed in
+  [`annotation_columns.md`](annotation_columns.md#where-to-find-it);
   Spatial Query's `apply_spatial_annotation` in
   [`src/spatiato/core/spatial_query/annotation.py`](../../src/spatiato/core/spatial_query/annotation.py).
 - Export bundle: `ClassifierExportBundle`, `ClassifierModelSnapshot`,
