@@ -26,14 +26,18 @@ from spatiato.core.feature_matrix_metadata import (
 from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier import (
     PredictionStateChange,
+    ScopePredictions,
     _get_feature_metadata,
     _normalize_prediction_regions,
     _predict_classes_and_confidences,
     _read_rows_with_finite_features,
     _resolve_region_row_positions,
     build_classifier_config_entry,
+    clear_predictions_for_row_positions,
     get_classifier_config_entry,
+    prediction_classes_from_annotations,
     store_classifier_config_entry,
+    write_classifier_predictions,
 )
 from spatiato.core.object_classification.classifier_export import (
     ClassifierExportBundle,
@@ -158,8 +162,9 @@ class ClassifierPreparationSummary:
     training_blocker_kind
         What blocks Train: `"metadata"`, the feature metadata is missing or
         does not match, and nothing changes; or `"data"`, the selection or
-        the labels do not allow training, and Train clears the scope's
-        predictions and records the reason. `None` when Train is allowed.
+        the labels do not allow training, and Train clears the predictions of
+        the prediction scope and records the reason. `None` when Train is
+        allowed.
     training_blocker_is_next_step
         Whether the blocker only waits for the user's next step, such as
         choosing a feature matrix or labeling more objects, rather than a
@@ -214,6 +219,25 @@ class ClassifierWorkerInput:
     stored chunks or blocks that contain one of them, and a backed CSC matrix
     whole. An unlabeled row is read only to be predicted.
 
+    The two sets of positions differ in kind: for training only the labeled
+    rows of the scope, for prediction every row of the scope. For example,
+    training and prediction both use one region, and row 1 has a missing
+    feature value::
+
+        row  user_class  features        training                prediction
+        0    1           fine            used                    predicted
+        1    2           missing value   labeled, but skipped    skipped
+        2    -           fine            not labeled, not used   predicted
+        3    2           fine            used                    predicted
+
+        training scope, every row     0, 1, 2, 3
+        labeled_training_positions    0, 1, 3
+        prediction_scope_positions    0, 1, 2, 3
+
+    The worker finds out that row 1 lacks a feature value when it reads the
+    row, so the input still contains it. The rows that remain for prediction
+    are the `predicted_positions` of `ClassifierTrainingResult`: 0, 2, 3.
+
     Parameters
     ----------
     feature_key
@@ -221,21 +245,21 @@ class ClassifierWorkerInput:
     feature_matrix
         The matrix object from `table.obsm[feature_key]`, as attached: NumPy,
         SciPy, Dask, or a backed handle.
-    train_row_positions
+    labeled_training_positions
         Table row positions of every labeled row in the training scope,
         including rows without finite features: the worker reads them and
         skips those.
     train_labels
-        `user_class` of each row, aligned with `train_row_positions`.
+        `user_class` of each row, aligned with `labeled_training_positions`.
     train_row_regions
-        Region of each row, aligned with `train_row_positions` (rows without
-        finite features included), so the worker can name a labels element
-        whose labeled rows it all skipped.
-    prediction_row_positions
+        Region of each row, aligned with `labeled_training_positions` (rows
+        without finite features included), so the worker can name a labels
+        element whose labeled rows it all skipped.
+    prediction_scope_positions
         Table row positions of every row in the prediction scope, including
         rows without finite features: the worker reads them and skips those.
     prediction_row_regions
-        Region of each row, aligned with `prediction_row_positions` (rows
+        Region of each row, aligned with `prediction_scope_positions` (rows
         without finite features included), so the worker can name a labels
         element whose rows it all skipped.
 
@@ -269,21 +293,21 @@ class ClassifierWorkerInput:
 
     feature_key: str
     feature_matrix: Any
-    train_row_positions: TableRowPositions
+    labeled_training_positions: TableRowPositions
     train_labels: np.ndarray
     train_row_regions: np.ndarray
-    prediction_row_positions: TableRowPositions
+    prediction_scope_positions: TableRowPositions
     prediction_row_regions: np.ndarray
 
     def __post_init__(self) -> None:
         # The worker applies one mask per scope to these arrays, so they must
         # align. The positions are not checked against the matrix's shape:
         # `read_matrix_rows(...)` checks that they lie within it.
-        n_train_rows = len(self.train_row_positions)
+        n_train_rows = len(self.labeled_training_positions)
         if len(self.train_labels) != n_train_rows or len(self.train_row_regions) != n_train_rows:
-            raise ValueError("`train_labels` and `train_row_regions` must align with `train_row_positions`.")
-        if len(self.prediction_row_regions) != len(self.prediction_row_positions):
-            raise ValueError("`prediction_row_regions` must align with `prediction_row_positions`.")
+            raise ValueError("`train_labels` and `train_row_regions` must align with `labeled_training_positions`.")
+        if len(self.prediction_row_regions) != len(self.prediction_scope_positions):
+            raise ValueError("`prediction_row_regions` must align with `prediction_scope_positions`.")
 
     @classmethod
     def from_summary(
@@ -298,24 +322,24 @@ class ClassifierWorkerInput:
 
         Only `obs` is read here, for the labels and the regions; the feature
         matrix is passed on as the object attached at `table.obsm[feature_key]`.
-        `prediction_row_positions` is the prediction scope's positions array
-        itself, and `train_row_positions` are the labeled rows of the training
-        scope, with their labels.
+        `prediction_scope_positions` is the prediction scope's positions array
+        itself, and `labeled_training_positions` are the labeled rows of the
+        training scope, with their labels.
         """
         user_class_values = _get_user_class_values(table.obs)
         training_user_class_values = user_class_values.iloc[summary.training_scope.table_row_positions]
         labeled_mask = training_user_class_values.notna().to_numpy()
-        train_row_positions = summary.training_scope.table_row_positions[labeled_mask]
-        prediction_row_positions = summary.prediction_scope.table_row_positions
+        labeled_training_positions = summary.training_scope.table_row_positions[labeled_mask]
+        prediction_scope_positions = summary.prediction_scope.table_row_positions
         row_regions = np.asarray(table.obs[region_key].to_numpy(), dtype=object)
         return cls(
             feature_key=feature_key,
             feature_matrix=table.obsm[feature_key],
-            train_row_positions=train_row_positions,
+            labeled_training_positions=labeled_training_positions,
             train_labels=training_user_class_values.iloc[labeled_mask].to_numpy(dtype=np.int64),
-            train_row_regions=row_regions[train_row_positions],
-            prediction_row_positions=prediction_row_positions,
-            prediction_row_regions=row_regions[prediction_row_positions],
+            train_row_regions=row_regions[labeled_training_positions],
+            prediction_scope_positions=prediction_scope_positions,
+            prediction_row_regions=row_regions[prediction_scope_positions],
         )
 
 
@@ -370,16 +394,15 @@ class ClassifierTrainingResult:
     ----------
     training_timestamp
         When the model was trained, as an ISO 8601 timestamp in UTC.
-    predicted_row_positions
+    predicted_positions
         Table row positions of the rows that got a prediction: the rows of the
         prediction scope with finite features. The other rows of the scope
         were skipped, and get no prediction.
-    pred_classes
-        Predicted class of each row, aligned with `predicted_row_positions`.
-    pred_confidences
+    predicted_classes
+        Predicted class of each row, aligned with `predicted_positions`.
+    predicted_confidences
         Probability of that class for each row, aligned with
-        `predicted_row_positions`. `_update_table_prediction_state(...)`
-        checks both alignments again before it changes the table.
+        `predicted_positions`.
     n_training_labels
         Labeled rows the model was trained on: the summary's `labeled_count`,
         minus those without finite features.
@@ -398,9 +421,9 @@ class ClassifierTrainingResult:
     """
 
     training_timestamp: str
-    predicted_row_positions: TableRowPositions
-    pred_classes: np.ndarray
-    pred_confidences: np.ndarray
+    predicted_positions: TableRowPositions
+    predicted_classes: np.ndarray
+    predicted_confidences: np.ndarray
     n_training_labels: int
     class_labels_seen: tuple[int, ...]
     n_skipped_labeled_rows: int = 0
@@ -409,11 +432,11 @@ class ClassifierTrainingResult:
     estimator: RandomForestClassifier | None = None
 
     def __post_init__(self) -> None:
-        # As for `ClassifierWorkerInput`: the arrays must align. The prediction
-        # write checks this again, with the positions against the scope.
-        n_predicted_rows = len(self.predicted_row_positions)
-        if len(self.pred_classes) != n_predicted_rows or len(self.pred_confidences) != n_predicted_rows:
-            raise ValueError("`pred_classes` and `pred_confidences` must align with `predicted_row_positions`.")
+        # As for `ClassifierWorkerInput`: the arrays must align. `ScopePredictions`
+        # checks this again before the write, with the positions against the scope.
+        n_predicted = len(self.predicted_positions)
+        if len(self.predicted_classes) != n_predicted or len(self.predicted_confidences) != n_predicted:
+            raise ValueError("`predicted_classes` and `predicted_confidences` must align with `predicted_positions`.")
 
 
 @dataclass(frozen=True)
@@ -442,7 +465,7 @@ def _fit_classifier_job(worker_input: ClassifierWorkerInput) -> ClassifierWorker
     # labels elements without calculated features, table rows without an
     # object in the labels element, or undefined features.
     train_features, train_finite = _read_rows_with_finite_features(
-        worker_input.feature_matrix, worker_input.train_row_positions
+        worker_input.feature_matrix, worker_input.labeled_training_positions
     )
     train_labels = worker_input.train_labels[train_finite]
     n_training_labels = int(train_finite.sum())
@@ -453,9 +476,9 @@ def _fit_classifier_job(worker_input: ClassifierWorkerInput) -> ClassifierWorker
     if training_reason is not None:
         return ClassifierIneligibleResult(reason=training_reason)
 
-    prediction_positions = worker_input.prediction_row_positions
+    prediction_scope_positions = worker_input.prediction_scope_positions
     predict_features, predict_finite = _read_rows_with_finite_features(
-        worker_input.feature_matrix, prediction_positions
+        worker_input.feature_matrix, prediction_scope_positions
     )
     prediction_regions_without_features = _regions_without_finite_rows(
         worker_input.prediction_row_regions, predict_finite
@@ -463,20 +486,20 @@ def _fit_classifier_job(worker_input: ClassifierWorkerInput) -> ClassifierWorker
     if not predict_finite.any():
         reason = (
             f'Feature matrix "{worker_input.feature_key}" has no usable rows in the prediction scope: '
-            f"all {prediction_positions.size} row(s) have non-finite or missing values."
+            f"all {prediction_scope_positions.size} row(s) have non-finite or missing values."
             f"{_regions_without_features_note(prediction_regions_without_features)}"
         )
         return ClassifierIneligibleResult(reason=reason)
 
     classifier = RandomForestClassifier(**RANDOM_FOREST_PARAMS)
     classifier.fit(train_features, train_labels)
-    pred_classes, pred_confidences = _predict_classes_and_confidences(classifier, predict_features)
+    predicted_classes, predicted_confidences = _predict_classes_and_confidences(classifier, predict_features)
 
     return ClassifierTrainingResult(
         training_timestamp=datetime.now(UTC).isoformat(),
-        predicted_row_positions=np.asarray(prediction_positions[predict_finite], dtype=np.int64),
-        pred_classes=pred_classes,
-        pred_confidences=pred_confidences,
+        predicted_positions=np.asarray(prediction_scope_positions[predict_finite], dtype=np.int64),
+        predicted_classes=predicted_classes,
+        predicted_confidences=predicted_confidences,
         n_training_labels=n_training_labels,
         class_labels_seen=class_labels_seen,
         n_skipped_labeled_rows=int((~train_finite).sum()),
@@ -1123,17 +1146,20 @@ class ClassifierController:
             self._apply_ineligible_state(feature_key=job.feature_key, summary=job.summary, reason=result.reason)
             return
 
-        # Every row of the scope is cleared; only the rows with finite features
-        # get a prediction.
-        apply_result = _classifier_core._write_classifier_predictions(
+        # The prediction column gets the classes `user_class` has now, which can
+        # differ from those it had when the job started.
+        apply_result = write_classifier_predictions(
             table,
             table_name=job.table_name,
             feature_key=job.feature_key,
             prediction_regions=job.prediction_scope.regions,
-            raw_prediction_table_row_positions=job.prediction_scope.table_row_positions,
-            prediction_table_row_positions=result.predicted_row_positions,
-            pred_classes=result.pred_classes,
-            pred_confidences=result.pred_confidences,
+            column_classes=prediction_classes_from_annotations(table, USER_CLASS_COLUMN),
+            predictions=ScopePredictions(
+                prediction_scope_positions=job.prediction_scope.table_row_positions,
+                predicted_positions=result.predicted_positions,
+                predicted_classes=result.predicted_classes,
+                predicted_confidences=result.predicted_confidences,
+            ),
         )
         model_provenance = _build_model_provenance(feature_key=job.feature_key, summary=job.summary, training=result)
         store_classifier_config_entry(
@@ -1292,15 +1318,12 @@ class ClassifierController:
                 palette_changed=False,
             )
 
-        prediction_table_row_positions = _resolve_region_row_positions(
+        prediction_scope_positions = _resolve_region_row_positions(
             table.obs,
             self._selected_table_metadata.region_key,
             prediction_regions,
         )
-        return _classifier_core._clear_predictions_for_row_positions(
-            table,
-            prediction_table_row_positions,
-        )
+        return clear_predictions_for_row_positions(table, prediction_scope_positions)
 
     def _count_predicted_rows(self, table: AnnData, prediction_regions: tuple[str, ...]) -> int:
         """Return how many rows of `prediction_regions` hold a prediction."""
@@ -1581,6 +1604,7 @@ def _build_widget_config_entry(
     return build_classifier_config_entry(
         source="widget",
         pred_class_column=PRED_CLASS_COLUMN,
+        annotation_column=USER_CLASS_COLUMN,
         feature_key=feature_key,
         prediction_regions=summary.prediction_scope.regions,
         prediction_timestamp=prediction_timestamp,

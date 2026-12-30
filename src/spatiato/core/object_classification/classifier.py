@@ -14,7 +14,7 @@ from harpy.table._metadata import _FEATURE_MATRICES_KEY
 from numpy.typing import NDArray
 
 from spatiato.core.class_palette import (
-    default_labeled_class_color,
+    next_unused_default_color,
     normalize_color_sequence,
     resolve_table_categorical_palette,
 )
@@ -24,9 +24,13 @@ from spatiato.core.feature_matrix_metadata import (
     normalize_feature_columns,
     normalize_feature_matrix_source_kind,
 )
-from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
+from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN, read_annotation_classes
 from spatiato.core.object_classification.classifier_export import ClassifierExportBundle
-from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
+from spatiato.core.object_classification.columns import (
+    CLASSIFIER_CONFIG_KEY,
+    prediction_column,
+    prediction_confidence_column,
+)
 from spatiato.core.spatialdata import get_table, get_table_metadata
 from spatiato.core.table_matrix import read_matrix_rows
 from spatiato.core.validation import normalize_spatialdata_dataframe_column_name
@@ -48,15 +52,6 @@ BoolArray = NDArray[np.bool_]
 TableRowPositions = NDArray[np.int64]
 
 
-def prediction_confidence_column(pred_class_column: str) -> str:
-    """Return the confidence column that goes with the prediction class column `pred_class_column`.
-
-    It is derived, not chosen, as the palette is (`f"{pred_class_column}_colors"`),
-    so two class columns can never share one confidence column.
-    """
-    return f"{pred_class_column}_confidence"
-
-
 PRED_CLASS_COLUMN = "pred_class"
 PRED_CLASS_COLORS_KEY = f"{PRED_CLASS_COLUMN}_colors"
 PRED_CONFIDENCE_COLUMN = prediction_confidence_column(PRED_CLASS_COLUMN)
@@ -68,29 +63,82 @@ class ObjectClassificationStateError(ValueError):
 
 
 def validate_object_classification_table_state(table: AnnData) -> None:
-    """Validate existing Object Classification columns without mutation."""
+    """Validate the integer `user_class` and `pred_class` columns without mutation."""
     if USER_CLASS_COLUMN in table.obs:
         _validate_categorical_class_column(table.obs[USER_CLASS_COLUMN], column_name=USER_CLASS_COLUMN)
+    if PRED_CLASS_COLUMN in table.obs:
+        _validate_categorical_class_column(table.obs[PRED_CLASS_COLUMN], column_name=PRED_CLASS_COLUMN)
+    validate_prediction_columns(table, PRED_CLASS_COLUMN)
 
-    has_pred_class = PRED_CLASS_COLUMN in table.obs
-    has_pred_confidence = PRED_CONFIDENCE_COLUMN in table.obs
+
+def validate_classification_columns(sdata: SpatialData, table_name: str, annotation_column: str) -> None:
+    """Validate an annotation column and its prediction columns without mutation.
+
+    The prediction and confidence columns are derived from the annotation
+    column (`prediction_column(...)`). When they exist, a classifier that
+    learned from the annotation column must have written them: their
+    `uns["classifier_config"]` entry records that annotation column. Otherwise
+    they are columns of the user's own, and a classifier does not write over
+    them.
+
+    Raises
+    ------
+    ValueError
+        If the annotation column cannot be an annotation column
+        (`get_annotation_column_names(...)`).
+    ObjectClassificationStateError
+        If the prediction columns are not this annotation column's, or are
+        invalid (`validate_prediction_columns(...)`).
+    """
+    read_annotation_classes(sdata, table_name, annotation_column)
+    table = get_table(sdata, table_name)
+    pred_class_column = prediction_column(annotation_column)
+    pred_confidence_column = prediction_confidence_column(pred_class_column)
+    if pred_class_column not in table.obs and pred_confidence_column not in table.obs:
+        return
+
+    entry = get_classifier_config_entry(table, pred_class_column)
+    if entry is None or entry.get("annotation_column") != annotation_column:
+        raise ObjectClassificationStateError(
+            f"Table `{table_name}` has a column `{pred_class_column}` or `{pred_confidence_column}` that no "
+            f"classifier of `{annotation_column}` wrote: `uns['classifier_config']` has no entry for "
+            f"`{pred_class_column}` that records `{annotation_column}`. A classifier of `{annotation_column}` "
+            "does not write over it; rename or remove it first."
+        )
+    validate_prediction_columns(table, pred_class_column)
+
+
+def validate_prediction_columns(table: AnnData, pred_class_column: str) -> None:
+    """Validate a prediction column and its confidence column without mutation.
+
+    Both exist or neither does. The prediction column is categorical, with
+    classes of any kind; the confidence column holds finite floats between 0
+    and 1, missing exactly where the prediction is.
+    """
+    pred_confidence_column = prediction_confidence_column(pred_class_column)
+    has_pred_class = pred_class_column in table.obs
+    has_pred_confidence = pred_confidence_column in table.obs
     if not has_pred_class and not has_pred_confidence:
         return
     if has_pred_class != has_pred_confidence:
-        missing_column = PRED_CONFIDENCE_COLUMN if has_pred_class else PRED_CLASS_COLUMN
+        missing_column = pred_confidence_column if has_pred_class else pred_class_column
         raise ObjectClassificationStateError(
             "Object Classification state is invalid: "
-            f"`{PRED_CLASS_COLUMN}` and `{PRED_CONFIDENCE_COLUMN}` must either both exist or both be absent. "
+            f"`{pred_class_column}` and `{pred_confidence_column}` must either both exist or both be absent. "
             f"Missing column: `{missing_column}`."
         )
 
-    pred_class = table.obs[PRED_CLASS_COLUMN]
-    pred_confidence = table.obs[PRED_CONFIDENCE_COLUMN]
-    _validate_categorical_class_column(pred_class, column_name=PRED_CLASS_COLUMN)
+    pred_class = table.obs[pred_class_column]
+    pred_confidence = table.obs[pred_confidence_column]
+    if not isinstance(pred_class.dtype, pd.CategoricalDtype):
+        raise ObjectClassificationStateError(
+            "Object Classification state is invalid: "
+            f"`{pred_class_column}` must use a categorical dtype. Observed dtype: `{pred_class.dtype}`."
+        )
     if not pd.api.types.is_float_dtype(pred_confidence.dtype):
         raise ObjectClassificationStateError(
             "Object Classification state is invalid: "
-            f"`{PRED_CONFIDENCE_COLUMN}` must use a floating-point dtype with values between 0 and 1. "
+            f"`{pred_confidence_column}` must use a floating-point dtype with values between 0 and 1. "
             f"Observed dtype: `{pred_confidence.dtype}`."
         )
 
@@ -100,7 +148,7 @@ def validate_object_classification_table_state(table: AnnData) -> None:
     if bool(mismatched_missingness.any()):
         raise ObjectClassificationStateError(
             "Object Classification state is invalid: "
-            f"`{PRED_CONFIDENCE_COLUMN}` must be missing exactly when `{PRED_CLASS_COLUMN}` is missing. "
+            f"`{pred_confidence_column}` must be missing exactly when `{pred_class_column}` is missing. "
             f"Found {int(mismatched_missingness.sum())} mismatched row(s)."
         )
 
@@ -111,7 +159,7 @@ def validate_object_classification_table_state(table: AnnData) -> None:
     ):
         raise ObjectClassificationStateError(
             "Object Classification state is invalid: "
-            f"non-missing `{PRED_CONFIDENCE_COLUMN}` values must be finite floating-point values between 0 and 1."
+            f"non-missing `{pred_confidence_column}` values must be finite floating-point values between 0 and 1."
         )
 
 
@@ -130,6 +178,85 @@ def _validate_categorical_class_column(values: pd.Series, *, column_name: str) -
                 f"`{column_name}` must use a categorical dtype with positive integer categories. "
                 f"Observed invalid category: `{category!r}`. Rows without a class must be stored as missing values."
             )
+
+
+@dataclass(frozen=True)
+class PredictionClasses:
+    """The classes a prediction column gets, with their colors.
+
+    Two functions decide which classes these are, one for each way of
+    predicting: `prediction_classes_from_annotations(...)` for a classifier
+    that was just trained on the table's annotations, and
+    `prediction_classes_from_column_and_classifier(...)` for an exported
+    classifier.
+
+    Parameters
+    ----------
+    classes
+        The categories of the prediction column, in order, without repeats.
+    colors
+        The color of each class, aligned with `classes`.
+    """
+
+    classes: tuple[object, ...]
+    colors: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.colors) != len(self.classes):
+            raise ValueError("`colors` must align with `classes`.")
+        if len(set(self.classes)) != len(self.classes):
+            raise ValueError("`classes` must not repeat a class.")
+
+
+@dataclass(frozen=True)
+class ScopePredictions:
+    """The result of one prediction run, for every row of its prediction scope.
+
+    The scope is every row that was asked for. A row with a missing or
+    infinite feature value cannot be predicted, so it is in the scope but not
+    among the predicted rows. For example, region A is predicted, and row 1
+    has a missing feature value::
+
+        row  region  features        in the scope   predicted
+        0    A       0.4, 1.2        yes            CD8+  (0.9)
+        1    A       missing, 0.8    yes            no
+        2    A       0.7, 0.3        yes            other (0.6)
+        3    B       0.5, 0.9        no             no
+
+        prediction_scope_positions   0, 1, 2
+        predicted_positions          0, 2
+        predicted_classes            CD8+, other
+        predicted_confidences        0.9, 0.6
+
+    Both sets of positions are needed, because rows 1 and 3 are treated
+    differently although neither got a prediction: row 1 is in the scope and
+    loses its old prediction, row 3 is outside the scope and keeps it.
+
+    Parameters
+    ----------
+    prediction_scope_positions
+        Table row positions of every row of the prediction scope.
+    predicted_positions
+        Table row positions of the rows that got a prediction: some, all or
+        none of `prediction_scope_positions`.
+    predicted_classes
+        Predicted class of each row, aligned with `predicted_positions`.
+    predicted_confidences
+        Probability of that class for each row, aligned with
+        `predicted_positions`.
+    """
+
+    prediction_scope_positions: TableRowPositions
+    predicted_positions: TableRowPositions
+    predicted_classes: np.ndarray
+    predicted_confidences: np.ndarray
+
+    def __post_init__(self) -> None:
+        n_predicted = len(self.predicted_positions)
+        if len(self.predicted_classes) != n_predicted or len(self.predicted_confidences) != n_predicted:
+            raise ValueError("`predicted_classes` and `predicted_confidences` must align with `predicted_positions`.")
+        if not bool(np.isin(self.predicted_positions, self.prediction_scope_positions).all()):
+            raise ValueError("`predicted_positions` must be a subset of `prediction_scope_positions`.")
 
 
 @dataclass(frozen=True)
@@ -164,6 +291,7 @@ def build_classifier_config_entry(
     *,
     source: ClassifierConfigSource,
     pred_class_column: str,
+    annotation_column: str | None,
     feature_key: str,
     prediction_regions: Sequence[str],
     prediction_timestamp: str,
@@ -190,6 +318,10 @@ def build_classifier_config_entry(
         Who wrote the columns: `"widget"` or `"apply_classifier"`.
     pred_class_column
         The column of predicted classes, and the entry's key.
+    annotation_column
+        The annotation column the classifier learned from, which tells
+        whose prediction column `pred_class_column` is; `None` for
+        `apply_classifier(...)`, which does not take one.
     feature_key
         The `obsm` key of the matrix the predictions were computed from.
     prediction_regions
@@ -214,6 +346,7 @@ def build_classifier_config_entry(
         "source": source,
         "pred_class_column": pred_class_column,
         "pred_confidence_column": prediction_confidence_column(pred_class_column),
+        "annotation_column": annotation_column,
         "feature_key": feature_key,
         "prediction_regions": list(prediction_regions),
         "prediction_timestamp": prediction_timestamp,
@@ -274,37 +407,46 @@ def apply_classifier(
 
     # Resolve the requested regions against the table metadata so typos fail instead of being skipped silently.
     resolved_prediction_regions = _resolve_prediction_regions(prediction_regions, metadata.regions)
-    raw_prediction_positions = _resolve_region_row_positions(
+    prediction_scope_positions = _resolve_region_row_positions(
         table.obs,
         metadata.region_key,
         resolved_prediction_regions,
     )
-    # Only the prediction rows are read; those without finite features are skipped.
-    predict_features, prediction_finite = _read_rows_with_finite_features(feature_matrix, raw_prediction_positions)
-    prediction_positions = np.asarray(raw_prediction_positions[prediction_finite], dtype=np.int64)
+    # Only the rows of the scope are read; those without finite features are skipped.
+    predict_features, scope_finite = _read_rows_with_finite_features(feature_matrix, prediction_scope_positions)
+    predicted_positions = np.asarray(prediction_scope_positions[scope_finite], dtype=np.int64)
 
-    if prediction_positions.size:
-        pred_classes, pred_confidences = _predict_classes_and_confidences(bundle.estimator, predict_features)
+    if predicted_positions.size:
+        predicted_classes, predicted_confidences = _predict_classes_and_confidences(bundle.estimator, predict_features)
     else:
-        pred_classes = np.array([], dtype=np.int64)
-        pred_confidences = np.array([], dtype=np.float64)
+        predicted_classes = np.array([], dtype=np.int64)
+        predicted_confidences = np.array([], dtype=np.float64)
 
-    result = _write_classifier_predictions(
+    result = write_classifier_predictions(
         table,
         table_name=resolved_table_name,
         feature_key=resolved_feature_key,
         prediction_regions=resolved_prediction_regions,
-        raw_prediction_table_row_positions=raw_prediction_positions,
-        prediction_table_row_positions=prediction_positions,
-        pred_classes=pred_classes,
-        pred_confidences=pred_confidences,
         pred_class_column=resolved_pred_class_column,
+        column_classes=prediction_classes_from_column_and_classifier(
+            table,
+            resolved_pred_class_column,
+            classifier_classes=np.asarray(bundle.estimator.classes_).tolist(),
+            annotation_column=USER_CLASS_COLUMN,
+        ),
+        predictions=ScopePredictions(
+            prediction_scope_positions=prediction_scope_positions,
+            predicted_positions=predicted_positions,
+            predicted_classes=predicted_classes,
+            predicted_confidences=predicted_confidences,
+        ),
     )
     store_classifier_config_entry(
         table,
         build_classifier_config_entry(
             source="apply_classifier",
             pred_class_column=result.pred_class_column,
+            annotation_column=None,
             feature_key=result.feature_key,
             prediction_regions=result.prediction_regions,
             prediction_timestamp=result.applied_at,
@@ -317,34 +459,118 @@ def apply_classifier(
     return result
 
 
-def _write_classifier_predictions(
+def prediction_classes_from_annotations(table: AnnData, annotation_column: str) -> PredictionClasses:
+    """Return the classes of the annotation column, with their colors, as those of its predictions.
+
+    This is the rule for a classifier that was just trained on the
+    annotations: the prediction column follows the annotation column. A class
+    removed from the annotations also leaves the predictions, on every row.
+    """
+    annotation_colors = _annotation_class_colors(table, annotation_column)
+    return PredictionClasses(classes=tuple(annotation_colors), colors=tuple(annotation_colors.values()))
+
+
+def prediction_classes_from_column_and_classifier(
+    table: AnnData,
+    pred_class_column: str,
+    *,
+    classifier_classes: Sequence[object],
+    annotation_column: str,
+) -> PredictionClasses:
+    """Return the classes the prediction column has, then the classifier's other classes.
+
+    This is the rule for an exported classifier. It predicts only the regions
+    it is asked to, and its classes need not be those of earlier predictions.
+    `write_prediction_state(...)` drops every prediction whose class is not
+    among the returned ones, so the classes the column has must be included to
+    keep the predictions of the other regions.
+
+    For example, a classifier that knows `CD8+` and `CD14+` is applied to
+    region A only::
+
+        row  region  before    after
+        0    A       CD8+      CD14+     new prediction
+        1    A       unsure    CD8+      new prediction
+        2    B       CD8+      CD8+      not in the scope
+        3    B       unsure    unsure    not in the scope
+
+        classes the column has          CD8+, unsure
+        + classifier's other classes    CD14+
+        = returned classes              CD8+, unsure, CD14+
+
+    This function only returns the classes; `write_prediction_state(...)`
+    writes the predictions. Without `unsure` among the classes, row 3 would
+    lose its prediction.
+
+    A class of the annotation column, if the table has that column, takes its
+    color there, so a class has the same color in the annotations and in the
+    predictions. Any other class takes the first default color that no class
+    has yet. The stored colors of the prediction column are not consulted.
+    """
+    existing_columns = _read_existing_prediction_columns(table, pred_class_column)
+    classes: list[object] = [] if existing_columns is None else existing_columns[0].cat.categories.tolist()
+    for class_value in classifier_classes:
+        if class_value not in classes:
+            classes.append(class_value)
+
+    annotation_colors: dict[object, str] = {}
+    if annotation_column in table.obs:
+        annotation_colors = _annotation_class_colors(table, annotation_column)
+    colors: list[str] = []
+    for class_value in classes:
+        color = annotation_colors.get(class_value)
+        if color is None:
+            color = next_unused_default_color([*annotation_colors.values(), *colors])
+        colors.append(color)
+    return PredictionClasses(classes=tuple(classes), colors=tuple(colors))
+
+
+def _annotation_class_colors(table: AnnData, annotation_column: str) -> dict[object, str]:
+    """Return the color of each class of the annotation column, in the column's order."""
+    annotation_values = table.obs[annotation_column]
+    if not isinstance(annotation_values.dtype, pd.CategoricalDtype):
+        raise ObjectClassificationStateError(
+            f"Annotation column `{annotation_column}` must use a categorical dtype. "
+            f"Observed dtype: `{annotation_values.dtype}`."
+        )
+    annotation_classes = annotation_values.cat.categories.tolist()
+    _, colors = resolve_table_categorical_palette(
+        table=table,
+        column_name=annotation_column,
+        categories=annotation_classes,
+    )
+    return dict(zip(annotation_classes, colors, strict=True))
+
+
+def write_classifier_predictions(
     table: AnnData,
     *,
     table_name: str,
     feature_key: str,
     prediction_regions: tuple[str, ...],
-    raw_prediction_table_row_positions: TableRowPositions,
-    prediction_table_row_positions: TableRowPositions,
-    pred_classes: np.ndarray,
-    pred_confidences: np.ndarray,
+    column_classes: PredictionClasses,
+    predictions: ScopePredictions,
     pred_class_column: str = PRED_CLASS_COLUMN,
 ) -> ClassifierApplyResult:
-    prediction_state_change = _update_table_prediction_state(
+    """Write one prediction result (`write_prediction_state(...)`) and summarize it.
+
+    `table_name`, `feature_key` and `prediction_regions` only go into the
+    summary.
+    """
+    prediction_state_change = write_prediction_state(
         table,
-        clear_row_positions=raw_prediction_table_row_positions,
-        prediction_row_positions=prediction_table_row_positions,
-        pred_classes=pred_classes,
-        pred_confidences=pred_confidences,
-        pred_class_column=pred_class_column,
+        pred_class_column,
+        column_classes=column_classes,
+        predictions=predictions,
     )
 
     return ClassifierApplyResult(
         table_name=table_name,
         feature_key=feature_key,
         prediction_regions=prediction_regions,
-        n_predicted_rows=int(prediction_table_row_positions.size),
+        n_predicted_rows=int(predictions.predicted_positions.size),
         n_skipped_feature_invalid_rows=int(
-            raw_prediction_table_row_positions.size - prediction_table_row_positions.size
+            predictions.prediction_scope_positions.size - predictions.predicted_positions.size
         ),
         pred_class_column=pred_class_column,
         pred_confidence_column=prediction_confidence_column(pred_class_column),
@@ -482,8 +708,9 @@ def _predict_classes_and_confidences(estimator: Any, features: Any) -> tuple[np.
     """
     pred_proba = np.asarray(estimator.predict_proba(features), dtype=np.float64)
     best = np.argmax(pred_proba, axis=1)
-    pred_classes = np.asarray(estimator.classes_.take(best), dtype=np.int64)
-    return pred_classes, pred_proba.max(axis=1)
+    # The classes keep the kind the estimator learned: names or integers.
+    predicted_classes = np.asarray(estimator.classes_).take(best)
+    return predicted_classes, pred_proba.max(axis=1)
 
 
 def _normalize_nonempty_str(value: str, name: str) -> str:
@@ -563,9 +790,9 @@ def _get_feature_metadata(table: AnnData, feature_key: str) -> dict[str, object]
     return dict(feature_metadata)
 
 
-def _clear_predictions_for_row_positions(
+def clear_predictions_for_row_positions(
     table: AnnData,
-    prediction_table_row_positions: TableRowPositions,
+    prediction_scope_positions: TableRowPositions,
     *,
     pred_class_column: str = PRED_CLASS_COLUMN,
 ) -> PredictionStateChange:
@@ -574,8 +801,8 @@ def _clear_predictions_for_row_positions(
     Object Classification uses this boundary when its current inputs are not
     eligible for training. Existing predictions for the affected rows must not
     remain visible as though they were current. Clearing assigns missing class
-    and confidence values while retaining the declared prediction vocabulary
-    and its aligned palette.
+    and confidence values. The classes of the prediction column and their
+    colors stay as they are.
 
     If prediction state is already absent, clearing is a no-op: requesting a
     clear must not create prediction columns.
@@ -584,8 +811,9 @@ def _clear_predictions_for_row_positions(
     ----------
     table
         AnnData table containing the prediction state.
-    prediction_table_row_positions
-        Table row positions whose existing predictions must be cleared.
+    prediction_scope_positions
+        Table row positions of every row of the prediction scope, whose
+        existing predictions must be cleared.
     pred_class_column
         Observation column containing categorical prediction classes. Its
         confidence column is `prediction_confidence_column(pred_class_column)`.
@@ -593,146 +821,135 @@ def _clear_predictions_for_row_positions(
     Returns
     -------
     PredictionStateChange
-        Flags identifying the prediction columns or palette that changed.
+        Flags identifying the prediction columns that changed; the palette
+        never changes.
     """
+    existing_columns = _read_existing_prediction_columns(table, pred_class_column)
     # Clearing removes existing prediction values; it must not create the
     # class or confidence column merely because clear was requested.
-    if pred_class_column not in table.obs and prediction_confidence_column(pred_class_column) not in table.obs:
+    if existing_columns is None:
         return PredictionStateChange(
             pred_class_changed=False,
             pred_confidence_changed=False,
             palette_changed=False,
         )
 
-    return _update_table_prediction_state(
-        table,
-        clear_row_positions=prediction_table_row_positions,
-        prediction_row_positions=np.array([], dtype=np.int64),
-        pred_classes=np.array([], dtype=np.int64),
-        pred_confidences=np.array([], dtype=np.float64),
-        pred_class_column=pred_class_column,
+    current_pred_class, current_pred_confidence = existing_columns
+    replacement_pred_class = current_pred_class.copy()
+    replacement_pred_confidence = current_pred_confidence.copy()
+    replacement_pred_class.iloc[prediction_scope_positions] = pd.NA
+    replacement_pred_confidence.iloc[prediction_scope_positions] = np.nan
+
+    pred_class_changed = not replacement_pred_class.equals(current_pred_class)
+    pred_confidence_changed = not replacement_pred_confidence.equals(current_pred_confidence)
+    if pred_class_changed:
+        table.obs[pred_class_column] = replacement_pred_class
+    if pred_confidence_changed:
+        table.obs[prediction_confidence_column(pred_class_column)] = replacement_pred_confidence
+    return PredictionStateChange(
+        pred_class_changed=pred_class_changed,
+        pred_confidence_changed=pred_confidence_changed,
+        palette_changed=False,
     )
 
 
-def _update_table_prediction_state(
+def write_prediction_state(
     table: AnnData,
-    *,
-    clear_row_positions: TableRowPositions,
-    prediction_row_positions: TableRowPositions,
-    pred_classes: np.ndarray,
-    pred_confidences: np.ndarray,
     pred_class_column: str,
+    *,
+    column_classes: PredictionClasses,
+    predictions: ScopePredictions,
 ) -> PredictionStateChange:
-    """Conditionally mutate in-memory prediction columns and their palette.
+    """Write one prediction result for a scope into the prediction columns.
+
+    1. Start from the existing prediction and confidence columns, or from new
+       ones without predictions.
+    2. A row whose class is not among `column_classes` loses its class and its
+       confidence, also outside the scope.
+    3. The prediction column gets exactly `column_classes` as its categories,
+       in that order.
+    4. Every row of the scope loses its old prediction, also a row that gets
+       no new one because it lacks finite features. Otherwise its old
+       prediction would look like a result of this run.
+    5. The predicted rows get their new class and confidence. The other rows
+       of the scope stay empty.
+    6. Only what changed is stored, the colors of `column_classes` included.
+
+    So a row outside the scope keeps its prediction, unless step 2 applies.
 
     Parameters
     ----------
     table
-        AnnData table whose prediction state may be mutated.
-    clear_row_positions
-        Table row positions covering the complete prediction scope. Existing
-        prediction classes and confidences at these positions are cleared
-        before any replacement predictions are installed.
-    prediction_row_positions
-        Subset of ``clear_row_positions`` with usable features for which the
-        classifier produced replacement predictions. An empty array performs
-        a pure clear.
-    pred_classes
-        Replacement classes aligned one-to-one with
-        ``prediction_row_positions``.
-    pred_confidences
-        Replacement confidence values aligned one-to-one with
-        ``prediction_row_positions``.
+        AnnData table that holds, or gets, the prediction columns.
     pred_class_column
-        Observation column containing categorical prediction classes. The
-        floating-point confidences go to
-        `prediction_confidence_column(pred_class_column)`.
+        The column of predicted classes. The confidences go to
+        `prediction_confidence_column(pred_class_column)`, and the colors to
+        `uns[f"{pred_class_column}_colors"]`.
+    column_classes
+        The classes of the prediction column after the write, with their
+        colors. Every predicted class must be one of them.
+    predictions
+        The scope, and the predictions of its rows.
 
     Returns
     -------
     PredictionStateChange
-        Flags identifying which prediction columns or palette were
-        effectively mutated.
-
-    Notes
-    -----
-    Clearing the complete scope before writing the eligible subset prevents an
-    old prediction from surviving on a row whose current features are invalid.
-    Missing prediction columns are created here. Callers that treat absent
-    prediction state as a no-op must return before invoking this mutation
-    boundary.
+        Whether the classes, the confidences and the colors changed.
     """
+    unknown_classes = set(predictions.predicted_classes.tolist()).difference(column_classes.classes)
+    if unknown_classes:
+        raise ValueError(f"Predicted classes {sorted(map(str, unknown_classes))} are not among `column_classes`.")
+
+    categories = list(column_classes.classes)
+    colors = list(column_classes.colors)
     pred_confidence_column = prediction_confidence_column(pred_class_column)
-    has_pred_class = pred_class_column in table.obs
-    has_pred_confidence = pred_confidence_column in table.obs
-    if has_pred_class != has_pred_confidence:
-        raise ObjectClassificationStateError(
-            f"`{pred_class_column}` and `{pred_confidence_column}` must either both exist or both be absent."
-        )
-    if has_pred_class:
-        current_pred_class = table.obs[pred_class_column]
-        _validate_categorical_class_column(current_pred_class, column_name=pred_class_column)
-        current_categories = [int(category) for category in current_pred_class.cat.categories]
-        replacement_pred_class = current_pred_class.copy()
-        current_pred_confidence = table.obs[pred_confidence_column]
-        if not pd.api.types.is_float_dtype(current_pred_confidence.dtype):
-            raise ObjectClassificationStateError(
-                f"`{pred_confidence_column}` must use a floating-point dtype before predictions can be updated."
-            )
-        replacement_pred_confidence = current_pred_confidence.copy()
-    else:
-        current_categories = []
-        replacement_pred_class = pd.Series(
-            pd.Categorical([pd.NA] * table.n_obs, categories=[]),
+    colors_key = _pred_class_colors_key(pred_class_column)
+
+    # 1. Start from the existing columns, or from new ones without predictions.
+    existing_columns = _read_existing_prediction_columns(table, pred_class_column)
+    if existing_columns is None:
+        pred_class = pd.Series(
+            pd.Categorical([pd.NA] * table.n_obs, categories=categories),
             index=table.obs.index,
             name=pred_class_column,
         )
-        replacement_pred_confidence = pd.Series(
+        pred_confidence = pd.Series(
             np.full(table.n_obs, np.nan, dtype=np.float64),
             index=table.obs.index,
             name=pred_confidence_column,
         )
+    else:
+        pred_class = existing_columns[0].copy()
+        pred_confidence = existing_columns[1].copy()
 
-    normalized_pred_classes = np.asarray(pred_classes, dtype=np.int64)
-    normalized_pred_confidences = np.asarray(pred_confidences, dtype=np.float64)
-    if prediction_row_positions.size != normalized_pred_classes.size:
-        raise ValueError("Prediction row positions and class values must have equal lengths.")
-    if prediction_row_positions.size != normalized_pred_confidences.size:
-        raise ValueError("Prediction row positions and confidence values must have equal lengths.")
-    if prediction_row_positions.size and not bool(np.isin(prediction_row_positions, clear_row_positions).all()):
-        raise ValueError("Prediction row positions must be a subset of clear row positions.")
-    if normalized_pred_classes.size and bool((normalized_pred_classes <= 0).any()):
-        raise ValueError("Predicted class ids must be positive integers.")
+    # 2. Drop the predictions whose class the column no longer has.
+    has_dropped_class = pred_class.notna() & ~pred_class.isin(categories)
+    dropped_positions = np.flatnonzero(has_dropped_class.to_numpy(dtype=bool))
+    pred_class.iloc[dropped_positions] = pd.NA
+    pred_confidence.iloc[dropped_positions] = np.nan
 
-    next_categories = list(current_categories)
-    new_categories = sorted(set(normalized_pred_classes.tolist()).difference(current_categories))
-    if new_categories:
-        replacement_pred_class = replacement_pred_class.cat.add_categories(new_categories)
-        next_categories.extend(new_categories)
+    # 3. Give the column its classes. No row has a class that goes away here.
+    pred_class = pred_class.cat.set_categories(categories)
 
-    replacement_pred_class.iloc[clear_row_positions] = pd.NA
-    replacement_pred_confidence.iloc[clear_row_positions] = np.nan
-    if prediction_row_positions.size:
-        replacement_pred_class.iloc[prediction_row_positions] = normalized_pred_classes
-        replacement_pred_confidence.iloc[prediction_row_positions] = normalized_pred_confidences
+    # 4. Clear the scope.
+    pred_class.iloc[predictions.prediction_scope_positions] = pd.NA
+    pred_confidence.iloc[predictions.prediction_scope_positions] = np.nan
 
-    pred_class_changed = not has_pred_class or not replacement_pred_class.equals(table.obs[pred_class_column])
-    pred_confidence_changed = not has_pred_confidence or not replacement_pred_confidence.equals(
-        table.obs[pred_confidence_column]
-    )
-    next_palette = _derive_prediction_palette(
-        table,
-        pred_categories=next_categories,
-    )
-    stored_palette = normalize_color_sequence(table.uns.get(_pred_class_colors_key(pred_class_column)))
-    palette_changed = stored_palette != next_palette
+    # 5. Write the predicted rows.
+    if predictions.predicted_positions.size:
+        pred_class.iloc[predictions.predicted_positions] = predictions.predicted_classes
+        pred_confidence.iloc[predictions.predicted_positions] = predictions.predicted_confidences
 
+    # 6. Store only what changed.
+    pred_class_changed = existing_columns is None or not pred_class.equals(existing_columns[0])
+    pred_confidence_changed = existing_columns is None or not pred_confidence.equals(existing_columns[1])
+    palette_changed = normalize_color_sequence(table.uns.get(colors_key)) != colors
     if pred_class_changed:
-        table.obs[pred_class_column] = replacement_pred_class
+        table.obs[pred_class_column] = pred_class
     if pred_confidence_changed:
-        table.obs[pred_confidence_column] = replacement_pred_confidence
+        table.obs[pred_confidence_column] = pred_confidence
     if palette_changed:
-        table.uns[_pred_class_colors_key(pred_class_column)] = next_palette
+        table.uns[colors_key] = colors
 
     return PredictionStateChange(
         pred_class_changed=pred_class_changed,
@@ -741,34 +958,36 @@ def _update_table_prediction_state(
     )
 
 
-def _derive_prediction_palette(
+def _read_existing_prediction_columns(
     table: AnnData,
-    *,
-    pred_categories: Sequence[int],
-) -> list[str]:
-    """Derive prediction colors from the user-owned class color scheme.
+    pred_class_column: str,
+) -> tuple[pd.Series, pd.Series] | None:
+    """Return the prediction column and its confidence column, or `None` when neither exists.
 
-    Prediction classes that are also declared in ``user_class`` deliberately
-    reuse their resolved user-class colors. Only prediction classes absent
-    from that declared vocabulary receive deterministic default colors. The
-    stored ``pred_class_colors`` palette is not consulted because it is
-    classifier-derived state rather than an independent color authority.
+    The values themselves are not checked; `validate_prediction_columns(...)`
+    does that.
     """
-    user_color_lookup: dict[int, str] = {}
-    if USER_CLASS_COLUMN in table.obs:
-        user_class = table.obs[USER_CLASS_COLUMN]
-        _validate_categorical_class_column(user_class, column_name=USER_CLASS_COLUMN)
-        user_categories = [int(category) for category in user_class.cat.categories]
-        _, user_colors = resolve_table_categorical_palette(
-            table=table,
-            column_name=USER_CLASS_COLUMN,
-            categories=user_categories,
+    pred_confidence_column = prediction_confidence_column(pred_class_column)
+    has_pred_class = pred_class_column in table.obs
+    has_pred_confidence = pred_confidence_column in table.obs
+    if not has_pred_class and not has_pred_confidence:
+        return None
+    if has_pred_class != has_pred_confidence:
+        raise ObjectClassificationStateError(
+            f"`{pred_class_column}` and `{pred_confidence_column}` must either both exist or both be absent."
         )
-        user_color_lookup = dict(zip(user_categories, user_colors, strict=True))
 
-    return [
-        user_color_lookup.get(int(class_id), default_labeled_class_color(int(class_id))) for class_id in pred_categories
-    ]
+    current_pred_class = table.obs[pred_class_column]
+    if not isinstance(current_pred_class.dtype, pd.CategoricalDtype):
+        raise ObjectClassificationStateError(
+            f"`{pred_class_column}` must use a categorical dtype before predictions can be updated."
+        )
+    current_pred_confidence = table.obs[pred_confidence_column]
+    if not pd.api.types.is_float_dtype(current_pred_confidence.dtype):
+        raise ObjectClassificationStateError(
+            f"`{pred_confidence_column}` must use a floating-point dtype before predictions can be updated."
+        )
+    return current_pred_class, current_pred_confidence
 
 
 def _pred_class_colors_key(column_name: str) -> str:
