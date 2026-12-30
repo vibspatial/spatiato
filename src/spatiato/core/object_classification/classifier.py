@@ -53,8 +53,9 @@ BoolArray = NDArray[np.bool_]
 TableRowPositions = NDArray[np.int64]
 
 
+# The prediction columns of earlier versions. Only Spatial Query still knows
+# them, as names it does not annotate.
 PRED_CLASS_COLUMN = "pred_class"
-PRED_CLASS_COLORS_KEY = f"{PRED_CLASS_COLUMN}_colors"
 PRED_CONFIDENCE_COLUMN = prediction_confidence_column(PRED_CLASS_COLUMN)
 ClassifierConfigSource = Literal["widget", "apply_classifier"]
 
@@ -63,13 +64,15 @@ class ObjectClassificationStateError(ValueError):
     """Raised when existing Object Classification columns violate their contract."""
 
 
-def validate_object_classification_table_state(table: AnnData) -> None:
-    """Validate the integer `user_class` and `pred_class` columns without mutation."""
+def validate_object_classification_table_state(table: AnnData, table_name: str) -> None:
+    """Validate the integer `user_class` column and its prediction columns without mutation.
+
+    The prediction columns must be those of `user_class`, not columns of the
+    user's own (`validate_own_prediction_columns(...)`).
+    """
     if USER_CLASS_COLUMN in table.obs:
         _validate_categorical_class_column(table.obs[USER_CLASS_COLUMN], column_name=USER_CLASS_COLUMN)
-    if PRED_CLASS_COLUMN in table.obs:
-        _validate_categorical_class_column(table.obs[PRED_CLASS_COLUMN], column_name=PRED_CLASS_COLUMN)
-    validate_prediction_columns(table, PRED_CLASS_COLUMN)
+    validate_own_prediction_columns(table, table_name, USER_CLASS_COLUMN)
 
 
 def validate_classification_columns(sdata: SpatialData, table_name: str, annotation_column: str) -> None:
@@ -92,13 +95,18 @@ def validate_classification_columns(sdata: SpatialData, table_name: str, annotat
         invalid (`validate_prediction_columns(...)`).
     """
     read_annotation_classes(sdata, table_name, annotation_column)
-    _validate_own_prediction_columns(get_table(sdata, table_name), table_name, annotation_column)
+    validate_own_prediction_columns(get_table(sdata, table_name), table_name, annotation_column)
 
 
-def _validate_own_prediction_columns(table: AnnData, table_name: str, annotation_column: str) -> None:
+def validate_own_prediction_columns(table: AnnData, table_name: str, annotation_column: str) -> None:
     """Raise when the prediction columns exist and are not the annotation column's own, or are invalid.
 
     The table does not need to have the annotation column itself.
+
+    Raises
+    ------
+    ObjectClassificationStateError
+        As for `validate_classification_columns(...)`.
     """
     pred_class_column = prediction_column(annotation_column)
     pred_confidence_column = prediction_confidence_column(pred_class_column)
@@ -313,9 +321,9 @@ def build_classifier_config_entry(
 
     `uns["classifier_config"]` maps each prediction class column to one
     entry: who last wrote that column, and how. The Object Classification
-    widget writes the `pred_class` entry, and `apply_classifier(...)` the
-    entry of `prediction_column(annotation_column)`. Whoever writes a column
-    replaces its entry (`store_classifier_config_entry(...)`), so no writer removes
+    widget and `apply_classifier(...)` both write the entry of
+    `prediction_column(annotation_column)`. Whoever writes a column replaces
+    its entry (`store_classifier_config_entry(...)`), so no writer removes
     another's entry. The prediction counts are not stored: the class column
     within `prediction_regions` holds them. The entry also records the
     confidence column, `prediction_confidence_column(pred_class_column)`, so
@@ -438,7 +446,7 @@ def resolve_annotation_column_to_predict(
         )
     elif column_name in table.obs:
         _validate_categorical_class_column(table.obs[column_name], column_name=column_name)
-    _validate_own_prediction_columns(table, table_name, column_name)
+    validate_own_prediction_columns(table, table_name, column_name)
     return column_name
 
 
@@ -685,7 +693,7 @@ def write_classifier_predictions(
     prediction_regions: tuple[str, ...],
     column_classes: PredictionClasses,
     predictions: ScopePredictions,
-    pred_class_column: str = PRED_CLASS_COLUMN,
+    pred_class_column: str,
 ) -> ClassifierApplyResult:
     """Write one prediction result (`write_prediction_state(...)`) and summarize it.
 
@@ -929,7 +937,7 @@ def clear_predictions_for_row_positions(
     table: AnnData,
     prediction_scope_positions: TableRowPositions,
     *,
-    pred_class_column: str = PRED_CLASS_COLUMN,
+    pred_class_column: str,
 ) -> PredictionStateChange:
     """Clear stale predictions when no replacement result can be produced.
 
