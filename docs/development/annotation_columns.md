@@ -149,7 +149,8 @@ yet.
 - Spatial Query: `apply_spatial_annotation` in
   [`src/spatiato/core/spatial_query/annotation.py`](../../src/spatiato/core/spatial_query/annotation.py).
 - Tests: over several edits and a write and read, in
-  [`tests/test_annotation_columns_contract.py`](../../tests/test_annotation_columns_contract.py);
+  [`tests/object_classification/test_annotation_columns_contract.py`](../../tests/object_classification/test_annotation_columns_contract.py);
   per function, in
-  [`tests/test_annotation.py`](../../tests/test_annotation.py) and
-  [`tests/test_classifier.py`](../../tests/test_classifier.py).
+  [`tests/object_classification/test_annotation.py`](../../tests/object_classification/test_annotation.py)
+  and
+  [`tests/object_classification/test_classifier.py`](../../tests/object_classification/test_classifier.py).
