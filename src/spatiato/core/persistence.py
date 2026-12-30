@@ -25,10 +25,10 @@ class TableComponentPath:
 
     Only three components are supported:
 
-    - `obs`: one column, for example `TableComponentPath("obs", ("pred_class",))`.
+    - `obs`: one column, for example `TableComponentPath("obs", ("cd8_pred",))`.
     - `obsm`: one entry, for example `TableComponentPath("obsm", ("features",))`.
     - `uns`: one entry at any depth, for example
-      `TableComponentPath("uns", ("classifier_config", "pred_class"))`.
+      `TableComponentPath("uns", ("classifier_config", "cd8_pred"))`.
 
     Other components, such as `X`, `layers`, `var` or `obsp`, raise `ValueError`.
     """

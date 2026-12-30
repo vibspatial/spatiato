@@ -15,15 +15,15 @@ import spatiato.widgets.persistence.controller as persistence_controller_module
 from spatiato._app_state import SpatiatoAppState, TableStateChangedEvent
 from spatiato.core.feature_matrix_metadata import CUSTOM_OBSM_SOURCE_KIND, register_feature_matrix_metadata
 from spatiato.core.object_classification.annotation import USER_CLASS_COLORS_KEY, USER_CLASS_COLUMN
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import get_table, get_table_metadata
-from spatiato.widgets.object_classification.controller import (
-    CLASSIFIER_CONFIG_KEY,
-    PRED_CLASS_COLORS_KEY,
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
 from spatiato.widgets.persistence.controller import PersistenceController
+
+# The prediction columns of `user_class`.
+PRED_CLASS_COLUMN = "user_class_pred"
+PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
+PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
 
 
 def _record_mutation(
