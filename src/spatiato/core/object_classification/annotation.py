@@ -416,7 +416,7 @@ def remove_annotation_class(
     position = _require_annotation_class(classes, class_name, column_name=column_name)
 
     _, palette = resolve_table_categorical_palette(table=table, column_name=column_name, categories=classes)
-    replacement = values.cat.remove_categories([class_name])
+    replacement = _remove_class_in_order(values, class_name)
     _store_annotation_column(table, column_name, replacement, [*palette[:position], *palette[position + 1 :]])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
 
@@ -436,10 +436,11 @@ def rename_annotation_class(
     The prediction column is the annotation column's own: `prediction_column(...)`
     with a `uns["classifier_config"]` entry that records the annotation
     column. When it has the class, the class is renamed there too, keeping its
-    color. When it also still has a class named `new_class_name`, one removed
-    from the annotations since the last training, the predictions of that
-    class are cleared and the class is removed first: its predictions are
-    stale, and the name is now another class's.
+    color. When it still has a class named `new_class_name`, one removed from
+    the annotations since the last training, the predictions of that class are
+    cleared and the class is removed first, whether or not it has
+    `class_name`: its predictions are stale, and the name is now another
+    class's.
 
     Raises
     ------
@@ -596,6 +597,15 @@ def _is_prediction_column(table: AnnData, column_name: str) -> bool:
     return isinstance(config, Mapping) and column_name in config
 
 
+def _remove_class_in_order(values: pd.Series, class_name: str) -> pd.Series:
+    """Return a categorical column without `class_name`; its rows become missing.
+
+    The other classes keep their order, so their colors still line up with
+    them. pandas' own `remove_categories(...)` sorts them.
+    """
+    return values.cat.set_categories(values.cat.categories.drop(class_name))
+
+
 def _own_prediction_values(table: AnnData, column_name: str) -> pd.Series | None:
     """Return the annotation column's own prediction column, or `None` when it has none.
 
@@ -648,7 +658,8 @@ def _rename_prediction_class(
     """Return the annotation column's prediction columns with `class_name` renamed, or `None` when nothing changes.
 
     Nothing is stored. Only the annotation column's own prediction column
-    counts (`rename_annotation_class(...)`), and only when it has the class.
+    counts (`rename_annotation_class(...)`), and only when it has the class,
+    or still has a removed class named `new_class_name`.
     """
     pred_class = _own_prediction_values(table, column_name)
     if pred_class is None:
@@ -656,7 +667,7 @@ def _rename_prediction_class(
     pred_class_column = prediction_column(column_name)
     pred_confidence_column = prediction_confidence_column(pred_class_column)
     pred_classes = pred_class.cat.categories.tolist()
-    if class_name not in pred_classes:
+    if class_name not in pred_classes and new_class_name not in pred_classes:
         return None
     if pred_confidence_column not in table.obs:
         raise ValueError(
@@ -670,10 +681,12 @@ def _rename_prediction_class(
     )
     palette_changed = palette_source != "stored"
     pred_confidence: pd.Series | None = None
+    # Clear the stale predictions of the removed class first, also when
+    # `class_name` itself was never predicted.
     if new_class_name in pred_classes:
         stale_position = pred_classes.index(new_class_name)
         stale_rows = pred_class.eq(new_class_name).to_numpy(dtype=bool)
-        pred_class = pred_class.cat.remove_categories([new_class_name])
+        pred_class = _remove_class_in_order(pred_class, new_class_name)
         palette = [*palette[:stale_position], *palette[stale_position + 1 :]]
         palette_changed = True
         if bool(stale_rows.any()):

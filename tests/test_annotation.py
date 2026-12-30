@@ -24,12 +24,7 @@ from spatiato.core.object_classification.annotation import (
     set_annotation_class_for_rows,
     set_user_class_for_rows,
 )
-from spatiato.core.object_classification.classifier import (
-    ScopePredictions,
-    prediction_classes_from_annotations,
-    write_prediction_state,
-)
-from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY, prediction_column
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
 
 TABLE_NAME = "table"
 
@@ -461,6 +456,23 @@ def test_rename_annotation_class_keeps_place_color_and_rows(sdata_blobs: Spatial
     assert _colors(sdata_blobs, "cd8") == ["#111111", "#222222"]
 
 
+def test_remove_annotation_class_keeps_the_order_and_colors_of_the_others(sdata_blobs: SpatialData) -> None:
+    # pandas sorts the remaining categories when it removes one itself.
+    _put_column(
+        sdata_blobs,
+        "cd8",
+        ["a", "c", "b"],
+        values_at={0: "c", 1: "b"},
+        colors=["#111111", "#222222", "#333333"],
+    )
+
+    remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "a")
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["c", "b"]
+    assert _colors(sdata_blobs, "cd8") == ["#222222", "#333333"]
+    assert _annotated(sdata_blobs, "cd8") == {0: "c", 1: "b"}
+
+
 def test_rename_annotation_class_to_its_own_name_changes_nothing(sdata_blobs: SpatialData) -> None:
     _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"}, colors=["#111111"])
 
@@ -612,6 +624,36 @@ def test_rename_annotation_class_to_a_removed_class_clears_its_stale_predictions
     assert _confident_rows(sdata_blobs) == [0]
 
 
+def test_rename_annotation_class_that_was_never_predicted_clears_the_stale_predictions_of_its_new_name(
+    sdata_blobs: SpatialData,
+) -> None:
+    # After the last training, "z" was removed and "new" added. The other
+    # classes are not in alphabetical order, and keep their order and colors.
+    _put_column(sdata_blobs, "cd8", ["b", "a", "new"], colors=["#111111", "#222222", "#444444"])
+    _put_predictions(
+        sdata_blobs,
+        ["z", "b", "a"],
+        values_at={0: "b", 1: "z", 2: "a"},
+        colors=["#333333", "#111111", "#222222"],
+    )
+
+    state_change = rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "new", "z")
+
+    assert state_change == AnnotationStateChange(
+        annotation_changed=True,
+        palette_changed=False,
+        prediction_changed=True,
+        prediction_confidence_changed=True,
+        prediction_palette_changed=True,
+    )
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["b", "a", "z"]
+    assert _colors(sdata_blobs, "cd8") == ["#111111", "#222222", "#444444"]
+    assert list(sdata_blobs[TABLE_NAME].obs["cd8_pred"].cat.categories) == ["b", "a"]
+    assert _annotated(sdata_blobs, "cd8_pred") == {0: "b", 2: "a"}
+    assert _colors(sdata_blobs, "cd8_pred") == ["#111111", "#222222"]
+    assert _confident_rows(sdata_blobs) == [0, 2]
+
+
 @pytest.mark.parametrize(
     ("class_name", "color"),
     [
@@ -668,59 +710,6 @@ def test_add_annotation_class_ignores_the_colors_of_a_column_that_is_not_its_pre
     add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "unsure")
 
     assert _colors(sdata_blobs, "cd8") == default_categorical_colors(2)
-
-
-def _train(sdata: SpatialData, column_name: str) -> None:
-    """Predict every row, with the classes in turn, as a classifier trained on `column_name` would."""
-    table = sdata[TABLE_NAME]
-    column_classes = prediction_classes_from_annotations(table, column_name)
-    positions = np.arange(table.n_obs, dtype=np.int64)
-    predicted_classes = [column_classes.classes[position % len(column_classes.classes)] for position in positions]
-    pred_class_column = prediction_column(column_name)
-    write_prediction_state(
-        table,
-        pred_class_column,
-        column_classes=column_classes,
-        predictions=ScopePredictions(
-            prediction_scope_positions=positions,
-            predicted_positions=positions,
-            predicted_classes=np.asarray(predicted_classes, dtype=object),
-            predicted_confidences=np.full(table.n_obs, 0.9),
-        ),
-    )
-    table.uns[CLASSIFIER_CONFIG_KEY] = {pred_class_column: {"annotation_column": column_name}}
-
-
-def _class_colors(sdata: SpatialData, column_name: str) -> dict[str, str]:
-    classes = sdata[TABLE_NAME].obs[column_name].cat.categories.tolist()
-    return dict(zip(classes, _colors(sdata, column_name), strict=True))
-
-
-def test_classes_and_colors_step_by_step(sdata_blobs: SpatialData) -> None:
-    """Follow the example of docs/development/annotation_columns.md; change both together."""
-    yellow, cyan, magenta = default_categorical_colors(3)
-
-    create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
-    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "other")
-    _train(sdata_blobs, "cd8")
-    assert _class_colors(sdata_blobs, "cd8") == {"CD8+": yellow, "other": cyan}
-    assert _class_colors(sdata_blobs, "cd8_pred") == {"CD8+": yellow, "other": cyan}
-
-    remove_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "other")
-    assert _class_colors(sdata_blobs, "cd8") == {"CD8+": yellow}
-    assert _class_colors(sdata_blobs, "cd8_pred") == {"CD8+": yellow, "other": cyan}
-
-    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "unsure")
-    assert _class_colors(sdata_blobs, "cd8") == {"CD8+": yellow, "unsure": magenta}
-    assert _class_colors(sdata_blobs, "cd8_pred") == {"CD8+": yellow, "other": cyan}
-
-    rename_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD8+", "CD8 T cell")
-    assert _class_colors(sdata_blobs, "cd8") == {"CD8 T cell": yellow, "unsure": magenta}
-    assert _class_colors(sdata_blobs, "cd8_pred") == {"CD8 T cell": yellow, "other": cyan}
-
-    _train(sdata_blobs, "cd8")
-    assert _class_colors(sdata_blobs, "cd8") == {"CD8 T cell": yellow, "unsure": magenta}
-    assert _class_colors(sdata_blobs, "cd8_pred") == {"CD8 T cell": yellow, "unsure": magenta}
 
 
 def test_set_annotation_class_for_rows_assigns_and_clears_classes(sdata_blobs: SpatialData) -> None:

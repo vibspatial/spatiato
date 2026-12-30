@@ -58,7 +58,10 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
 
 **Colors**
 
-3. There is one color per class, in the order of the classes.
+3. There is one color per class, in the order of the classes. An edit keeps
+   the order of the classes it does not touch. pandas'
+   `remove_categories(...)` does not: it sorts them, and the colors then
+   belong to the wrong classes.
 4. A class keeps its color when it is renamed, and when another class is added
    or removed.
 5. A new class gets the first default color that no class has, neither in the
@@ -90,7 +93,10 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
 ## An example, step by step
 
 The colors are the first three default colors: yellow, cyan and magenta. The
-test `test_classes_and_colors_step_by_step` follows the same steps.
+test `test_classes_and_colors_step_by_step` follows the same steps. Next to
+it, `test_random_edits_keep_the_contract` checks the rules after each of many
+random edits, trainings and applied classifiers; when it fails, it names the
+steps. Extend it with every new kind of edit.
 
 | Step | `cd8` | `cd8_pred` | Rule |
 | --- | --- | --- | --- |
@@ -126,8 +132,9 @@ yet.
   `create_annotation_column`, `add_annotation_class`,
   `remove_annotation_class`, `rename_annotation_class`,
   `set_annotation_class_for_rows`, `AnnotationStateChange`,
-  `_annotation_column_problem`, `_own_prediction_values`, `_new_class_color`
-  and `_rename_prediction_class` in
+  `_annotation_column_problem`, `_remove_class_in_order`,
+  `_own_prediction_values`, `_new_class_color` and `_rename_prediction_class`
+  in
   [`src/spatiato/core/object_classification/annotation.py`](../../src/spatiato/core/object_classification/annotation.py).
 - Names: `CLASSIFIER_CONFIG_KEY`, `prediction_column` and
   `prediction_confidence_column` in
@@ -141,3 +148,8 @@ yet.
   in [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py).
 - Spatial Query: `apply_spatial_annotation` in
   [`src/spatiato/core/spatial_query/annotation.py`](../../src/spatiato/core/spatial_query/annotation.py).
+- Tests: over several edits and a write and read, in
+  [`tests/test_annotation_columns_contract.py`](../../tests/test_annotation_columns_contract.py);
+  per function, in
+  [`tests/test_annotation.py`](../../tests/test_annotation.py) and
+  [`tests/test_classifier.py`](../../tests/test_classifier.py).
