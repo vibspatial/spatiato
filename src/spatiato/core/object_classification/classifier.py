@@ -188,7 +188,8 @@ class PredictionClasses:
     predicting: `prediction_classes_from_annotations(...)` for a classifier
     that was just trained on the table's annotations, and
     `prediction_classes_from_column_and_classifier(...)` for an exported
-    classifier.
+    classifier. See `docs/development/annotation_columns.md` for the whole
+    contract.
 
     Parameters
     ----------
@@ -876,6 +877,7 @@ def write_prediction_state(
     6. Only what changed is stored, the colors of `column_classes` included.
 
     So a row outside the scope keeps its prediction, unless step 2 applies.
+    See `docs/development/annotation_columns.md` for the whole contract.
 
     Parameters
     ----------

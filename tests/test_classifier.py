@@ -13,7 +13,7 @@ from spatialdata import SpatialData
 
 import spatiato.core.object_classification.classifier as classifier_core
 import spatiato.widgets.object_classification.controller as classifier_module
-from spatiato.core.class_palette import default_class_colors
+from spatiato.core.class_palette import default_categorical_colors
 from spatiato.core.feature_matrix_metadata import HARPY_ADD_FEATURE_MATRIX_SOURCE_KIND, FeatureMatrixMetadataState
 from spatiato.core.object_classification.annotation import USER_CLASS_COLORS_KEY, USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier import (
@@ -33,24 +33,378 @@ from spatiato.widgets.object_classification.controller import (
 _FEATURE_MATRICES_KEY = "feature_matrices"
 
 
-def test_update_table_prediction_state_rejects_rows_outside_clear_scope(
+def _positions(*values: int) -> np.ndarray:
+    return np.asarray(values, dtype=np.int64)
+
+
+def test_scope_predictions_refuse_a_prediction_outside_the_scope() -> None:
+    with pytest.raises(ValueError, match="`predicted_positions` must be a subset of `prediction_scope_positions`"):
+        classifier_core.ScopePredictions(
+            prediction_scope_positions=_positions(0),
+            predicted_positions=_positions(1),
+            predicted_classes=np.array(["CD8+"], dtype=object),
+            predicted_confidences=np.array([0.9], dtype=np.float64),
+        )
+
+
+@pytest.mark.parametrize("field", ["predicted_classes", "predicted_confidences"])
+def test_scope_predictions_require_aligned_predictions(field: str) -> None:
+    aligned = {
+        "prediction_scope_positions": _positions(0, 1, 2),
+        "predicted_positions": _positions(0, 2),
+        "predicted_classes": np.array(["CD8+", "other"], dtype=object),
+        "predicted_confidences": np.array([0.9, 0.6], dtype=np.float64),
+    }
+    classifier_core.ScopePredictions(**aligned)
+
+    # One element short.
+    with pytest.raises(ValueError, match="must align with `predicted_positions`"):
+        classifier_core.ScopePredictions(**{**aligned, field: aligned[field][:-1]})
+
+
+@pytest.mark.parametrize(
+    ("classes", "colors", "message"),
+    [
+        (("CD8+", "other"), ("#111111",), "`colors` must align with `classes`"),
+        (("other", "other"), ("#111111", "#222222"), "must not repeat a class"),
+    ],
+)
+def test_prediction_classes_refuse_classes_that_do_not_fit(
+    classes: tuple[str, ...],
+    colors: tuple[str, ...],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        classifier_core.PredictionClasses(classes=classes, colors=colors)
+
+
+def _write_predictions(
+    table,
+    *,
+    scope: np.ndarray,
+    predicted: dict[int, tuple[str, float]],
+    classes: list[str],
+    colors: list[str],
+    pred_class_column: str = "cd8_pred",
+):
+    """Write `predicted` (row position -> class and confidence) for the rows of `scope`."""
+    positions = np.asarray(sorted(predicted), dtype=np.int64)
+    return classifier_core.write_prediction_state(
+        table,
+        pred_class_column,
+        column_classes=classifier_core.PredictionClasses(classes=tuple(classes), colors=tuple(colors)),
+        predictions=classifier_core.ScopePredictions(
+            prediction_scope_positions=scope,
+            predicted_positions=positions,
+            predicted_classes=np.asarray([predicted[position][0] for position in positions], dtype=object),
+            predicted_confidences=np.asarray([predicted[position][1] for position in positions], dtype=np.float64),
+        ),
+    )
+
+
+def _predictions(table, pred_class_column: str = "cd8_pred") -> dict[int, tuple[str, float]]:
+    """Return the predicted rows, by row position, with their class and confidence."""
+    predictions: dict[int, tuple[str, float]] = {}
+    classes = table.obs[pred_class_column]
+    confidences = table.obs[f"{pred_class_column}_confidence"]
+    for position in range(table.n_obs):
+        if not pd.isna(classes.iloc[position]):
+            predictions[position] = (str(classes.iloc[position]), float(confidences.iloc[position]))
+    return predictions
+
+
+def test_write_prediction_state_writes_named_classes_with_their_colors(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+
+    state_change = _write_predictions(
+        table,
+        scope=_positions(0, 1, 2),
+        predicted={0: ("CD8+", 0.9), 2: ("other", 0.6)},
+        classes=["CD8+", "other", "unsure"],
+        colors=["#111111", "#222222", "#333333"],
+    )
+
+    assert state_change == classifier_core.PredictionStateChange(
+        pred_class_changed=True,
+        pred_confidence_changed=True,
+        palette_changed=True,
+    )
+    assert list(table.obs["cd8_pred"].cat.categories) == ["CD8+", "other", "unsure"]
+    assert _predictions(table) == {0: ("CD8+", 0.9), 2: ("other", 0.6)}
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#222222", "#333333"]
+    classifier_core.validate_prediction_columns(table, "cd8_pred")
+
+
+def test_write_prediction_state_gives_the_column_exactly_the_given_classes(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    _write_predictions(
+        table,
+        scope=_positions(0, 1, 2, 3),
+        predicted={0: ("CD8+", 0.9), 1: ("unsure", 0.5), 2: ("other", 0.6)},
+        classes=["CD8+", "unsure", "other"],
+        colors=["#111111", "#222222", "#333333"],
+    )
+
+    # "unsure" was removed and "CD14+" added; only row 0 is in the scope now.
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("CD14+", 0.8)},
+        classes=["other", "CD8+", "CD14+"],
+        colors=["#333333", "#111111", "#444444"],
+    )
+
+    assert list(table.obs["cd8_pred"].cat.categories) == ["other", "CD8+", "CD14+"]
+    # Row 1 had the removed class, so it loses its class and its confidence;
+    # row 2, outside the scope, keeps its prediction.
+    assert _predictions(table) == {0: ("CD14+", 0.8), 2: ("other", 0.6)}
+    assert table.uns["cd8_pred_colors"] == ["#333333", "#111111", "#444444"]
+    classifier_core.validate_prediction_columns(table, "cd8_pred")
+
+
+def test_write_prediction_state_refuses_a_predicted_class_the_column_does_not_get(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+
+    with pytest.raises(ValueError, match=r"\['other'\] are not among `column_classes`"):
+        _write_predictions(
+            table,
+            scope=_positions(0),
+            predicted={0: ("other", 0.9)},
+            classes=["CD8+"],
+            colors=["#111111"],
+        )
+    assert "cd8_pred" not in table.obs
+    assert "cd8_pred_confidence" not in table.obs
+    assert "cd8_pred_colors" not in table.uns
+
+
+def test_write_prediction_state_clears_the_rows_of_the_scope_without_a_prediction(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    classes = ["CD8+", "other"]
+    colors = ["#111111", "#222222"]
+    _write_predictions(
+        table,
+        scope=_positions(0, 1, 2),
+        predicted={0: ("CD8+", 0.9), 1: ("other", 0.7), 2: ("other", 0.6)},
+        classes=classes,
+        colors=colors,
+    )
+
+    # Row 1 is skipped this time, and row 2 is outside the scope.
+    state_change = _write_predictions(
+        table,
+        scope=_positions(0, 1),
+        predicted={0: ("other", 0.8)},
+        classes=classes,
+        colors=colors,
+    )
+
+    assert _predictions(table) == {0: ("other", 0.8), 2: ("other", 0.6)}
+    assert not state_change.palette_changed
+    classifier_core.validate_prediction_columns(table, "cd8_pred")
+
+
+def test_write_prediction_state_reports_no_change_for_the_same_predictions(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    same = {
+        "scope": _positions(0, 1),
+        "predicted": {0: ("CD8+", 0.9)},
+        "classes": ["CD8+", "other"],
+        "colors": ["#111111", "#222222"],
+    }
+    assert _write_predictions(table, **same).changed
+
+    assert not _write_predictions(table, **same).changed
+
+
+def test_clear_predictions_keeps_the_classes_and_their_colors(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    _write_predictions(
+        table,
+        scope=_positions(0, 1),
+        predicted={0: ("CD8+", 0.9), 1: ("other", 0.6)},
+        classes=["CD8+", "other"],
+        colors=["#111111", "#222222"],
+    )
+
+    state_change = classifier_core.clear_predictions_for_row_positions(
+        table,
+        _positions(0),
+        pred_class_column="cd8_pred",
+    )
+
+    assert state_change == classifier_core.PredictionStateChange(
+        pred_class_changed=True,
+        pred_confidence_changed=True,
+        palette_changed=False,
+    )
+    assert _predictions(table) == {1: ("other", 0.6)}
+    assert list(table.obs["cd8_pred"].cat.categories) == ["CD8+", "other"]
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#222222"]
+
+
+def test_prediction_classes_from_annotations_are_exactly_those_of_the_annotation_column(
     sdata_blobs: SpatialData,
 ) -> None:
     table = sdata_blobs["table"]
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+", "other"])
+    table.uns["cd8_colors"] = ["#111111", "#222222"]
+    # "unsure" was removed from the annotations since it was predicted.
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("unsure", 0.9)},
+        classes=["unsure", "CD8+"],
+        colors=["#333333", "#444444"],
+    )
 
-    with pytest.raises(ValueError, match="subset of clear row positions"):
-        classifier_core._update_table_prediction_state(
+    column_classes = classifier_core.prediction_classes_from_annotations(table, "cd8")
+
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "other"),
+        colors=("#111111", "#222222"),
+    )
+
+
+def test_prediction_classes_from_column_and_classifier_adds_the_classifiers_other_classes(
+    sdata_blobs: SpatialData,
+) -> None:
+    table = sdata_blobs["table"]
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+", "other"])
+    table.uns["cd8_colors"] = ["#111111", default_categorical_colors(1)[0]]
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("CD14+", 0.9)},
+        classes=["other", "CD14+"],
+        colors=["#333333", "#444444"],
+    )
+
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_classes=["CD8+", "other", "unsure"],
+        annotation_column="cd8",
+    )
+
+    # A class the annotations do not have takes the first default color no
+    # class has: the first is "other"'s. The stored colors are not used.
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("other", "CD14+", "CD8+", "unsure"),
+        colors=(
+            default_categorical_colors(1)[0],
+            default_categorical_colors(2)[1],
+            "#111111",
+            default_categorical_colors(3)[2],
+        ),
+    )
+
+
+def test_prediction_classes_from_column_and_classifier_without_any_column_are_the_classifiers(
+    sdata_blobs: SpatialData,
+) -> None:
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        sdata_blobs["table"],
+        "cd8_pred",
+        classifier_classes=["CD8+", "other"],
+        annotation_column="cd8",
+    )
+
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "other"),
+        colors=tuple(default_categorical_colors(2)),
+    )
+
+
+def test_prediction_classes_refuse_an_annotation_column_that_is_not_categorical(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    table.obs["cd8"] = "CD8+"
+
+    with pytest.raises(ObjectClassificationStateError, match="`cd8` must use a categorical dtype"):
+        classifier_core.prediction_classes_from_annotations(table, "cd8")
+    with pytest.raises(ObjectClassificationStateError, match="`cd8` must use a categorical dtype"):
+        classifier_core.prediction_classes_from_column_and_classifier(
             table,
-            clear_row_positions=np.array([0], dtype=np.int64),
-            prediction_row_positions=np.array([1], dtype=np.int64),
-            pred_classes=np.array([1], dtype=np.int64),
-            pred_confidences=np.array([0.9], dtype=np.float64),
-            pred_class_column=PRED_CLASS_COLUMN,
+            "cd8_pred",
+            classifier_classes=["CD8+"],
+            annotation_column="cd8",
         )
 
-    assert PRED_CLASS_COLUMN not in table.obs
-    assert PRED_CONFIDENCE_COLUMN not in table.obs
-    assert PRED_CLASS_COLORS_KEY not in table.uns
+
+def _put_annotation_and_predictions(sdata: SpatialData, *, entry_annotation_column: str | None) -> None:
+    """Put the annotation column `cd8` and its predictions; the entry records `entry_annotation_column`."""
+    table = sdata["table"]
+    table.obs["cd8"] = pd.Categorical(["CD8+", *([pd.NA] * (table.n_obs - 1))], categories=["CD8+", "other"])
+    _write_predictions(
+        table,
+        scope=_positions(0, 1),
+        predicted={0: ("CD8+", 0.9), 1: ("other", 0.6)},
+        classes=["CD8+", "other"],
+        colors=default_categorical_colors(2),
+    )
+    if entry_annotation_column is not None:
+        table.uns[CLASSIFIER_CONFIG_KEY] = {"cd8_pred": {"annotation_column": entry_annotation_column}}
+
+
+def test_validate_classification_columns_accepts_the_annotation_columns_own_predictions(
+    sdata_blobs: SpatialData,
+) -> None:
+    _put_annotation_and_predictions(sdata_blobs, entry_annotation_column="cd8")
+    table = sdata_blobs["table"]
+    previous_obs = table.obs.copy(deep=True)
+
+    classifier_core.validate_classification_columns(sdata_blobs, "table", "cd8")
+
+    pd.testing.assert_frame_equal(table.obs, previous_obs)
+
+
+def test_validate_classification_columns_accepts_an_annotation_column_without_predictions(
+    sdata_blobs: SpatialData,
+) -> None:
+    table = sdata_blobs["table"]
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+"])
+
+    classifier_core.validate_classification_columns(sdata_blobs, "table", "cd8")
+
+
+@pytest.mark.parametrize("entry_annotation_column", [None, "cd14"])
+def test_validate_classification_columns_refuses_predictions_that_are_not_the_annotation_columns(
+    sdata_blobs: SpatialData,
+    entry_annotation_column: str | None,
+) -> None:
+    _put_annotation_and_predictions(sdata_blobs, entry_annotation_column=entry_annotation_column)
+
+    with pytest.raises(ObjectClassificationStateError, match="that no classifier of `cd8` wrote"):
+        classifier_core.validate_classification_columns(sdata_blobs, "table", "cd8")
+
+
+def test_validate_classification_columns_refuses_invalid_predictions(sdata_blobs: SpatialData) -> None:
+    _put_annotation_and_predictions(sdata_blobs, entry_annotation_column="cd8")
+    table = sdata_blobs["table"]
+    table.obs["cd8_pred_confidence"] = pd.Series(0.5, index=table.obs.index, dtype="float64")
+
+    with pytest.raises(ObjectClassificationStateError, match="missing exactly when"):
+        classifier_core.validate_classification_columns(sdata_blobs, "table", "cd8")
+
+
+def test_validate_classification_columns_refuses_an_integer_annotation_column(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    table.obs[USER_CLASS_COLUMN] = pd.Categorical([1, *([pd.NA] * (table.n_obs - 1))], categories=[1, 2])
+
+    with pytest.raises(ValueError, match="its class 1 is not a name"):
+        classifier_core.validate_classification_columns(sdata_blobs, "table", USER_CLASS_COLUMN)
+
+
+def test_predict_classes_and_confidences_keeps_class_names() -> None:
+    rng = np.random.default_rng(0)
+    features = rng.normal(size=(40, 2))
+    labels = np.where(features[:, 0] > 0, "CD8+", "other")
+    estimator = RandomForestClassifier(n_estimators=4, random_state=0).fit(features, labels)
+
+    pred_classes, _ = classifier_core._predict_classes_and_confidences(estimator, features)
+
+    np.testing.assert_array_equal(pred_classes, estimator.predict(features))
+    assert set(pred_classes.tolist()) <= {"CD8+", "other"}
 
 
 def test_predict_classes_and_confidences_matches_predict_and_predict_proba() -> None:
@@ -264,9 +618,9 @@ def _fake_training_result(
     positions = job.prediction_scope.table_row_positions
     return classifier_module.ClassifierTrainingResult(
         training_timestamp=training_timestamp,
-        predicted_row_positions=positions,
-        pred_classes=np.full(positions.shape, pred_class, dtype=np.int64),
-        pred_confidences=np.full(positions.shape, confidence, dtype=np.float64),
+        predicted_positions=positions,
+        predicted_classes=np.full(positions.shape, pred_class, dtype=np.int64),
+        predicted_confidences=np.full(positions.shape, confidence, dtype=np.float64),
         n_training_labels=job.summary.labeled_count,
         class_labels_seen=job.summary.class_labels,
     )
@@ -305,6 +659,7 @@ _ENTRY_FIELDS = {
     "source",
     "pred_class_column",
     "pred_confidence_column",
+    "annotation_column",
     "feature_key",
     "prediction_regions",
     "prediction_timestamp",
@@ -344,6 +699,7 @@ def _trained_config(
             "source": "widget",
             "pred_class_column": PRED_CLASS_COLUMN,
             "pred_confidence_column": PRED_CONFIDENCE_COLUMN,
+            "annotation_column": USER_CLASS_COLUMN,
             "feature_key": "features_1",
             "prediction_regions": prediction_regions,
             "prediction_timestamp": "2026-04-13T09:00:00+00:00",
@@ -378,6 +734,7 @@ def _headless_entry(*, pred_class_column: str, prediction_regions: list[str]) ->
         "source": "apply_classifier",
         "pred_class_column": pred_class_column,
         "pred_confidence_column": f"{pred_class_column}_confidence",
+        "annotation_column": None,
         "prediction_scope": None,
         "classifier_path": "classifier.spatiato-classifier.joblib",
     }
@@ -428,6 +785,7 @@ def test_classifier_controller_trains_on_labeled_rows_and_predicts_active_object
     assert entry["source"] == "widget"
     assert entry["pred_class_column"] == PRED_CLASS_COLUMN
     assert entry["pred_confidence_column"] == PRED_CONFIDENCE_COLUMN
+    assert entry["annotation_column"] == USER_CLASS_COLUMN
     assert entry["feature_key"] == "features_1"
     assert entry["prediction_timestamp"] == entry["model_provenance"]["training_timestamp"]
     assert entry["classifier_path"] is None
@@ -780,7 +1138,7 @@ def test_classifier_controller_table_wide_training_leaves_rows_without_features_
     # The job carries the matrix itself and the labeled rows, not copies.
     assert job.worker_input is not None
     assert job.worker_input.feature_matrix is table.obsm["features_1"]
-    assert job.worker_input.train_row_positions.size == 4
+    assert job.worker_input.labeled_training_positions.size == 4
     assert set(job.worker_input.train_row_regions.tolist()) == {"blobs_labels"}
 
 
@@ -878,8 +1236,8 @@ def test_classifier_worker_skips_rows_without_finite_features(sdata_blobs: Spati
     result = classifier_module._fit_classifier_job(job.worker_input)
 
     assert isinstance(result, classifier_module.ClassifierTrainingResult)
-    np.testing.assert_array_equal(result.predicted_row_positions, np.flatnonzero(~skipped_rows))
-    assert result.pred_classes.shape == (table.n_obs - 2,)
+    np.testing.assert_array_equal(result.predicted_positions, np.flatnonzero(~skipped_rows))
+    assert result.predicted_classes.shape == (table.n_obs - 2,)
     assert result.n_skipped_prediction_rows == 2
     assert result.n_skipped_labeled_rows == 1
     # The labeled count and classes of the rows used for training.
@@ -891,19 +1249,19 @@ def test_classifier_worker_skips_rows_without_finite_features(sdata_blobs: Spati
 @pytest.mark.parametrize(
     ("field", "message"),
     [
-        ("train_labels", "must align with `train_row_positions`"),
-        ("train_row_regions", "must align with `train_row_positions`"),
-        ("prediction_row_regions", "must align with `prediction_row_positions`"),
+        ("train_labels", "must align with `labeled_training_positions`"),
+        ("train_row_regions", "must align with `labeled_training_positions`"),
+        ("prediction_row_regions", "must align with `prediction_scope_positions`"),
     ],
 )
 def test_classifier_worker_input_requires_aligned_rows(field: str, message: str) -> None:
     aligned = {
         "feature_key": "features_1",
         "feature_matrix": np.zeros((4, 2)),
-        "train_row_positions": np.array([0, 1], dtype=np.int64),
+        "labeled_training_positions": np.array([0, 1], dtype=np.int64),
         "train_labels": np.array([1, 2], dtype=np.int64),
         "train_row_regions": np.array(["cells", "cells"], dtype=object),
-        "prediction_row_positions": np.array([0, 1, 2], dtype=np.int64),
+        "prediction_scope_positions": np.array([0, 1, 2], dtype=np.int64),
         "prediction_row_regions": np.array(["cells", "cells", "cells"], dtype=object),
     }
     classifier_module.ClassifierWorkerInput(**aligned)
@@ -936,30 +1294,30 @@ def test_classifier_worker_input_is_derived_from_the_summary_scopes(sdata_blobs_
     )
 
     # The prediction rows are the prediction scope's own array.
-    assert worker_input.prediction_row_positions is summary.prediction_scope.table_row_positions
+    assert worker_input.prediction_scope_positions is summary.prediction_scope.table_row_positions
     assert set(worker_input.prediction_row_regions.tolist()) == {"blobs_labels"}
     # The training rows are the labeled rows of the training scope, with their labels and regions.
     labeled = np.flatnonzero(table.obs[USER_CLASS_COLUMN].notna().to_numpy())
-    np.testing.assert_array_equal(worker_input.train_row_positions, labeled)
+    np.testing.assert_array_equal(worker_input.labeled_training_positions, labeled)
     assert sorted(worker_input.train_labels.tolist()) == [1, 2]
     assert sorted(worker_input.train_row_regions.tolist()) == ["blobs_labels", "blobs_labels_2"]
     assert worker_input.feature_matrix is table.obsm["features_1"]
 
 
-@pytest.mark.parametrize("field", ["pred_classes", "pred_confidences"])
+@pytest.mark.parametrize("field", ["predicted_classes", "predicted_confidences"])
 def test_classifier_training_result_requires_aligned_predictions(field: str) -> None:
     aligned = {
         "training_timestamp": "2026-11-06T09:00:00+00:00",
-        "predicted_row_positions": np.array([0, 1], dtype=np.int64),
-        "pred_classes": np.array([1, 2], dtype=np.int64),
-        "pred_confidences": np.array([0.9, 0.8], dtype=np.float64),
+        "predicted_positions": np.array([0, 1], dtype=np.int64),
+        "predicted_classes": np.array([1, 2], dtype=np.int64),
+        "predicted_confidences": np.array([0.9, 0.8], dtype=np.float64),
         "n_training_labels": 2,
         "class_labels_seen": (1, 2),
     }
     classifier_module.ClassifierTrainingResult(**aligned)
 
     # One element short.
-    with pytest.raises(ValueError, match="must align with `predicted_row_positions`"):
+    with pytest.raises(ValueError, match="must align with `predicted_positions`"):
         classifier_module.ClassifierTrainingResult(**{**aligned, field: aligned[field][:-1]})
 
 
@@ -1032,10 +1390,10 @@ def test_classifier_controller_default_prediction_scope_leaves_hidden_regions_un
     _set_user_classes_by_region(
         sdata_blobs_multi_region,
         {
-            ("blobs_labels", 1): 1,
-            ("blobs_labels", 2): 1,
-            ("blobs_labels", 24): 2,
-            ("blobs_labels", 25): 2,
+            ("blobs_labels", 1): 3,
+            ("blobs_labels", 2): 3,
+            ("blobs_labels", 24): 9,
+            ("blobs_labels", 25): 9,
         },
     )
     table = sdata_blobs_multi_region["table_multi"]
@@ -1066,9 +1424,57 @@ def test_classifier_controller_default_prediction_scope_leaves_hidden_regions_un
     assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("9").all()
     assert table.obs.loc[hidden_rows, PRED_CONFIDENCE_COLUMN].eq(0.55).all()
     assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [3, 9]
-    assert table.uns[PRED_CLASS_COLORS_KEY] == default_class_colors([3, 9])
+    # The predictions take the annotation colors; `user_class` has the default ones.
+    assert table.uns[PRED_CLASS_COLORS_KEY] == default_categorical_colors(2)
     assert _widget_entry(table)["prediction_scope"] == "selected_segmentation_only"
     assert _widget_entry(table)["prediction_regions"] == ["blobs_labels"]
+
+
+def test_classifier_controller_training_gives_the_predictions_the_classes_of_user_class(
+    monkeypatch, sdata_blobs_multi_region: SpatialData
+) -> None:
+    """The prediction column gets exactly the classes of `user_class`, in its order.
+
+    A prediction of another class, here in the region outside the prediction
+    scope, loses its class and its confidence.
+    """
+    _set_multi_region_feature_metadata(sdata_blobs_multi_region)
+    _set_user_classes_by_region(
+        sdata_blobs_multi_region,
+        {
+            ("blobs_labels", 1): 1,
+            ("blobs_labels", 2): 1,
+            ("blobs_labels", 24): 2,
+            ("blobs_labels", 25): 2,
+        },
+    )
+    table = sdata_blobs_multi_region["table_multi"]
+    table.obs[USER_CLASS_COLUMN] = table.obs[USER_CLASS_COLUMN].cat.set_categories([2, 7, 1])
+    table.uns[USER_CLASS_COLORS_KEY] = ["#222222", "#777777", "#111111"]
+    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[1, 9])
+    table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    workers: dict[int, _DeferredWorker] = {}
+
+    def fake_create_training_worker(self, job):
+        del self
+        worker = _DeferredWorker(_fake_training_result(job, pred_class=1, confidence=0.88))
+        workers[job.job_id] = worker
+        return worker
+
+    monkeypatch.setattr(ClassifierController, "_create_training_worker", fake_create_training_worker)
+
+    controller = ClassifierController(debounce_interval_ms=0)
+    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    assert controller.retrain_now() is True
+    workers[1].emit_returned()
+
+    hidden_rows = table.obs["region"].astype("string") == "blobs_labels_2"
+    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [2, 7, 1]
+    assert table.uns[PRED_CLASS_COLORS_KEY] == ["#222222", "#777777", "#111111"]
+    assert table.obs.loc[~hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("1").all()
+    assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].isna().all()
+    assert table.obs.loc[hidden_rows, PRED_CONFIDENCE_COLUMN].isna().all()
+    validate_object_classification_table_state(table)
 
 
 def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_other_entries(
@@ -1083,10 +1489,10 @@ def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_
     _set_user_classes_by_region(
         sdata_blobs_multi_region,
         {
-            ("blobs_labels", 1): 1,
-            ("blobs_labels", 2): 1,
-            ("blobs_labels", 24): 2,
-            ("blobs_labels", 25): 2,
+            ("blobs_labels", 1): 3,
+            ("blobs_labels", 2): 3,
+            ("blobs_labels", 24): 9,
+            ("blobs_labels", 25): 9,
         },
     )
     table = sdata_blobs_multi_region["table_multi"]
@@ -1122,6 +1528,7 @@ def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_
     # Headless's predictions outside the widget's prediction scope stay.
     hidden_rows = table.obs["region"].astype("string") == "blobs_labels_2"
     assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("9").all()
+    assert table.obs.loc[hidden_rows, PRED_CONFIDENCE_COLUMN].eq(0.55).all()
 
 
 def _fail_when_read(block: np.ndarray) -> np.ndarray:
@@ -1277,16 +1684,13 @@ def test_classifier_controller_clears_existing_predictions_without_removing_voca
 
     assert table.obs[PRED_CLASS_COLUMN].isna().all()
     assert table.obs[PRED_CONFIDENCE_COLUMN].isna().all()
+    # Clearing keeps the classes of the prediction column and their colors.
     assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [7, 1]
-    assert table.uns[PRED_CLASS_COLORS_KEY] == [
-        default_class_colors([7])[0],
-        default_class_colors([1])[0],
-    ]
+    assert table.uns[PRED_CLASS_COLORS_KEY] == ["#000000", "#000000"]
     assert table_state_changes[0].paths == frozenset(
         {
             TableComponentPath("obs", (PRED_CLASS_COLUMN,)),
             TableComponentPath("obs", (PRED_CONFIDENCE_COLUMN,)),
-            TableComponentPath("uns", (PRED_CLASS_COLORS_KEY,)),
             TableComponentPath("uns", (CLASSIFIER_CONFIG_KEY,)),
         }
     )
@@ -1567,9 +1971,9 @@ def test_classifier_controller_invalidates_pending_work_for_selected_feature_mat
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
     result = classifier_module.ClassifierTrainingResult(
         training_timestamp="2026-04-13T09:00:00+00:00",
-        predicted_row_positions=np.array([0, 1], dtype=np.int64),
-        pred_classes=np.array([1, 2], dtype=np.int64),
-        pred_confidences=np.array([0.9, 0.8], dtype=np.float64),
+        predicted_positions=np.array([0, 1], dtype=np.int64),
+        predicted_classes=np.array([1, 2], dtype=np.int64),
+        predicted_confidences=np.array([0.9, 0.8], dtype=np.float64),
         n_training_labels=2,
         class_labels_seen=(1, 2),
     )

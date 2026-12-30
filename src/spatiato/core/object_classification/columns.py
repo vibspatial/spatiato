@@ -2,7 +2,8 @@
 
 The user names an annotation column; its prediction and confidence columns,
 and the colors of each, are derived from that name, so two classifications
-never share a column.
+never share a column. See `docs/development/annotation_columns.md` for the
+whole contract.
 """
 
 from __future__ import annotations

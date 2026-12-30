@@ -1610,9 +1610,9 @@ def test_widget_invalidates_classifier_when_selected_feature_matrix_is_overwritt
     worker = _DeferredWorker(
         classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-23T09:00:00+00:00",
-            predicted_row_positions=np.array([0, 1], dtype=np.int64),
-            pred_classes=np.array([1, 2], dtype=np.int64),
-            pred_confidences=np.array([0.9, 0.8], dtype=np.float64),
+            predicted_positions=np.array([0, 1], dtype=np.int64),
+            predicted_classes=np.array([1, 2], dtype=np.int64),
+            predicted_confidences=np.array([0.9, 0.8], dtype=np.float64),
             n_training_labels=2,
             class_labels_seen=(1, 2),
         )
@@ -3271,9 +3271,9 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
     def fake_create_training_worker(job):
         result = classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-13T09:00:00+00:00",
-            predicted_row_positions=job.prediction_scope.table_row_positions,
-            pred_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
-            pred_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
+            predicted_positions=job.prediction_scope.table_row_positions,
+            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
+            predicted_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
             n_training_labels=job.summary.labeled_count,
             class_labels_seen=job.summary.class_labels,
         )
@@ -3368,9 +3368,9 @@ def test_widget_retrain_button_recovers_after_worker_finishes(qtbot, monkeypatch
     def fake_create_training_worker(job):
         result = classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-13T09:00:00+00:00",
-            predicted_row_positions=job.prediction_scope.table_row_positions,
-            pred_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
-            pred_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
+            predicted_positions=job.prediction_scope.table_row_positions,
+            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
+            predicted_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
             n_training_labels=job.summary.labeled_count,
             class_labels_seen=job.summary.class_labels,
         )

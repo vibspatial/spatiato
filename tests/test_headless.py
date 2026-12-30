@@ -193,6 +193,7 @@ def test_apply_classifier_from_path_writes_predictions_and_config_entry(
         "source": "apply_classifier",
         "pred_class_column": PRED_CLASS_COLUMN,
         "pred_confidence_column": PRED_CONFIDENCE_COLUMN,
+        "annotation_column": None,
         "feature_key": "features_1",
         "prediction_regions": ["blobs_labels"],
         "prediction_timestamp": result.applied_at,

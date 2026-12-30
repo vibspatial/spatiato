@@ -7,6 +7,10 @@ has it; a row without a class is missing (`pd.NA`).
 
 The functions change the table in memory only. Their caller publishes the
 changed table paths and writes the table.
+
+`docs/development/annotation_columns.md` has the contract between an
+annotation column, its classes, their colors and its predictions. Read it
+before changing what an edit does to any of them.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+from matplotlib.colors import to_rgba
 
 from spatiato.core.class_palette import (
     default_categorical_colors,
@@ -27,7 +32,11 @@ from spatiato.core.class_palette import (
     normalize_color_sequence,
     resolve_table_categorical_palette,
 )
-from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
+from spatiato.core.object_classification.columns import (
+    CLASSIFIER_CONFIG_KEY,
+    prediction_column,
+    prediction_confidence_column,
+)
 from spatiato.core.spatialdata import SpatialDataTableMetadata, get_table, get_table_metadata
 
 if TYPE_CHECKING:
@@ -204,14 +213,70 @@ def _read_user_class_categories(values: pd.Series) -> list[int]:
 
 @dataclass(frozen=True)
 class AnnotationStateChange:
-    """Describe the effective mutations of an annotation column and its colors."""
+    """Which parts of the table an edit of an annotation column changed.
+
+    Every function that edits an annotation column returns one. For an
+    annotation column `cd8`, the flags stand for::
+
+        annotation_changed              obs["cd8"]
+        palette_changed                 uns["cd8_colors"]
+        prediction_changed              obs["cd8_pred"]
+        prediction_confidence_changed   obs["cd8_pred_confidence"]
+        prediction_palette_changed      uns["cd8_pred_colors"]
+
+    What each edit changes, when the stored colors fit the classes (colors
+    that do not are replaced too)::
+
+        edit                             cd8   colors   cd8_pred   confidence   pred colors
+        create the column                yes   yes      -          -            -
+        give rows a class                yes   -        -          -            -
+        add a class                      yes   yes      -          -            -
+        remove a class                   yes   yes      -          -            -
+        rename CD8+ to "CD8 T cell"      yes   -        yes        -            -
+        rename CD8+ to a leftover name   yes   -        yes        yes          yes
+
+    `cd8` counts as changed when its rows or its list of classes change.
+    Adding a class changes only the list, because no row has the class yet::
+
+                               before               after adding "unsure"
+        cd8, rows              CD8+, other, CD8+    CD8+, other, CD8+       same
+        cd8, list of classes   CD8+, other          CD8+, other, unsure     changed
+        cd8_colors             red, blue            red, blue, green        changed
+
+    Only renaming a class can change the predictions: the class stays the
+    same, so its predictions get the new name too. Adding or removing a class
+    reaches the predictions at the next training.
+
+    A leftover name is that of a class removed from the annotations, which
+    the predictions still have from an earlier training. Its predictions are
+    cleared first, with their confidences and the color of the class.
+    Otherwise they would seem to belong to the renamed class.
+    """
 
     annotation_changed: bool
     palette_changed: bool
+    prediction_changed: bool = False
+    prediction_confidence_changed: bool = False
+    prediction_palette_changed: bool = False
 
     @property
     def changed(self) -> bool:
-        return self.annotation_changed or self.palette_changed
+        return (
+            self.annotation_changed
+            or self.palette_changed
+            or self.prediction_changed
+            or self.prediction_confidence_changed
+            or self.prediction_palette_changed
+        )
+
+
+@dataclass(frozen=True)
+class _PredictionRename:
+    """The prediction columns and colors after a class is renamed in them; `None` for what stays."""
+
+    pred_class: pd.Series
+    pred_confidence: pd.Series | None
+    palette: list[str] | None
 
 
 _NO_ANNOTATION_CHANGE = AnnotationStateChange(annotation_changed=False, palette_changed=False)
@@ -306,8 +371,11 @@ def add_annotation_class(
 ) -> AnnotationStateChange:
     """Add a class to the end of an annotation column's classes.
 
-    The class gets the first default color that no other class of the column
-    has.
+    The class gets the first default color that no class has, neither in the
+    annotation column nor in its prediction column. The prediction column can
+    still have a class that was removed from the annotations, until the next
+    training. When it still has a class named `class_name`, the class gets the
+    color it has there, unless another annotation class has that color.
 
     Raises
     ------
@@ -321,8 +389,9 @@ def add_annotation_class(
         raise ValueError(f'Column `{column_name}` already has a class "{class_name}".')
 
     _, palette = resolve_table_categorical_palette(table=table, column_name=column_name, categories=classes)
+    color = _new_class_color(table, column_name, class_name, palette)
     replacement = values.cat.set_categories([*classes, class_name])
-    _store_annotation_column(table, column_name, replacement, [*palette, next_unused_default_color(palette)])
+    _store_annotation_column(table, column_name, replacement, [*palette, color])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
 
 
@@ -359,10 +428,18 @@ def rename_annotation_class(
     class_name: str,
     new_class_name: str,
 ) -> AnnotationStateChange:
-    """Rename a class of an annotation column.
+    """Rename a class of an annotation column, and in its prediction column.
 
     The class keeps its place and its color, and the rows that have it keep
     it. Renaming a class to its own name changes nothing.
+
+    The prediction column is the annotation column's own: `prediction_column(...)`
+    with a `uns["classifier_config"]` entry that records the annotation
+    column. When it has the class, the class is renamed there too, keeping its
+    color. When it also still has a class named `new_class_name`, one removed
+    from the annotations since the last training, the predictions of that
+    class are cleared and the class is removed first: its predictions are
+    stale, and the name is now another class's.
 
     Raises
     ------
@@ -386,8 +463,23 @@ def rename_annotation_class(
     )
     replacement = values.cat.rename_categories({class_name: new_class_name})
     palette_changed = palette_source != "stored"
+    # Build both columns' replacements before storing either.
+    prediction_rename = _rename_prediction_class(table, column_name, class_name, new_class_name)
     _store_annotation_column(table, column_name, replacement, palette if palette_changed else None)
-    return AnnotationStateChange(annotation_changed=True, palette_changed=palette_changed)
+    if prediction_rename is None:
+        return AnnotationStateChange(annotation_changed=True, palette_changed=palette_changed)
+
+    pred_class_column = prediction_column(column_name)
+    _store_annotation_column(table, pred_class_column, prediction_rename.pred_class, prediction_rename.palette)
+    if prediction_rename.pred_confidence is not None:
+        table.obs[prediction_confidence_column(pred_class_column)] = prediction_rename.pred_confidence
+    return AnnotationStateChange(
+        annotation_changed=True,
+        palette_changed=palette_changed,
+        prediction_changed=True,
+        prediction_confidence_changed=prediction_rename.pred_confidence is not None,
+        prediction_palette_changed=prediction_rename.palette is not None,
+    )
 
 
 def set_annotation_class_for_rows(
@@ -502,6 +594,97 @@ def _annotation_column_problem(
 def _is_prediction_column(table: AnnData, column_name: str) -> bool:
     config = table.uns.get(CLASSIFIER_CONFIG_KEY)
     return isinstance(config, Mapping) and column_name in config
+
+
+def _own_prediction_values(table: AnnData, column_name: str) -> pd.Series | None:
+    """Return the annotation column's own prediction column, or `None` when it has none.
+
+    It is the annotation column's own when its `uns["classifier_config"]`
+    entry records that annotation column. Any other column of that name is the
+    user's own.
+    """
+    pred_class_column = prediction_column(column_name)
+    if pred_class_column not in table.obs:
+        return None
+    config = table.uns.get(CLASSIFIER_CONFIG_KEY)
+    entry = config.get(pred_class_column) if isinstance(config, Mapping) else None
+    if not isinstance(entry, Mapping) or entry.get("annotation_column") != column_name:
+        return None
+
+    pred_class = table.obs[pred_class_column]
+    if not isinstance(pred_class.dtype, pd.CategoricalDtype):
+        raise ValueError(f"Prediction column `{pred_class_column}` must use a categorical dtype.")
+    return pred_class
+
+
+def _new_class_color(table: AnnData, column_name: str, class_name: str, palette: list[str]) -> str:
+    """Return the color of a class to add to an annotation column (`add_annotation_class(...)`).
+
+    `palette` holds the colors of the classes the column has.
+    """
+    pred_class = _own_prediction_values(table, column_name)
+    if pred_class is None:
+        return next_unused_default_color(palette)
+
+    pred_classes = pred_class.cat.categories.tolist()
+    _, pred_palette = resolve_table_categorical_palette(
+        table=table,
+        column_name=prediction_column(column_name),
+        categories=pred_classes,
+    )
+    if class_name in pred_classes:
+        color = pred_palette[pred_classes.index(class_name)]
+        if to_rgba(color) not in {to_rgba(used_color) for used_color in palette}:
+            return color
+    return next_unused_default_color([*palette, *pred_palette])
+
+
+def _rename_prediction_class(
+    table: AnnData,
+    column_name: str,
+    class_name: str,
+    new_class_name: str,
+) -> _PredictionRename | None:
+    """Return the annotation column's prediction columns with `class_name` renamed, or `None` when nothing changes.
+
+    Nothing is stored. Only the annotation column's own prediction column
+    counts (`rename_annotation_class(...)`), and only when it has the class.
+    """
+    pred_class = _own_prediction_values(table, column_name)
+    if pred_class is None:
+        return None
+    pred_class_column = prediction_column(column_name)
+    pred_confidence_column = prediction_confidence_column(pred_class_column)
+    pred_classes = pred_class.cat.categories.tolist()
+    if class_name not in pred_classes:
+        return None
+    if pred_confidence_column not in table.obs:
+        raise ValueError(
+            f"Prediction column `{pred_class_column}` has no confidence column `{pred_confidence_column}`."
+        )
+
+    palette_source, palette = resolve_table_categorical_palette(
+        table=table,
+        column_name=pred_class_column,
+        categories=pred_classes,
+    )
+    palette_changed = palette_source != "stored"
+    pred_confidence: pd.Series | None = None
+    if new_class_name in pred_classes:
+        stale_position = pred_classes.index(new_class_name)
+        stale_rows = pred_class.eq(new_class_name).to_numpy(dtype=bool)
+        pred_class = pred_class.cat.remove_categories([new_class_name])
+        palette = [*palette[:stale_position], *palette[stale_position + 1 :]]
+        palette_changed = True
+        if bool(stale_rows.any()):
+            pred_confidence = table.obs[pred_confidence_column].copy()
+            pred_confidence.iloc[np.flatnonzero(stale_rows)] = np.nan
+
+    return _PredictionRename(
+        pred_class=pred_class.cat.rename_categories({class_name: new_class_name}),
+        pred_confidence=pred_confidence,
+        palette=palette if palette_changed else None,
+    )
 
 
 def _validate_new_name(name: object, *, kind: str) -> None:

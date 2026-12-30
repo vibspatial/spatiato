@@ -1,0 +1,143 @@
+# Annotation columns: classes, colors and predictions
+
+This document describes the contract between an annotation column, its classes,
+their colors, and the predictions a classifier makes from them: which part
+follows which, and when. Object Classification, Spatial Query and the headless
+API all have to follow it, so that a class or a color never changes without the
+user expecting it. It is an internal developer contract, not user
+documentation.
+
+Not covered here: how a classifier is trained, applied and exported
+([`classifier.md`](classifier.md)), how changes are announced and written
+([`table_state.md`](table_state.md)), and how colors reach the Labels layer
+([`labels_coloring.md`](labels_coloring.md)).
+
+**Not everything follows the contract yet.** The core functions do, for any
+annotation column. Until the rest does:
+
+- the Object Classification widget still annotates one fixed column,
+  `user_class`, with integer classes, and writes `pred_class`. Its predictions
+  do take the classes and colors of `user_class` as described here;
+- headless `apply_classifier(...)` takes its colors from `user_class`, and
+  writes to a column the caller names;
+- nothing checks rule 10 before it writes predictions. The check exists
+  (`validate_classification_columns(...)`), but no writer calls it;
+- Spatial Query gives a new class the default color of its position, which can
+  be a color another class has. It refuses only `pred_class` and
+  `pred_class_confidence` as prediction columns, not every prediction column.
+
+## The parts
+
+The user names one column, here `cd8`. Every other name is derived from it, so
+two classifications in one table never share a column.
+
+```text
+           the user edits               a classifier writes
+
+rows       obs["cd8"]                   obs["cd8_pred"]
+                                        obs["cd8_pred_confidence"]
+
+classes    categories of cd8    ----->  categories of cd8_pred
+
+colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
+
+                              at training
+```
+
+`uns["classifier_config"]["cd8_pred"]` records that `cd8_pred` belongs to
+`cd8`.
+
+## The rules
+
+**Classes**
+
+1. A class is a name, and the categories of the column are the list of
+   classes. A class can be in the list before any row has it. A row without a
+   class is missing (`pd.NA`).
+2. A row can only get a class that is in the list.
+
+**Colors**
+
+3. There is one color per class, in the order of the classes.
+4. A class keeps its color when it is renamed, and when another class is added
+   or removed.
+5. A new class gets the first default color that no class has, neither in the
+   annotations nor in the predictions. A class that was removed, and that the
+   predictions still have, gets its color back when it is added again, unless
+   another class has that color by then.
+
+**Predictions**
+
+6. The annotations lead, and the predictions follow. At training, the
+   prediction column gets exactly the classes of the annotation column, with
+   their colors. The colors it had before are not used.
+7. Between trainings, only renaming a class reaches the predictions. The class
+   stays the same, so its predictions get the new name too.
+8. A prediction whose class is no longer in the prediction column's list loses
+   its class and its confidence, on every row of the table.
+9. An exported classifier is the exception to rule 6. It predicts only the
+   regions it is asked to, so the prediction column keeps the classes it has,
+   and gets the classifier's other classes after them.
+
+**Ownership**
+
+10. A prediction column belongs to an annotation column only when its
+    `uns["classifier_config"]` entry says so. Any other column of that name is
+    the user's own, and is never changed.
+11. A prediction column cannot be an annotation column, nor can the region or
+    instance column, or a column whose classes are not names.
+
+## An example, step by step
+
+The colors are the first three default colors: yellow, cyan and magenta. The
+test `test_classes_and_colors_step_by_step` follows the same steps.
+
+| Step | `cd8` | `cd8_pred` | Rule |
+| --- | --- | --- | --- |
+| Train | CD8+ yellow, other cyan | CD8+ yellow, other cyan | 6 |
+| Remove "other" | CD8+ yellow | CD8+ yellow, other cyan | 4, 7 |
+| Add "unsure" | CD8+ yellow, unsure magenta | CD8+ yellow, other cyan | 5, 7 |
+| Rename "CD8+" to "CD8 T cell" | CD8 T cell yellow, unsure magenta | CD8 T cell yellow, other cyan | 4, 7 |
+| Train | CD8 T cell yellow, unsure magenta | CD8 T cell yellow, unsure magenta | 6, 8 |
+
+After "other" is removed, the predictions still show it in cyan until the next
+training. That is why "unsure" does not get cyan: the viewer would show two
+different classes in one color.
+
+## What can surprise the user
+
+| Situation | What happens | Why |
+| --- | --- | --- |
+| A class is removed from the annotations | Its predictions stay until the next training | They are still what the classifier predicted; the model is marked stale |
+| A class is renamed to the name of a removed class that the predictions still have | The old predictions of that name are cleared | They would seem to belong to the renamed class |
+| The number of stored colors does not match the classes, or one is not a color, for example after an edit in another tool | Every class gets the default color of its position, also those with a valid color | It is unknown which color belonged to which class |
+| The column has no stored colors | Every class gets the default color of its position | There is no color to keep |
+| A prediction color is changed by hand | It is replaced at the next training | Rule 6: change it in the annotations instead |
+
+Default colors that replace stored ones are written with the next edit of the
+column. Its result says that the colors changed
+(`AnnotationStateChange.palette_changed`), but not why, so the user is not told
+yet.
+
+## Where to find it
+
+- Annotation columns: `get_annotation_column_names`,
+  `read_annotation_classes`, `count_annotation_classes`,
+  `create_annotation_column`, `add_annotation_class`,
+  `remove_annotation_class`, `rename_annotation_class`,
+  `set_annotation_class_for_rows`, `AnnotationStateChange`,
+  `_annotation_column_problem`, `_own_prediction_values`, `_new_class_color`
+  and `_rename_prediction_class` in
+  [`src/spatiato/core/object_classification/annotation.py`](../../src/spatiato/core/object_classification/annotation.py).
+- Names: `CLASSIFIER_CONFIG_KEY`, `prediction_column` and
+  `prediction_confidence_column` in
+  [`src/spatiato/core/object_classification/columns.py`](../../src/spatiato/core/object_classification/columns.py).
+- Predictions: `prediction_classes_from_annotations` (rule 6),
+  `prediction_classes_from_column_and_classifier` (rule 9),
+  `write_prediction_state` (rule 8) and `validate_classification_columns`
+  (rule 10) in
+  [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
+- Colors: `resolve_table_categorical_palette` and `next_unused_default_color`
+  in [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py).
+- Spatial Query: `apply_spatial_annotation` in
+  [`src/spatiato/core/spatial_query/annotation.py`](../../src/spatiato/core/spatial_query/annotation.py).
