@@ -15,16 +15,21 @@ work ([`table_state.md`](table_state.md)).
 
 ## Terminology
 
-- **User class** (`obs["user_class"]`): the annotation the classifier learns
-  from. A categorical column of positive integer class ids; an unlabeled row
-  is missing (`pd.NA`), never 0. Its colors are `uns["user_class_colors"]`.
-  The widget writes it through `set_user_class_for_rows(...)`. Spatial Query
-  writes an existing `user_class` column through its own
-  `apply_spatial_annotation(...)`, and cannot create one.
+- **Annotation column:** the column the classifier learns from, categorical,
+  whose classes are names or positive integers; an unlabeled row is missing
+  (`pd.NA`). The controller is given it when it binds. The widget still always
+  gives it `user_class`.
+- **User class** (`obs["user_class"]`): the annotation column of the widget. Its
+  classes are positive integers, never 0, and its colors are
+  `uns["user_class_colors"]`. The widget writes it through
+  `set_user_class_for_rows(...)`. Spatial Query writes an existing `user_class`
+  column through its own `apply_spatial_annotation(...)`, and cannot create
+  one.
 - **Prediction class column:** the predicted class of each row, a categorical
-  column with the same kind of class ids. The widget writes `pred_class`;
-  headless `apply_classifier(...)` writes the one derived from the annotation
-  column, `prediction_column(column)`, that is `f"{column}_pred"`.
+  column with the same kind of classes. Its name is derived from the annotation
+  column: `prediction_column(column)`, that is `f"{column}_pred"`. So the
+  widget writes `user_class_pred`, and headless `apply_classifier(...)` for
+  example `cd8_pred`.
 - **Confidence column:** the probability of the predicted class, a float in
   [0, 1]. Its name is derived from the class column, never chosen:
   `prediction_confidence_column(column)`, that is `f"{column}_confidence"`.
@@ -64,8 +69,8 @@ work ([`table_state.md`](table_state.md)).
   entry with the selection; it can miss a change (see "When the model is
   stale").
 - **Untrained:** after a reload, the table has no entry of the widget's own
-  for `pred_class`: nothing was trained, or another writer wrote that column
-  last. The widget asks the user to train.
+  for the prediction class column: nothing was trained, or another writer wrote
+  that column last. The widget asks the user to train.
 - **Model snapshot** (`ClassifierModelSnapshot`): the fitted estimator, the
   colors of its classes and its feature metadata, kept in memory by the
   widget's controller, for export. The table never holds an estimator.
@@ -90,11 +95,11 @@ flowchart TD
     w_schedule --> w_summary["Main thread: the summary,<br/>from obs, uns and the matrix's shape"]
     w_summary -- "ClassifierJob<br/>(with the summary)" --> w_blocker{"Blocked?"}
     w_blocker -- metadata --> w_status[/"Status only;<br/>the table is unchanged"/]
-    w_blocker -- data --> w_ineligible["_apply_ineligible_state:<br/>clear the prediction scope;<br/>record the reason if pred_class exists"]
+    w_blocker -- data --> w_ineligible["_apply_ineligible_state:<br/>clear the prediction scope;<br/>record the reason if the prediction column exists"]
     w_blocker -- "no: only its<br/>ClassifierWorkerInput" --> w_worker["Worker thread: _fit_classifier_job<br/>reads the labeled training rows and the prediction rows,<br/>skips rows without finite features, fits, predicts"]
     w_worker -- "too few usable rows:<br/>ClassifierIneligibleResult" --> w_ineligible
-    w_worker -- "trained:<br/>ClassifierTrainingResult" --> w_apply["Main thread: _on_worker_returned<br/>writes pred_class, its confidence and colors,<br/>stores the entry and the model snapshot"]
-    w_ineligible -- "pred_class exists:<br/>ClassifierTableStateChange" --> w_event["record_table_mutation:<br/>the changed paths become dirty"]
+    w_worker -- "trained:<br/>ClassifierTrainingResult" --> w_apply["Main thread: _on_worker_returned<br/>writes the prediction column, its confidence and colors,<br/>stores the entry and the model snapshot"]
+    w_ineligible -- "the prediction column exists:<br/>ClassifierTableStateChange" --> w_event["record_table_mutation:<br/>the changed paths become dirty"]
     w_apply -- ClassifierTableStateChange --> w_event
 ```
 
@@ -141,9 +146,9 @@ A blocker has a kind:
 - **`"data"`:** the inputs do not allow training: the prediction scope has no
   table rows, or the training scope has fewer than 2 labeled rows or fewer
   than 2 classes. A training request then clears the prediction scope, and
-  records the reason when `pred_class` exists. No feature key chosen is also
-  a `"data"` blocker, but then Train is disabled and `schedule_retrain(...)`
-  stops before the summary, so nothing is cleared.
+  records the reason when the prediction column exists. No feature key chosen
+  is also a `"data"` blocker, but then Train is disabled and
+  `schedule_retrain(...)` stops before the summary, so nothing is cleared.
 
 The summary counts every labeled row, also those without finite features. The
 worker checks the same minimums again with the rows it can use, so the
@@ -217,9 +222,10 @@ The model becomes stale when:
   (`invalidate_for_feature_matrix_overwrite(...)`);
 - training is requested, until its result arrives (`schedule_retrain(...)`;
   Train calls `mark_dirty(...)` first);
-- a job fails, or the inputs turn out to be ineligible;
-- after a reload, the table has no entry of the widget's own for
-  `pred_class`; that entry does not match the selected feature key,
+- a job fails, the inputs turn out to be ineligible, or the job may not write
+  its prediction columns (`_can_write_predictions(...)`);
+- after a reload, the table has no entry of the widget's own for the
+  prediction class column; that entry does not match the selected feature key,
   prediction scope, labels element or training scope, or the matrix's current
   width (`_reloaded_model_mismatches(...)`); or it has no `model_provenance`,
   because nothing was trained.
@@ -253,7 +259,7 @@ headless alike:
 
 The widget and headless differ only in which classes they give:
 
-- the widget gives the classes `user_class` has at that moment
+- the widget gives the classes the annotation column has at that moment
   (`prediction_classes_from_annotations(...)`), so a class removed from the
   annotations also leaves the predictions;
 - headless gives the classes the column has, then the bundle's other classes
@@ -273,13 +279,19 @@ an ineligible result (`clear_predictions_for_row_positions(...)`) keeps the
 classes and colors, and never creates the columns: without them there is
 nothing to clear.
 
+Prediction columns that no classifier of the annotation column wrote are the
+user's own, and are never written or cleared. Headless checks this before it
+reads any value. The widget checks it when it binds the table, and the
+controller again right before each write (`_can_write_predictions(...)`),
+because another tool can have added such a column since.
+
 The classifier config entry (`build_classifier_config_entry(...)`) holds:
 
 | Field | Widget | Headless `apply_classifier(...)` |
 | --- | --- | --- |
 | `source` | `"widget"` | `"apply_classifier"` |
-| `pred_class_column`, `pred_confidence_column` | `pred_class`, `pred_class_confidence` | derived from the annotation column, such as `cd8_pred` and `cd8_pred_confidence` |
-| `annotation_column` | `user_class` | the requested annotation column, or the bundle's; the table may not have it |
+| `pred_class_column`, `pred_confidence_column` | derived from the annotation column: `user_class_pred`, `user_class_pred_confidence` | derived from the annotation column, such as `cd8_pred` and `cd8_pred_confidence` |
+| `annotation_column` | the bound annotation column, `user_class` | the requested annotation column, or the bundle's; the table may not have it |
 | `feature_key` | the selected key | the key it applied to |
 | `prediction_regions` | the labels elements of the prediction scope | the requested labels elements, or every one of the table |
 | `prediction_timestamp` | when it was trained, or when it was found ineligible | when it was applied |
@@ -294,16 +306,16 @@ trained on), `model_type`, `rf_params`, `training_scope`, `training_regions`,
 `class_labels_seen`. The prediction counts are not stored: the class column
 holds them.
 
-The widget writes an entry for an ineligible result only when `pred_class`
-exists: without that column, nothing was cleared, and there is no column to
+The widget writes an entry for an ineligible result only when the prediction
+column exists: without it, nothing was cleared, and there is no column to
 describe. A failed job writes nothing. Headless has no ineligible result: when
 no row has finite features, it still creates the columns if they are missing,
 clears the scope, and writes its entry.
 
 The widget records every change as a mutation (`record_table_mutation(...)`),
 so its paths become dirty until Write: `uns["classifier_config"]` always, and
-`obs["pred_class"]`, `obs["pred_class_confidence"]` and
-`uns["pred_class_colors"]` when they changed. The event's regions are the
+`obs["user_class_pred"]`, `obs["user_class_pred_confidence"]` and
+`uns["user_class_pred_colors"]` when they changed. The event's regions are the
 prediction scope's labels elements, and its source is
 `"object_classification_inference"`. An annotation is recorded the same way,
 with `obs["user_class"]` and `uns["user_class_colors"]`, and source
@@ -324,13 +336,17 @@ table's `obs` and `uns` are then new objects, read back from the store (see
 ## The table's state when it is bound
 
 Before the widget binds a table, `validate_object_classification_table_state(...)`
-checks the existing `user_class`, `pred_class` and `pred_class_confidence`
-columns, without changing them: categorical columns with positive integer
-categories, both prediction columns present or both absent, a floating-point
-confidence in [0, 1], missing exactly where the class is. A table that fails is
-not bound: the status card says why, the Labels layer gets neutral styling, and
-nothing is written. Missing columns stay missing until an annotation or a
-prediction creates them.
+checks the existing `user_class`, `user_class_pred` and
+`user_class_pred_confidence` columns, without changing them: `user_class`
+categorical with positive integer categories; the prediction columns written by
+a classifier of `user_class`, according to their entry
+(`validate_own_prediction_columns(...)`); a categorical prediction column, both
+prediction columns present or both absent, and a floating-point confidence in
+[0, 1], missing exactly where the class is. A table that fails is not bound:
+the status card says why, the Labels layer gets neutral styling, and nothing is
+written. Missing columns stay missing until an annotation or a prediction
+creates them. A `pred_class` column, where earlier versions of the widget put
+the predictions, is not read, checked or changed.
 
 ## Interaction with other workflows
 
@@ -338,9 +354,10 @@ prediction creates them.
   Query, marks the model stale (`mark_dirty(...)`) and, with Auto-train on,
   schedules a retrain.
 - **Selection:** a change of labels element, coordinate system, table,
-  feature key or scope cancels the running job, drops the model snapshot
-  (`bind(...)`) and marks the model stale, whether the user made it in the
-  widget or a Feature Extraction event did (see "When the model is stale").
+  annotation column, feature key or scope cancels the running job, drops the
+  model snapshot (`bind(...)`) and marks the model stale, whether the user made
+  it in the widget or a Feature Extraction event did (see "When the model is
+  stale").
 - **Feature Extraction:** an `updated` event for the selected key on the
   selected table calls `invalidate_for_feature_matrix_overwrite(...)`: the
   running job is discarded, the model is stale, and the snapshot is dropped.
@@ -353,7 +370,7 @@ prediction creates them.
   Classifier jobs only calculate, so they never make the table busy, and a
   reload does not wait for them. After the reload
   (`_adopt_reloaded_table_state(...)`), `reset_after_reload()` reads the
-  widget's own entry of `pred_class` (`source == "widget"`):
+  widget's own entry of the prediction class column (`source == "widget"`):
   - no such entry, because nothing was trained or another writer wrote the
     column last: untrained and stale, "Click Train classifier to train one";
   - an entry for another feature key, prediction scope or training scope, one
@@ -370,8 +387,10 @@ prediction creates them.
 - **Headless on the same SpatialData:** the widget is not notified. Backed,
   headless writes to the store, and a Reload loads the new predictions.
   Unbacked, there is no store to reload from: the table already holds them.
-  Either way they are in columns such as `cd8_pred`, and the widget shows only
-  `pred_class`, so its own predictions and its model stay as they were.
+  Predictions of another annotation column are in columns such as `cd8_pred`,
+  which the widget does not show. Predictions of `user_class` replace those of
+  the widget: they show after its next full refresh, its model and status stay
+  as they were, and its next training replaces them.
 
 ## Export and apply
 
@@ -442,11 +461,11 @@ cannot calculate its features this way.
 | Situation | Found by | Table changed? | Widget | Headless |
 | --- | --- | --- | --- | --- |
 | Invalid class or prediction columns | `validate_object_classification_table_state`, before binding; headless: `resolve_annotation_column_to_predict`, before reading | no | table not bound, status card | exception, for the annotation column and the columns it writes |
-| The prediction columns are the user's own | headless: `resolve_annotation_column_to_predict` | no | – | exception |
+| The prediction columns are the user's own | `validate_object_classification_table_state`, before binding; `_can_write_predictions`, before each write; headless: `resolve_annotation_column_to_predict` | no | table not bound, status card; before a write: status, stale | exception |
 | Feature matrix or its metadata record missing, invalid or mismatched, also a matrix without columns | the summary (`"metadata"`); headless: `_validate_feature_matrix_compatible_with_bundle` | no | Train disabled, status | exception |
-| No table rows in the prediction scope, fewer than 2 labeled rows or 2 classes | the summary (`"data"`) | Auto-train: prediction scope cleared; reason recorded if `pred_class` exists | Train disabled, status | – |
-| Fewer than 2 labeled rows or 2 classes after skipping rows without finite features | the worker | prediction scope cleared; reason recorded if `pred_class` exists | status | – |
-| No prediction row with finite features | the worker; headless: `apply_classifier` | prediction scope cleared; widget: reason recorded if `pred_class` exists; headless: columns created if missing, entry written | status | no prediction; the rows are counted as skipped in the result |
+| No table rows in the prediction scope, fewer than 2 labeled rows or 2 classes | the summary (`"data"`) | Auto-train: prediction scope cleared; reason recorded if the prediction column exists | Train disabled, status | – |
+| Fewer than 2 labeled rows or 2 classes after skipping rows without finite features | the worker | prediction scope cleared; reason recorded if the prediction column exists | status | – |
+| No prediction row with finite features | the worker; headless: `apply_classifier` | prediction scope cleared; widget: reason recorded if the prediction column exists; headless: columns created if missing, entry written | status | no prediction; the rows are counted as skipped in the result |
 | Error while reading, training (widget) or predicting (headless) | the worker; headless: `apply_classifier` | no | "training failed: …", stale | exception |
 | Bundle columns or width do not match the matrix | `_validate_feature_matrix_compatible_with_bundle` | no | – | exception |
 | Estimator's feature count does not match the matrix | `_validate_estimator_matches_feature_matrix` | no | – | exception |
@@ -461,7 +480,7 @@ cannot calculate its features this way.
   `store_classifier_config_entry`, `get_classifier_config_entry`,
   `validate_object_classification_table_state`,
   `validate_classification_columns`, `validate_prediction_columns`,
-  `resolve_annotation_column_to_predict`, `_validate_own_prediction_columns`,
+  `resolve_annotation_column_to_predict`, `validate_own_prediction_columns`,
   `_validate_feature_matrix_compatible_with_bundle`,
   `_validate_estimator_matches_feature_matrix`, `_resolve_prediction_regions`,
   `_read_rows_with_finite_features`, `PredictionClasses`,
@@ -486,7 +505,8 @@ cannot calculate its features this way.
   [`src/spatiato/core/table_matrix.py`](../../src/spatiato/core/table_matrix.py).
 - Controller: `ClassifierController` (`bind`, `mark_dirty`,
   `schedule_retrain`, `_prepare_classifier_summary`, `_launch_retrain_job`,
-  `_on_worker_returned`, `_apply_ineligible_state`, `_store_model_snapshot`,
+  `_on_worker_returned`, `_apply_ineligible_state`, `_can_write_predictions`,
+  `_clear_predictions_of_job`, `_store_model_snapshot`,
   `freeze_for_reload`, `reset_after_reload`,
   `_update_status_from_reloaded_table`, `_reloaded_model_mismatches`,
   `invalidate_for_feature_matrix_overwrite`, `export_classifier`,

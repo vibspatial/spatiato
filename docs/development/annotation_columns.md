@@ -13,22 +13,22 @@ Not covered here: how a classifier is trained, applied and exported
 ([`labels_coloring.md`](labels_coloring.md)).
 
 **Not everything follows the contract yet.** The core functions, the headless
-API and Spatial Query do, for any annotation column. Until the Object
-Classification widget does:
+API and Spatial Query do, for any annotation column. In Object Classification,
+training, export and the coloring of the labels do too: they are given the
+annotation column, whose classes are names or integers. Until the rest of the
+widget does:
 
-- the widget still annotates one fixed column,
-  `user_class`, with integer classes, and writes `pred_class`. Its predictions
-  do take the classes and colors of `user_class` as described here, but it
-  does not check rule 10 before it writes them
-  (`validate_classification_columns(...)`);
+- the widget still annotates one fixed column, `user_class`, with integer
+  classes, and that is the column it gives to training and coloring. Its
+  predictions are in `user_class_pred`;
 - so a classifier exported by the widget has integer classes. Headless applies
-  it to `user_class` only, and writes `user_class_pred`, which the widget does
-  not show;
-- Spatial Query protects the widget's three columns by name, next to the
-  prediction columns of rule 10 (`_WIDGET_COLUMNS`): `user_class` can only have
-  integer classes and cannot be created, and `pred_class` and
-  `pred_class_confidence` cannot be annotated or created. With anything else in
-  them, the widget refuses the table.
+  it to `user_class` only;
+- Spatial Query treats three columns by name, next to the prediction columns of
+  rule 10 (`_WIDGET_COLUMNS`). `user_class` can only have integer classes and
+  cannot be created: with anything else in it, the widget refuses the table.
+  `pred_class` and `pred_class_confidence`, the predictions of earlier versions
+  of the widget, cannot be annotated or created, although nothing writes them
+  any more.
 
 Spatial Query can also annotate a column with integer classes, such as cluster
 numbers, which Object Classification cannot (rule 11). The rules about colors
@@ -109,7 +109,8 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
     `uns["classifier_config"]` entry says so. Any other column of that name is
     the user's own, and is never changed. This also holds when the table does
     not have the annotation column: a classifier can be applied to a new
-    sample without annotations.
+    sample without annotations. A training checks it right before it writes,
+    because the table can have changed since it started.
 11. A prediction column cannot be an annotation column, nor can the region or
     instance column, or a column whose classes are not names.
 
@@ -121,8 +122,9 @@ it, `test_random_edits_keep_the_contract` checks the rules after each of many
 random edits, in Spatial Query too, trainings and applied classifiers; when it
 fails, it names the steps. It makes the predictions up.
 `test_random_edits_with_classifiers_keep_the_contract` makes the same edits and
-checks with real classifiers: it fits them, exports them, and applies the files
-with the headless API. Extend both with every new kind of edit.
+checks with real classifiers: the widget's controller trains and exports them,
+and the headless API applies the files. Extend both with every new kind of
+edit.
 
 | Step | `cd8` | `cd8_pred` | Rule |
 | --- | --- | --- | --- |
@@ -163,7 +165,8 @@ class has is cyan.
 | A prediction color is changed by hand | It is replaced at the next training. Applying an exported classifier replaces it only when it differs from the annotations, or when another class has it | Rules 6 and 9: change it in the annotations instead |
 
 The two rows about stored colors that do not fit, or are missing, are about
-reading a column's colors. When an exported classifier is applied, prediction
+reading a column's colors, also to color the labels, which never changes the
+table. When an exported classifier is applied, prediction
 colors that do not fit, or are missing, are skipped instead: each class takes
 its color in the annotations, or else in the exported classifier, or else the
 first default color that no class has (rule 9, without 2).
@@ -191,10 +194,18 @@ yet.
   `prediction_classes_from_column_and_classifier` (rule 9),
   `write_prediction_state` (rule 8), `validate_classification_columns`,
   `resolve_annotation_column_to_predict` and
-  `_validate_own_prediction_columns` (rules 10 and 11) in
+  `validate_own_prediction_columns` (rules 10 and 11) in
   [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
-- Colors: `resolve_table_categorical_palette` and `next_unused_default_color`
-  in [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py).
+- Classes and colors of a column: `read_classes`, `read_class_values`,
+  `resolve_table_categorical_palette` and `next_unused_default_color` in
+  [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py).
+- Training: `ClassifierController.bind` (the annotation column),
+  `_on_worker_returned` (rule 6), `_can_write_predictions` (rule 10) and
+  `_get_annotation_class_values` in
+  [`src/spatiato/widgets/object_classification/controller.py`](../../src/spatiato/widgets/object_classification/controller.py).
+- Coloring the labels: `ViewerStylingController.bind` (the annotation column),
+  `color_by_column` and `_get_class_color_lookup` (the stored colors) in
+  [`src/spatiato/widgets/object_classification/viewer_styling.py`](../../src/spatiato/widgets/object_classification/viewer_styling.py).
 - Spatial Query: `prepare_spatial_annotation`, `apply_spatial_annotation`,
   `_build_annotation_replacement`,
   `get_compatible_spatial_annotation_column_names`,
@@ -206,6 +217,8 @@ yet.
   [`tests/object_classification/test_annotation_columns_contract.py`](../../tests/object_classification/test_annotation_columns_contract.py);
   per function, in
   [`tests/object_classification/test_annotation.py`](../../tests/object_classification/test_annotation.py),
-  [`tests/object_classification/test_classifier.py`](../../tests/object_classification/test_classifier.py)
+  [`tests/object_classification/test_classifier.py`](../../tests/object_classification/test_classifier.py),
+  [`tests/test_class_palette.py`](../../tests/test_class_palette.py),
+  [`tests/test_viewer_styling.py`](../../tests/test_viewer_styling.py)
   and
   [`tests/test_spatial_query_annotation.py`](../../tests/test_spatial_query_annotation.py).

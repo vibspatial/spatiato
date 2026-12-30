@@ -21,16 +21,20 @@ from spatiato.core.object_classification.classifier import (
     validate_object_classification_table_state,
 )
 from spatiato.core.object_classification.classifier_export import read_classifier_export_bundle
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
 from spatiato.core.persistence import TableComponentPath
-from spatiato.widgets.object_classification.controller import (
-    CLASSIFIER_CONFIG_KEY,
-    PRED_CLASS_COLORS_KEY,
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-    ClassifierController,
-)
+from spatiato.widgets.object_classification.controller import ClassifierController
 
 _FEATURE_MATRICES_KEY = "feature_matrices"
+# The prediction columns of `user_class`.
+PRED_CLASS_COLUMN = "user_class_pred"
+PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
+PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
+
+
+def _record_predictions_as_own(table) -> None:
+    """Record that a classifier of `user_class` wrote its prediction columns; others are not written over."""
+    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": USER_CLASS_COLUMN}}
 
 
 def _positions(*values: int) -> np.ndarray:
@@ -587,10 +591,11 @@ def test_object_classification_state_validation_is_read_only_for_valid_columns(
         index=table.obs.index,
         dtype="float64",
     )
+    _record_predictions_as_own(table)
     previous_obs = table.obs.copy(deep=True)
     previous_uns = table.uns.copy()
 
-    validate_object_classification_table_state(table)
+    validate_object_classification_table_state(table, "table")
 
     pd.testing.assert_frame_equal(table.obs, previous_obs)
     assert table.uns == previous_uns
@@ -617,7 +622,7 @@ def test_object_classification_state_validation_rejects_invalid_user_class(
     )
 
     with pytest.raises(ObjectClassificationStateError, match=expected_message):
-        validate_object_classification_table_state(table)
+        validate_object_classification_table_state(table, "table")
 
 
 @pytest.mark.parametrize("invalid_state", ["incomplete", "integer_confidence", "mismatched", "out_of_range"])
@@ -628,6 +633,7 @@ def test_object_classification_state_validation_rejects_invalid_prediction_state
     table = sdata_blobs["table"]
     pred_values = pd.Categorical([1, pd.NA, *([pd.NA] * (table.n_obs - 2))], categories=[1])
     table.obs[PRED_CLASS_COLUMN] = pred_values
+    _record_predictions_as_own(table)
     if invalid_state == "incomplete":
         expected_message = "must either both exist or both be absent"
     elif invalid_state == "integer_confidence":
@@ -645,7 +651,7 @@ def test_object_classification_state_validation_rejects_invalid_prediction_state
         expected_message = "between 0 and 1"
 
     with pytest.raises(ObjectClassificationStateError, match=expected_message):
-        validate_object_classification_table_state(table)
+        validate_object_classification_table_state(table, "table")
 
 
 class _DeferredWorker(QObject):
@@ -832,7 +838,7 @@ _MODEL_PROVENANCE_FIELDS = {
 
 
 def _widget_entry(table) -> dict[str, object]:
-    """Return the `uns["classifier_config"]` entry of `pred_class`, or `{}` before one is written."""
+    """Return the `uns["classifier_config"]` entry of `user_class_pred`, or `{}` before one is written."""
     return table.uns.get(CLASSIFIER_CONFIG_KEY, {}).get(PRED_CLASS_COLUMN, {})
 
 
@@ -872,7 +878,7 @@ def _trained_config(
 
 
 def _headless_entry(*, pred_class_column: str, prediction_regions: list[str]) -> dict[str, object]:
-    """Return an entry as headless `apply_classifier(...)` wrote it when the caller named the prediction column."""
+    """Return an entry as headless `apply_classifier(...)` writes it."""
     entry = _trained_config(
         prediction_scope="all",
         prediction_regions=prediction_regions,
@@ -884,7 +890,7 @@ def _headless_entry(*, pred_class_column: str, prediction_regions: list[str]) ->
         "source": "apply_classifier",
         "pred_class_column": pred_class_column,
         "pred_confidence_column": f"{pred_class_column}_confidence",
-        "annotation_column": None,
+        "annotation_column": pred_class_column.removesuffix("_pred"),
         "prediction_scope": None,
         "classifier_path": "classifier.spatiato-classifier.joblib",
     }
@@ -906,7 +912,7 @@ def test_classifier_controller_trains_on_labeled_rows_and_predicts_active_object
         on_table_state_changed=lambda _change: table_state_changes.append("changed"),
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
 
     table = sdata_blobs["table"]
@@ -957,9 +963,10 @@ def test_classifier_controller_training_replaces_the_old_prediction_colors(qtbot
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 1, dtype=np.int64), categories=[1, 2])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
     table.uns[PRED_CLASS_COLORS_KEY] = ["#111111", "#222222"]
+    _record_predictions_as_own(table)
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 
@@ -981,7 +988,7 @@ def test_classifier_controller_exports_trained_classifier_bundle(
     table.uns[USER_CLASS_COLORS_KEY] = ["#123456", "#abcdef", "#333333"]
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
 
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
@@ -1004,6 +1011,150 @@ def test_classifier_controller_exports_trained_classifier_bundle(
     assert np.array_equal(loaded.estimator.predict(feature_matrix), bundle.estimator.predict(feature_matrix))
 
 
+def _annotate_cd8(sdata: SpatialData) -> None:
+    """Annotate two large and two small objects in `cd8`, by name; "unsure" has no object."""
+    _set_deterministic_features(sdata)
+    _set_feature_metadata(sdata)
+    table = sdata["table"]
+    class_by_instance = {1: "other", 2: "other", 24: "CD8+", 25: "CD8+"}
+    table.obs["cd8"] = pd.Categorical(
+        table.obs["instance_id"].map(class_by_instance), categories=["other", "unsure", "CD8+"]
+    )
+    table.uns["cd8_colors"] = ["#111111", "#222222", "#333333"]
+
+
+def test_classifier_controller_learns_class_names_from_the_bound_annotation_column(
+    qtbot, tmp_path, sdata_blobs: SpatialData
+) -> None:
+    _annotate_cd8(sdata_blobs)
+    # Columns of another annotation column, and predictions of an earlier
+    # version: neither has anything to do with `cd8`.
+    _set_user_classes(sdata_blobs, {1: 1, 24: 2})
+    table = sdata_blobs["table"]
+    table.obs["pred_class"] = pd.Categorical([1] * table.n_obs, categories=[1])
+    table.uns["pred_class_colors"] = ["#444444"]
+    other_columns = table.obs[[USER_CLASS_COLUMN, "pred_class"]].copy(deep=True)
+    changes: list[classifier_module.ClassifierTableStateChange] = []
+
+    controller = ClassifierController(debounce_interval_ms=0, on_table_state_changed=changes.append)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+    controller.retrain_now()
+    qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
+
+    pred_class = table.obs.set_index("instance_id")["cd8_pred"]
+    assert list(pred_class.cat.categories) == ["other", "unsure", "CD8+"]
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#222222", "#333333"]
+    assert pred_class.loc[5] == "other"
+    assert pred_class.loc[26] == "CD8+"
+    assert table.obs["cd8_pred_confidence"].between(0.0, 1.0).all()
+    assert set(table.uns[CLASSIFIER_CONFIG_KEY]) == {"cd8_pred"}
+    entry = table.uns[CLASSIFIER_CONFIG_KEY]["cd8_pred"]
+    assert entry["annotation_column"] == "cd8"
+    assert entry["pred_class_column"] == "cd8_pred"
+    assert entry["pred_confidence_column"] == "cd8_pred_confidence"
+    assert entry["model_provenance"]["class_labels_seen"] == ["CD8+", "other"]
+    classifier_core.validate_classification_columns(sdata_blobs, "table", "cd8")
+    assert [change.paths for change in changes] == [
+        frozenset(
+            {
+                TableComponentPath("obs", ("cd8_pred",)),
+                TableComponentPath("obs", ("cd8_pred_confidence",)),
+                TableComponentPath("uns", ("cd8_pred_colors",)),
+                TableComponentPath("uns", (CLASSIFIER_CONFIG_KEY,)),
+            }
+        )
+    ]
+    pd.testing.assert_frame_equal(table.obs[[USER_CLASS_COLUMN, "pred_class"]], other_columns)
+    assert table.uns["pred_class_colors"] == ["#444444"]
+    assert PRED_CLASS_COLUMN not in table.obs
+
+    export_path = tmp_path / "cd8.spatiato-classifier.joblib"
+    controller.export_classifier(export_path)
+    loaded = read_classifier_export_bundle(export_path)
+    assert loaded.annotation_column == "cd8"
+    # No object is "unsure", so the model does not know it.
+    assert loaded.class_colors == {"CD8+": "#333333", "other": "#111111"}
+
+
+def test_classifier_controller_drops_the_model_when_another_annotation_column_is_bound(
+    monkeypatch, sdata_blobs: SpatialData
+) -> None:
+    _annotate_cd8(sdata_blobs)
+    table = sdata_blobs["table"]
+    table.obs["cd14"] = table.obs["cd8"].cat.rename_categories({"CD8+": "CD14+"})
+    workers: list[_DeferredWorker] = []
+
+    def make_worker(job: classifier_module.ClassifierJob) -> _DeferredWorker:
+        workers.append(_DeferredWorker(classifier_module._fit_classifier_job(job.worker_input)))
+        return workers[-1]
+
+    controller = ClassifierController(debounce_interval_ms=0)
+    monkeypatch.setattr(controller, "_create_training_worker", make_worker)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+    controller.retrain_now()
+    workers[0].emit_returned()
+    assert controller.can_export_classifier
+
+    # The same column again keeps the model; another one drops it.
+    assert not controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+    assert controller.can_export_classifier
+    assert controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd14")
+    assert not controller.can_export_classifier
+
+    # A training on `cd14` that is still running does not write after a switch back.
+    controller.retrain_now()
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+    workers[1].emit_returned()
+    assert workers[1].quit_called
+    assert "cd14_pred" not in table.obs
+    assert set(table.uns[CLASSIFIER_CONFIG_KEY]) == {"cd8_pred"}
+
+
+@pytest.mark.parametrize("outcome", ["trained", "too_few_usable_rows", "too_few_labels"])
+def test_classifier_controller_does_not_change_prediction_columns_of_the_users_own(
+    monkeypatch, sdata_blobs: SpatialData, outcome: str
+) -> None:
+    """A column `cd8_pred` that no classifier of `cd8` wrote is not written over, nor cleared."""
+    _annotate_cd8(sdata_blobs)
+    table = sdata_blobs["table"]
+    if outcome == "too_few_labels":
+        table.obs["cd8"] = table.obs["cd8"].cat.remove_categories(["CD8+"])
+        table.uns["cd8_colors"] = ["#111111", "#222222"]
+    workers: list[_DeferredWorker] = []
+
+    def make_worker(job: classifier_module.ClassifierJob) -> _DeferredWorker:
+        result: classifier_module.ClassifierWorkerResult
+        if outcome == "trained":
+            result = classifier_module._fit_classifier_job(job.worker_input)
+        else:
+            result = classifier_module.ClassifierIneligibleResult(reason="too few rows")
+        workers.append(_DeferredWorker(result))
+        return workers[-1]
+
+    table_state_changes: list[object] = []
+    controller = ClassifierController(debounce_interval_ms=0, on_table_state_changed=table_state_changes.append)
+    monkeypatch.setattr(controller, "_create_training_worker", make_worker)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+    # Another tool adds the columns after the table was bound.
+    table.obs["cd8_pred"] = pd.Categorical(["mine"] * table.n_obs)
+    table.obs["cd8_pred_confidence"] = 0.5
+    previous_obs = table.obs.copy(deep=True)
+
+    controller.retrain_now()
+    for worker in workers:
+        worker.emit_returned()
+
+    assert len(workers) == (0 if outcome == "too_few_labels" else 1)
+    pd.testing.assert_frame_equal(table.obs, previous_obs)
+    assert "cd8_pred_colors" not in table.uns
+    assert CLASSIFIER_CONFIG_KEY not in table.uns
+    assert table_state_changes == []
+    assert controller.status_kind == "error"
+    assert "that no classifier of `cd8` wrote" in controller.status_message
+    assert controller.is_dirty
+    assert not controller.can_export_classifier
+
+
 def test_classifier_controller_refuses_export_when_model_is_dirty(
     qtbot,
     tmp_path,
@@ -1014,7 +1165,7 @@ def test_classifier_controller_refuses_export_when_model_is_dirty(
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 
@@ -1045,7 +1196,7 @@ def test_classifier_controller_mark_dirty_invalidates_active_worker_and_ignores_
         debounce_interval_ms=0,
         on_table_state_changed=table_state_changes.append,
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller._create_training_worker = fake_create_training_worker  # type: ignore[method-assign]
 
     assert controller.retrain_now() is True
@@ -1094,7 +1245,7 @@ def test_classifier_controller_refuses_export_while_training(tmp_path, sdata_blo
         return worker
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller._create_training_worker = fake_create_training_worker  # type: ignore[method-assign]
 
     assert controller.retrain_now() is True
@@ -1115,7 +1266,7 @@ def test_classifier_controller_clears_export_snapshot_after_reload(
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 
@@ -1136,7 +1287,7 @@ def test_classifier_controller_refuses_export_after_feature_metadata_drift(
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 
@@ -1155,7 +1306,7 @@ def test_classifier_controller_blocks_training_without_feature_metadata(sdata_bl
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     table = sdata_blobs["table"]
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[9])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
@@ -1222,6 +1373,7 @@ def test_classifier_controller_selected_region_only_training_scope_ignores_label
         "table_multi",
         "features_1",
         training_scope="selected_segmentation_only",
+        annotation_column=USER_CLASS_COLUMN,
     )
 
     job = controller._prepare_classifier_job(1)
@@ -1258,6 +1410,7 @@ def test_classifier_controller_defaults_training_scope_to_all_and_can_use_labels
         "blobs_labels",
         "table_multi",
         "features_1",
+        annotation_column=USER_CLASS_COLUMN,
     )
 
     job = controller._prepare_classifier_job(1)
@@ -1296,6 +1449,7 @@ def test_classifier_controller_table_wide_training_leaves_rows_without_features_
         "blobs_labels",
         "table_multi",
         "features_1",
+        annotation_column=USER_CLASS_COLUMN,
     )
 
     job = controller._prepare_classifier_job(1)
@@ -1334,6 +1488,7 @@ def test_classifier_controller_prediction_scope_all_clears_invalid_rows_in_scope
     table = sdata_blobs_multi_region["table_multi"]
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[9])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    _record_predictions_as_own(table)
     table_state_changes: list[classifier_module.ClassifierTableStateChange] = []
 
     controller = ClassifierController(
@@ -1346,6 +1501,7 @@ def test_classifier_controller_prediction_scope_all_clears_invalid_rows_in_scope
         "table_multi",
         "features_1",
         prediction_scope="all",
+        annotation_column=USER_CLASS_COLUMN,
     )
     controller.schedule_retrain(immediate=True)
 
@@ -1402,7 +1558,7 @@ def test_classifier_worker_skips_rows_without_finite_features(sdata_blobs: Spati
     elif representation == "csc":
         table.obsm["features_1"] = sparse.csc_matrix(table.obsm["features_1"])
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     job = controller._prepare_classifier_job(1)
     assert job is not None
     assert job.summary.labeled_count == 5
@@ -1457,13 +1613,16 @@ def test_classifier_worker_input_is_derived_from_the_summary_scopes(sdata_blobs_
     )
     table = sdata_blobs_multi_region["table_multi"]
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    controller.bind(
+        sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
     summary = controller.describe_current_preparation()
     assert summary is not None
 
     worker_input = classifier_module.ClassifierWorkerInput.from_summary(
         summary,
         table,
+        annotation_column=USER_CLASS_COLUMN,
         feature_key="features_1",
         region_key="region",
     )
@@ -1500,6 +1659,7 @@ def _set_existing_predictions(table) -> None:
     """Give `table` prediction columns, as an earlier run would have written them."""
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 1, dtype=np.int64), categories=[1, 2])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.5), index=table.obs.index, dtype="float64")
+    _record_predictions_as_own(table)
 
 
 def test_classifier_worker_checks_labeled_rows_again_after_skipping(qtbot, sdata_blobs: SpatialData) -> None:
@@ -1511,7 +1671,7 @@ def test_classifier_worker_checks_labeled_rows_again_after_skipping(qtbot, sdata
     table = sdata_blobs["table"]
     _set_existing_predictions(table)
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
 
     # The summary counts every labeled row, so Train is allowed.
     assert controller.can_retrain is True
@@ -1545,7 +1705,9 @@ def test_classifier_worker_reports_a_prediction_scope_without_features(
     _set_invalid_feature_rows_for_region(sdata_blobs_multi_region, region_name="blobs_labels")
     table = sdata_blobs_multi_region["table_multi"]
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    controller.bind(
+        sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
 
     # No longer disabled in advance: only the worker reads the feature values.
     assert controller.can_retrain is True
@@ -1574,6 +1736,7 @@ def test_classifier_controller_default_prediction_scope_leaves_hidden_regions_un
     table = sdata_blobs_multi_region["table_multi"]
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[3, 9])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    _record_predictions_as_own(table)
     workers: dict[int, _DeferredWorker] = {}
 
     def fake_create_training_worker(self, job):
@@ -1585,7 +1748,9 @@ def test_classifier_controller_default_prediction_scope_leaves_hidden_regions_un
     monkeypatch.setattr(ClassifierController, "_create_training_worker", fake_create_training_worker)
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    controller.bind(
+        sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
     assert controller.retrain_now() is True
 
     workers[1].emit_returned()
@@ -1628,6 +1793,7 @@ def test_classifier_controller_training_gives_the_predictions_the_classes_of_use
     table.uns[USER_CLASS_COLORS_KEY] = ["#222222", "#777777", "#111111"]
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[1, 9])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    _record_predictions_as_own(table)
     workers: dict[int, _DeferredWorker] = {}
 
     def fake_create_training_worker(self, job):
@@ -1639,7 +1805,9 @@ def test_classifier_controller_training_gives_the_predictions_the_classes_of_use
     monkeypatch.setattr(ClassifierController, "_create_training_worker", fake_create_training_worker)
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    controller.bind(
+        sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
     assert controller.retrain_now() is True
     workers[1].emit_returned()
 
@@ -1649,16 +1817,16 @@ def test_classifier_controller_training_gives_the_predictions_the_classes_of_use
     assert table.obs.loc[~hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("1").all()
     assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].isna().all()
     assert table.obs.loc[hidden_rows, PRED_CONFIDENCE_COLUMN].isna().all()
-    validate_object_classification_table_state(table)
+    validate_object_classification_table_state(table, "table_multi")
 
 
 def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_other_entries(
     monkeypatch, sdata_blobs_multi_region: SpatialData
 ) -> None:
-    """Training replaces headless's `classifier_config["pred_class"]` entry with the widget's own.
+    """Training replaces headless's `classifier_config["user_class_pred"]` entry with the widget's own.
 
-    The entry of a custom column stays, and so do headless's predictions
-    outside the widget's prediction scope.
+    The entry of another annotation column's predictions stays, and so do
+    headless's predictions outside the widget's prediction scope.
     """
     _set_multi_region_feature_metadata(sdata_blobs_multi_region)
     _set_user_classes_by_region(
@@ -1671,15 +1839,15 @@ def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_
         },
     )
     table = sdata_blobs_multi_region["table_multi"]
-    # As headless leaves the table: `pred_class` predicted for both labels
-    # elements, and entries for `pred_class` and for a custom column.
+    # As headless leaves the table: `user_class_pred` predicted for both labels
+    # elements, and entries for it and for the predictions of `my`.
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[3, 9])
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
     both_regions = ["blobs_labels", "blobs_labels_2"]
-    custom_entry = _headless_entry(pred_class_column="my_pred", prediction_regions=both_regions)
+    other_entry = _headless_entry(pred_class_column="my_pred", prediction_regions=both_regions)
     table.uns[CLASSIFIER_CONFIG_KEY] = {
         PRED_CLASS_COLUMN: _headless_entry(pred_class_column=PRED_CLASS_COLUMN, prediction_regions=both_regions),
-        "my_pred": custom_entry,
+        "my_pred": other_entry,
     }
     workers: dict[int, _DeferredWorker] = {}
 
@@ -1692,14 +1860,16 @@ def test_classifier_controller_training_replaces_the_pred_class_entry_and_keeps_
     monkeypatch.setattr(ClassifierController, "_create_training_worker", fake_create_training_worker)
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1")
+    controller.bind(
+        sdata_blobs_multi_region, "blobs_labels", "table_multi", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
     assert controller.retrain_now() is True
     workers[1].emit_returned()
 
-    # The widget's entry replaces headless's for `pred_class`; the custom column's entry stays.
+    # The widget's entry replaces headless's for `user_class_pred`; the entry of `my_pred` stays.
     assert _widget_entry(table)["source"] == "widget"
     assert _widget_entry(table)["prediction_regions"] == ["blobs_labels"]
-    assert table.uns[CLASSIFIER_CONFIG_KEY]["my_pred"] == custom_entry
+    assert table.uns[CLASSIFIER_CONFIG_KEY]["my_pred"] == other_entry
     # Headless's predictions outside the widget's prediction scope stay.
     hidden_rows = table.obs["region"].astype("string") == "blobs_labels_2"
     assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("9").all()
@@ -1742,6 +1912,7 @@ def test_classifier_controller_describes_current_preparation_without_reading_fea
         "table_multi",
         "features_1",
         prediction_scope="all",
+        annotation_column=USER_CLASS_COLUMN,
     )
 
     summary = controller.describe_current_preparation()
@@ -1764,7 +1935,7 @@ def test_classifier_controller_can_retrain_requires_trainable_preparation(sdata_
     _set_deterministic_features(sdata_blobs)
     _set_feature_metadata(sdata_blobs)
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
 
     assert controller.can_retrain is False
 
@@ -1791,7 +1962,7 @@ def test_classifier_controller_does_not_create_absent_predictions_when_only_one_
         on_table_state_changed=table_state_changes.append,
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
 
     table = sdata_blobs["table"]
@@ -1815,7 +1986,7 @@ def test_classifier_controller_records_the_latest_reason_when_the_scope_is_alrea
     table = sdata_blobs["table"]
     _set_existing_predictions(table)
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
 
     # The summary blocks Train, and the scope's predictions are cleared.
     _set_user_classes(sdata_blobs, {1: 1, 2: 1})
@@ -1848,13 +2019,14 @@ def test_classifier_controller_clears_existing_predictions_without_removing_voca
         index=table.obs.index,
     )
     table.uns[PRED_CLASS_COLORS_KEY] = ["#000000", "#000000"]
+    _record_predictions_as_own(table)
     table_state_changes: list[classifier_module.ClassifierTableStateChange] = []
 
     controller = ClassifierController(
         debounce_interval_ms=0,
         on_table_state_changed=table_state_changes.append,
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
 
     assert table.obs[PRED_CLASS_COLUMN].isna().all()
@@ -1886,7 +2058,7 @@ def test_classifier_controller_validates_feature_matrix_shape(qtbot, monkeypatch
     controller = ClassifierController(
         debounce_interval_ms=0,
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
 
     assert PRED_CLASS_COLUMN not in table.obs
@@ -1918,7 +2090,7 @@ def test_classifier_controller_drops_stale_results(qtbot, monkeypatch, sdata_blo
     controller = ClassifierController(
         debounce_interval_ms=0,
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
     controller.schedule_retrain(immediate=True)
 
@@ -1959,7 +2131,9 @@ def test_classifier_controller_bind_is_passive_until_marked_dirty(qtbot, monkeyp
         on_table_state_changed=table_state_changes.append,
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    context_changed = controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    context_changed = controller.bind(
+        sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN
+    )
 
     assert context_changed is True
     table = sdata_blobs["table"]
@@ -2006,7 +2180,7 @@ def test_classifier_controller_leaves_the_table_alone_when_training_errors(
         on_table_state_changed=table_state_changes.append,
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.schedule_retrain(immediate=True)
 
     qtbot.waitUntil(lambda: controller.status_kind == "error", timeout=5000)
@@ -2038,7 +2212,7 @@ def test_classifier_controller_freeze_for_reload_cancels_pending_debounce(
     controller = ClassifierController(
         debounce_interval_ms=50,
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
 
     controller.schedule_retrain()
     controller.freeze_for_reload()
@@ -2068,7 +2242,7 @@ def test_classifier_controller_shutdown_cancels_pending_debounce(qtbot, monkeypa
         debounce_interval_ms=50,
         on_state_changed=lambda: state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
 
     assert controller.schedule_retrain() is True
     assert controller._debounce_timer.isActive() is True
@@ -2107,7 +2281,7 @@ def test_classifier_controller_shutdown_quits_worker_and_ignores_late_signals(
         on_table_state_changed=lambda _change: table_state_changes.append("changed"),
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller._create_training_worker = fake_create_training_worker  # type: ignore[method-assign]
 
     assert controller.retrain_now() is True
@@ -2155,7 +2329,7 @@ def test_classifier_controller_invalidates_pending_work_for_selected_feature_mat
     worker = _DeferredWorker(result)
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller._create_training_worker = lambda job: worker  # type: ignore[method-assign]
 
     assert controller.schedule_retrain(immediate=True) is True
@@ -2191,7 +2365,7 @@ def test_classifier_controller_reset_after_reload_ignores_late_worker_results(
         debounce_interval_ms=0,
         on_prediction_state_changed=lambda: prediction_state_changes.append("changed"),
     )
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
 
     worker = workers[1]
@@ -2240,7 +2414,7 @@ def test_classifier_controller_reset_after_reload_marks_stale_when_prediction_sc
     )
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.reset_after_reload()
 
     assert controller.is_dirty is True
@@ -2268,6 +2442,7 @@ def test_classifier_controller_reset_after_reload_accepts_multi_region_predictio
         "table_multi",
         "features_1",
         prediction_scope="all",
+        annotation_column=USER_CLASS_COLUMN,
     )
     controller.reset_after_reload()
 
@@ -2306,7 +2481,14 @@ def test_classifier_controller_reset_after_reload_marks_stale_when_the_model_doe
     )
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", training_scope=training_scope)
+    controller.bind(
+        sdata_blobs,
+        "blobs_labels",
+        "table",
+        "features_1",
+        training_scope=training_scope,
+        annotation_column=USER_CLASS_COLUMN,
+    )
     controller.reset_after_reload()
 
     assert controller.is_dirty is True
@@ -2340,18 +2522,18 @@ def test_classifier_controller_reset_after_reload_keeps_an_entry_without_a_model
     table.uns[CLASSIFIER_CONFIG_KEY] = config
 
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.reset_after_reload()
 
     assert controller.is_dirty is True
     assert controller.status_message == expected_status
 
 
-@pytest.mark.parametrize("config", ["never_trained", "headless_wrote_pred_class"])
+@pytest.mark.parametrize("config", ["never_trained", "headless_wrote_the_predictions"])
 def test_classifier_controller_reset_after_reload_asks_to_train_without_a_widget_entry(
     qtbot, sdata_blobs: SpatialData, config: str
 ) -> None:
-    """A reloaded table whose `pred_class` entry the widget did not write shows the untrained state.
+    """A reloaded table whose `user_class_pred` entry the widget did not write shows the untrained state.
 
     Export is unavailable after any reload: `reset_after_reload()` clears the
     model snapshot.
@@ -2361,7 +2543,7 @@ def test_classifier_controller_reset_after_reload_asks_to_train_without_a_widget
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
     table = sdata_blobs["table"]
     controller = ClassifierController(debounce_interval_ms=0)
-    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
     controller.retrain_now()
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 

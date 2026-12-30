@@ -601,6 +601,6 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
     assert app_state.sdata is replacement
     assert "late_features" not in replacement.tables["table"].obsm
     assert "late_annotation" not in replacement.tables["table"].obs
-    assert classifier_module.PRED_CLASS_COLUMN not in replacement.tables["table"].obs
-    assert classifier_module.PRED_CONFIDENCE_COLUMN not in replacement.tables["table"].obs
+    assert "user_class_pred" not in replacement.tables["table"].obs
+    assert "user_class_pred_confidence" not in replacement.tables["table"].obs
     assert "late_features" in read_zarr(backed_sdata_blobs.path).tables["table"].obsm

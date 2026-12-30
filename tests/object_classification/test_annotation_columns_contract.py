@@ -11,11 +11,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from harpy.io import read_zarr
 from matplotlib.colors import to_rgba
+from pytestqt.qtbot import QtBot
 from sklearn.ensemble import RandomForestClassifier
 from spatialdata import SpatialData
 
+import spatiato.widgets.object_classification.controller as controller_module
 from spatiato.core.class_palette import default_categorical_colors
 from spatiato.core.feature_matrix_metadata import register_feature_matrix_metadata
 from spatiato.core.object_classification.annotation import (
@@ -49,6 +52,7 @@ from spatiato.core.spatial_query import (
     summarize_spatial_annotation,
 )
 from spatiato.headless import apply_classifier_from_path
+from spatiato.widgets.object_classification.controller import ClassifierController
 
 TABLE_NAME = "table"
 
@@ -383,8 +387,12 @@ FEATURE_KEY = "features_1"
 REGIONS = ("blobs_labels", "blobs_labels_2")
 
 
+# Few trees: the tests fit many classifiers, and do not need good ones.
+FOREST_PARAMS = {"n_estimators": 3, "random_state": 0, "n_jobs": 1}
+
+
 def _fit(features: np.ndarray, classes: Sequence[str]) -> RandomForestClassifier:
-    return RandomForestClassifier(n_estimators=3, random_state=0, n_jobs=1).fit(features, np.asarray(classes))
+    return RandomForestClassifier(**FOREST_PARAMS).fit(features, np.asarray(classes))
 
 
 def _export_classifier(
@@ -399,7 +407,7 @@ def _export_classifier(
         model_provenance={
             "feature_key": FEATURE_KEY,
             "model_type": "RandomForestClassifier",
-            "rf_params": {"n_estimators": 3, "random_state": 0, "n_jobs": 1},
+            "rf_params": dict(FOREST_PARAMS),
             "training_scope": "all",
             "training_regions": ["blobs_labels"],
             "n_features": estimator.n_features_in_,
@@ -416,16 +424,19 @@ def _export_classifier(
 class _RandomEditsWithClassifiers(_RandomEdits):
     """The same edits and checks, with real classifiers instead of made-up predictions.
 
-    - Train: fit a classifier on the annotated rows, predict one region or
-      all, and export the classifier to a file.
+    - Train: let the widget's controller train on the annotated rows, predict
+      one region or all, and export the classifier to a file.
     - Apply: read a file and apply it to one region or all. The file is one
       that was exported earlier in the sequence, whose classes may have been
       renamed or removed since, or one from another sample.
 
-    The expected predictions come from the classifier itself.
+    The expected predictions come from a classifier that the test fits itself,
+    on the rows the controller should have used.
     """
 
-    def __init__(self, sdata: SpatialData, seed: int, export_dir: Path) -> None:
+    def __init__(self, sdata: SpatialData, seed: int, export_dir: Path, qtbot: QtBot) -> None:
+        self.qtbot = qtbot
+        self.controller = ClassifierController(debounce_interval_ms=0)
         self.export_dir = export_dir
         # The classifiers trained in this sequence, with their files and colors.
         self.exports: list[tuple[Path, RandomForestClassifier, dict[str, str]]] = []
@@ -443,20 +454,52 @@ class _RandomEditsWithClassifiers(_RandomEdits):
         for position, name in enumerate(_row_classes(self.sdata, "cd8")):
             if name is not None and np.isfinite(table.obsm[FEATURE_KEY][position]).all():
                 annotated_rows[position] = name
-        if len(set(annotated_rows.values())) < 2:
-            # The column has one class, and a classifier needs two.
-            return
 
-        estimator = _fit(table.obsm[FEATURE_KEY][list(annotated_rows)], list(annotated_rows.values()))
         regions = self._random_regions()
         self.steps.append(f"train on {annotated_rows}, predicting {regions}")
-        new_predictions = self._expected_predictions(estimator, regions)
         state_before = self._state()
-        column_classes = prediction_classes_from_annotations(table, "cd8")
-        _write_cd8_predictions(self.sdata, column_classes, new_predictions)
-        self._check_trained(state_before, new_predictions)
-        self.exports.append(self._export(estimator, state_before[0]))
+        prediction_colors_before = _class_colors(self.sdata, "cd8_pred")
+        self._train_in_controller(regions)
+        if len(set(annotated_rows.values())) < 2:
+            # The annotated rows have one class, and a classifier needs two.
+            self._check(self.controller.status_kind == "warning", self.controller.status_message)
+            self._check_not_trained(state_before, prediction_colors_before, regions)
+            return
+
+        self._check(self.controller.status_kind == "success", self.controller.status_message)
+        estimator = _fit(table.obsm[FEATURE_KEY][list(annotated_rows)], list(annotated_rows.values()))
+        self._check_trained(state_before, self._expected_predictions(estimator, regions))
+        path = self._new_export_path()
+        self.controller.export_classifier(path)
+        self.exports.append((path, estimator, self._learned_class_colors(estimator, state_before[0])))
         self.n_trained += 1
+
+    def _train_in_controller(self, regions: tuple[str, ...]) -> None:
+        """Train as the widget does, on the annotations of both regions, and wait for the worker."""
+        self.controller.bind(
+            self.sdata,
+            regions[0],
+            TABLE_NAME,
+            FEATURE_KEY,
+            training_scope="all",
+            prediction_scope="all" if regions == REGIONS else "selected_segmentation_only",
+            annotation_column="cd8",
+        )
+        self.controller.retrain_now()
+        self.qtbot.waitUntil(lambda: not self.controller.is_training, timeout=5000)
+
+    def _check_not_trained(
+        self, state_before: _State, prediction_colors_before: Mapping[str, str], regions: Sequence[str]
+    ) -> None:
+        """Check that only the predictions of the regions are gone, and no class or color."""
+        colors, rows, predictions = state_before
+        for position in np.flatnonzero(self.sdata[TABLE_NAME].obs["region"].isin(regions)):
+            predictions[position] = None
+        self._check(self._state() == (colors, rows, predictions), "the wrong rows or annotations changed")
+        self._check(
+            _class_colors(self.sdata, "cd8_pred") == prediction_colors_before,
+            "the predictions changed classes or colors",
+        )
 
     def _apply_exported_classifier(self, classes: list[str]) -> None:
         if self.n_trained > 0 and self.rng.random() < 0.7:
@@ -464,7 +507,11 @@ class _RandomEditsWithClassifiers(_RandomEdits):
             self.n_applied_own += 1
         else:
             features = np.random.default_rng(self.rng.randrange(1000)).normal(size=(20, 2))
-            path, estimator, class_colors = self._export(_fit(features, classes * 10), self._random_colors(classes))
+            path = self._new_export_path()
+            estimator = _fit(features, classes * 10)
+            class_colors = self._learned_class_colors(estimator, self._random_colors(classes))
+            feature_metadata = self.sdata[TABLE_NAME].uns["feature_matrices"][FEATURE_KEY]
+            _export_classifier(path, estimator, class_colors, feature_metadata)
         regions = self._random_regions()
         self.steps.append(f"apply {path.name}, a classifier of {class_colors}, to {regions}")
         new_predictions = self._expected_predictions(estimator, regions)
@@ -473,14 +520,14 @@ class _RandomEditsWithClassifiers(_RandomEdits):
         apply_classifier_from_path(self.sdata, path, table_name=TABLE_NAME, prediction_regions=regions)
         self._check_applied(state_before, prediction_colors_before, class_colors, new_predictions)
 
-    def _export(
+    def _new_export_path(self) -> Path:
+        return self.export_dir / f"{self.steps[0]}, step {len(self.steps)}.joblib"
+
+    def _learned_class_colors(
         self, estimator: RandomForestClassifier, class_colors: Mapping[str, str]
-    ) -> tuple[Path, RandomForestClassifier, dict[str, str]]:
-        """Export to a new file; return it with the classifier, and the color of each class it learned."""
-        path = self.export_dir / f"{self.steps[0]}, step {len(self.steps)}.joblib"
-        feature_metadata = self.sdata[TABLE_NAME].uns["feature_matrices"][FEATURE_KEY]
-        _export_classifier(path, estimator, class_colors, feature_metadata)
-        return path, estimator, {str(name): class_colors[str(name)] for name in estimator.classes_}
+    ) -> dict[str, str]:
+        """Return the color of each class the classifier learned, in its order."""
+        return {str(name): class_colors[str(name)] for name in estimator.classes_}
 
     def _expected_predictions(self, estimator: RandomForestClassifier, regions: Sequence[str]) -> dict[int, str | None]:
         """Ask the classifier for the class of each row of the regions, `None` for a row with a NaN feature."""
@@ -502,8 +549,11 @@ def _use_table_with_two_regions(sdata: SpatialData, features: np.ndarray) -> Non
     register_feature_matrix_metadata(sdata[TABLE_NAME], FEATURE_KEY, feature_columns=("a", "b"), overwrite=True)
 
 
-def test_random_edits_with_classifiers_keep_the_contract(sdata_blobs_multi_region: SpatialData, tmp_path: Path) -> None:
-    """The random edits, with real training, export files and `headless.apply_classifier_from_path(...)`."""
+def test_random_edits_with_classifiers_keep_the_contract(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, sdata_blobs_multi_region: SpatialData, tmp_path: Path
+) -> None:
+    """The random edits, with training and export in `ClassifierController`, and `apply_classifier_from_path(...)`."""
+    monkeypatch.setattr(controller_module, "RANDOM_FOREST_PARAMS", FOREST_PARAMS)
     n_obs = sdata_blobs_multi_region["table_multi"].n_obs
     features = np.random.default_rng(0).normal(size=(n_obs, 2))
     # One row of each region cannot be predicted.
@@ -514,7 +564,7 @@ def test_random_edits_with_classifiers_keep_the_contract(sdata_blobs_multi_regio
     n_trained = 0
     n_applied_own = 0
     for seed in range(N_SEQUENCES_WITH_CLASSIFIERS):
-        edits = _RandomEditsWithClassifiers(sdata_blobs_multi_region, seed, tmp_path)
+        edits = _RandomEditsWithClassifiers(sdata_blobs_multi_region, seed, tmp_path, qtbot)
         for _ in range(N_STEPS_WITH_CLASSIFIERS):
             edits.step()
         n_trained += edits.n_trained

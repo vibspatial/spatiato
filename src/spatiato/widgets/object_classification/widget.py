@@ -10,7 +10,6 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -94,12 +93,14 @@ from spatiato.widgets.object_classification.status_card import (
     build_object_classification_warning_status_card_spec,
 )
 from spatiato.widgets.object_classification.viewer_styling import (
+    COLOR_BY_ANNOTATIONS,
+    COLOR_BY_CONFIDENCE,
     COLOR_BY_OPTIONS,
-    COLOR_BY_PRED_CLASS,
-    COLOR_BY_PRED_CONFIDENCE,
-    COLOR_BY_USER_CLASS,
+    COLOR_BY_PREDICTIONS,
     ClassStateError,
+    ColorBy,
     ViewerStylingController,
+    color_by_column,
 )
 from spatiato.widgets.persistence.controls import TablePersistenceControls
 
@@ -186,6 +187,8 @@ class ObjectClassificationWidget(QWidget):
         self._table_names: list[str] = []
         self._selected_table_name: str | None = None
         self._table_binding_error: str | None = None
+        # The one column this widget annotates, with integer classes.
+        self._annotation_column = USER_CLASS_COLUMN
         self._feature_matrix_keys: list[str] = []
         self._selected_feature_key: str | None = None
         self._selected_training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE
@@ -275,11 +278,11 @@ class ObjectClassificationWidget(QWidget):
         self.prediction_scope_combo.currentIndexChanged.connect(self._on_prediction_scope_changed)
         self.prediction_scope_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
 
-        self.color_by_combo = QComboBox()
+        self.color_by_combo = CompactComboBox()
         self.color_by_combo.setObjectName("color_by_combo")
         for color_by in COLOR_BY_OPTIONS:
-            self.color_by_combo.addItem(color_by, color_by)
-        self.color_by_combo.setCurrentIndex(self.color_by_combo.findData(COLOR_BY_USER_CLASS))
+            self.color_by_combo.addItem(color_by_column(color_by, self._annotation_column), color_by)
+        self.color_by_combo.setCurrentIndex(self.color_by_combo.findData(COLOR_BY_ANNOTATIONS))
         self.color_by_combo.currentIndexChanged.connect(self._on_color_by_changed)
         self.color_by_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
 
@@ -482,7 +485,7 @@ class ObjectClassificationWidget(QWidget):
         return self._annotation_controller.selected_instance_id
 
     @property
-    def selected_color_by(self) -> str:
+    def selected_color_by(self) -> ColorBy:
         """Return the current labels-layer coloring mode."""
         return self._viewer_styling_controller.color_by
 
@@ -910,6 +913,7 @@ class ObjectClassificationWidget(QWidget):
             self.selected_feature_key,
             training_scope=self.selected_training_scope,
             prediction_scope=self.selected_prediction_scope,
+            annotation_column=self._annotation_column,
         )
         if classifier_context_changed and effective_table_name is not None:
             self._classifier_controller.mark_dirty(reason="the feature matrix changed")
@@ -974,7 +978,7 @@ class ObjectClassificationWidget(QWidget):
 
         table = get_table(self.selected_spatialdata, self.selected_table_name)
         try:
-            validate_object_classification_table_state(table)
+            validate_object_classification_table_state(table, self.selected_table_name)
         except ObjectClassificationStateError as error:
             return str(error)
 
@@ -1015,11 +1019,14 @@ class ObjectClassificationWidget(QWidget):
           changed in a way that invalidates them
         - re-applies layer styling and refreshes the user-facing status cards
 
-        Downstream styling never mutates class columns or palettes. A missing
-        or invalid ``user_class_colors`` palette receives a read-only display
-        fallback. Prediction colors are derived read-only from the resolved
-        user palette and class-id defaults. Invalid class-column structure is
-        surfaced through the widget's table-binding status card.
+        Coloring the labels only reads the table. The annotations and the
+        predictions each have their own stored colors, such as
+        ``uns["user_class_colors"]``. What happens when something is wrong::
+
+            the stored colors are missing,    each class is shown in a default color;
+            or do not fit the classes         the table keeps what it has
+            the column itself is invalid,     the table is refused, the status card
+            such as not categorical           says why, and the labels are neutral
         """
         self._table_binding_error = self._validate_selected_table_binding()
         effective_table_name = None if self._table_binding_error is not None else self.selected_table_name
@@ -1037,6 +1044,7 @@ class ObjectClassificationWidget(QWidget):
             self.selected_feature_key,
             training_scope=self.selected_training_scope,
             prediction_scope=self.selected_prediction_scope,
+            annotation_column=self._annotation_column,
         )
         if classifier_dirty_reason is not None and classifier_context_changed and effective_table_name is not None:
             self._classifier_controller.mark_dirty(reason=classifier_dirty_reason)
@@ -1045,6 +1053,7 @@ class ObjectClassificationWidget(QWidget):
             self.selected_segmentation_name,
             effective_table_name,
             self.selected_coordinate_system,
+            annotation_column=self._annotation_column,
         )
         self.persistence_controls.bind(
             self.selected_spatialdata,
@@ -1339,6 +1348,7 @@ class ObjectClassificationWidget(QWidget):
     def _update_color_by_controls(self) -> None:
         has_table = self.selected_table_name is not None and self._table_binding_error is None
         self.color_by_combo.setEnabled(has_table)
+        column = color_by_column(self.selected_color_by, self._annotation_column)
 
         if not has_table:
             tooltip = (
@@ -1346,14 +1356,10 @@ class ObjectClassificationWidget(QWidget):
                 if self._table_binding_error is not None
                 else "Choose an annotation table before changing the labels-layer coloring mode."
             )
-        elif self.selected_color_by == COLOR_BY_USER_CLASS:
-            tooltip = 'Color the labels layer by "user_class".'
-        elif self.selected_color_by == COLOR_BY_PRED_CLASS:
-            tooltip = 'Color the labels layer by "pred_class" using the stable user-class palette.'
-        elif self.selected_color_by == COLOR_BY_PRED_CONFIDENCE:
-            tooltip = f'Color the labels layer by continuous "{COLOR_BY_PRED_CONFIDENCE}" values.'
+        elif self.selected_color_by == COLOR_BY_CONFIDENCE:
+            tooltip = f'Color the labels layer by continuous "{column}" values.'
         else:
-            tooltip = "Choose how to color the labels layer."
+            tooltip = f'Color the labels layer by "{column}".'
 
         self._set_tooltip(self.color_by_combo, tooltip)
 
@@ -1606,7 +1612,7 @@ class ObjectClassificationWidget(QWidget):
         - other modes or unsafe layer state: perform a full refresh
         """
         color_by = self._viewer_styling_controller.color_by
-        if color_by == COLOR_BY_USER_CLASS:
+        if color_by == COLOR_BY_ANNOTATIONS:
             try:
                 row_scoped_refresh_applied = self._viewer_styling_controller.refresh_user_class_colormap_and_feature(
                     change
@@ -1628,7 +1634,7 @@ class ObjectClassificationWidget(QWidget):
             self._refresh_layer_styling()
             return
 
-        if color_by in (COLOR_BY_PRED_CLASS, COLOR_BY_PRED_CONFIDENCE):
+        if color_by in (COLOR_BY_PREDICTIONS, COLOR_BY_CONFIDENCE):
             # Prediction color modes do not color by `user_class`; keep the
             # edited `user_class` value current in layer features only.
             feature_refresh_applied = self._viewer_styling_controller.refresh_user_class_feature_only(change)

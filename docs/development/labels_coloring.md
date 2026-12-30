@@ -55,7 +55,7 @@ and hover/feature lookup on the layer.
 | Styled layer colored by a categorical, boolean, 0/1 integer or string column; the primary layer in Spatial Query with an annotation column | `CompactLabelColormap`, categorical |
 | Styled layer colored by another numeric column | `CompactLabelColormap`, continuous (252 bins) |
 | Styled layer colored by a `var` | `CompactLabelColormap`, continuous (252 bins; 251 plus a transparent zero row for non-negative values) |
-| Primary layer in Object Classification, Color by `user_class` or `pred_class` | `CompactLabelColormap`, categorical, from the class palette in `uns` |
+| Primary layer in Object Classification, Color by the annotations (`user_class`) or their predictions (`user_class_pred`) | `CompactLabelColormap`, categorical, from the colors stored with that column in `uns` |
 | Primary layer in Object Classification, Color by confidence | `CompactLabelColormap`, continuous, range 0 to 1 |
 | Primary layer in Spatial Query without an annotation column; in Object Classification when the table is rejected | `NeutralLabelColormap`: every object in one neutral color |
 
@@ -340,7 +340,7 @@ itself. The widget emits one when the color lookup texture changed:
 | A class that has no color row yet | A row is added: colormap event | Colormap event |
 
 If the clicked object's feature row cannot be matched, the widget falls back
-to a full styling refresh. With Color by `pred_class` or confidence, an
+to a full styling refresh. With Color by predictions or confidence, an
 annotation only updates the layer's features; colors are repainted when the
 classifier writes new predictions.
 
@@ -405,9 +405,9 @@ click.
 - Adapter: `ensure_styled_labels_loaded` and `_build_labels_layer` in
   [`src/spatiato/viewer/adapter.py`](../../src/spatiato/viewer/adapter.py).
 - Object Classification: `ViewerStylingController` (`refresh_layer_colors`,
-  `refresh_user_class_colormap_and_feature`,
-  `refresh_user_class_feature_only`) and `_colors_labels_by_label_id_on_gpu`
-  in
+  `_get_class_color_lookup`, `refresh_user_class_colormap_and_feature`,
+  `refresh_user_class_feature_only`), `color_by_column` and
+  `_colors_labels_by_label_id_on_gpu` in
   [`src/spatiato/widgets/object_classification/viewer_styling.py`](../../src/spatiato/widgets/object_classification/viewer_styling.py);
   `_refresh_after_user_class_annotation` and `_refresh_layer_styling` in
   [`src/spatiato/widgets/object_classification/widget.py`](../../src/spatiato/widgets/object_classification/widget.py).

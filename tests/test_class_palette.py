@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from spatiato.core.class_palette import (
@@ -11,6 +12,8 @@ from spatiato.core.class_palette import (
     default_labeled_class_color,
     extend_categorical_palette,
     next_unused_default_color,
+    read_class_values,
+    read_classes,
     resolve_table_categorical_palette,
     validate_categorical_palette_source,
 )
@@ -20,6 +23,48 @@ def test_godsnot_palette_is_explicit_and_excludes_black() -> None:
     assert len(GODSNOT_102) == 102
     assert GODSNOT_102[0] == "#FFFF00"
     assert "#000000" not in GODSNOT_102
+
+
+@pytest.mark.parametrize(
+    ("values", "classes", "dtype"),
+    [
+        (["other", None, "CD8+"], ["other", "unsure", "CD8+"], "string"),
+        ([2, None, 1], [2, 7, 1], "Int64"),
+        ([None, None, None], [], "Int64"),
+        # Names without any row, still names.
+        ([None, None, None], ["CD8+"], "string"),
+    ],
+    ids=["names", "integers", "no_classes", "no_rows_with_a_class"],
+)
+def test_class_columns_are_read_with_their_classes_in_order(
+    values: list[object], classes: list[object], dtype: str
+) -> None:
+    column = pd.Series(pd.Categorical(values, categories=classes))
+
+    assert read_classes(column, column_name="cd8") == classes
+    row_classes = read_class_values(column, column_name="cd8")
+
+    assert row_classes.dtype == dtype
+    assert [None if pd.isna(value) else value for value in row_classes] == values
+
+
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        (pd.Series(["CD8+", "other"]), "`cd8` must use a categorical dtype"),
+        (pd.Series([1, 2]), "`cd8` must use a categorical dtype"),
+        (pd.Series(pd.Categorical(["CD8+", 1])), "must be all names, or all positive integers"),
+        (pd.Series(pd.Categorical([0, 1])), "must be all names, or all positive integers"),
+        (pd.Series(pd.Categorical([True, False])), "must be all names, or all positive integers"),
+        (pd.Series(pd.Categorical([1.5, 2.0])), "must be all names, or all positive integers"),
+    ],
+    ids=["strings", "integers", "mixed", "zero", "booleans", "floats"],
+)
+def test_other_columns_are_refused_as_class_columns(column: pd.Series, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        read_classes(column, column_name="cd8")
+    with pytest.raises(ValueError, match=message):
+        read_class_values(column, column_name="cd8")
 
 
 def test_default_class_colors_are_stable_for_shared_class_ids() -> None:

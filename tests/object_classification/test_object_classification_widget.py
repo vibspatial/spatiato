@@ -52,6 +52,7 @@ from spatiato.core.object_classification.classifier_export import (
     DEFAULT_CLASSIFIER_EXPORT_SUFFIX,
     read_classifier_export_bundle,
 )
+from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import SpatialDataLabelsOption
 from spatiato.viewer.labels_colormap import CompactLabelColormap
@@ -61,17 +62,16 @@ from spatiato.widgets.common.scroll_area import _ScrollBarSpaceReserver
 from spatiato.widgets.common.status_card import STATUS_CARD_PALETTE
 from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET, MAIN_ACTION_BUTTON_STYLESHEET
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH
-from spatiato.widgets.object_classification.controller import (
-    CLASSIFIER_CONFIG_KEY,
-    PRED_CLASS_COLORS_KEY,
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
 from spatiato.widgets.object_classification.widget import (
     ObjectClassificationWidget,
 )
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
+
+# The prediction columns of `user_class`.
+PRED_CLASS_COLUMN = "user_class_pred"
+PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
+PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
 
 
 def _feature_table_event(
@@ -252,68 +252,6 @@ def _set_feature_metadata(
     }
 
 
-def test_get_user_class_values_returns_unlabeled_for_missing_column() -> None:
-    obs = pd.DataFrame(index=range(3))
-
-    values = classifier_module._get_user_class_values(obs)
-
-    assert values.isna().all()
-    assert str(values.dtype) == "Int64"
-
-
-def test_get_user_class_values_uses_integer_dtype_fast_path() -> None:
-    obs = pd.DataFrame({USER_CLASS_COLUMN: pd.Series([1, 2, 5], dtype=np.int64)})
-
-    values = classifier_module._get_user_class_values(obs)
-
-    assert values.tolist() == [1, 2, 5]
-
-
-def test_get_user_class_values_uses_nullable_integer_dtype_fast_path() -> None:
-    obs = pd.DataFrame({USER_CLASS_COLUMN: pd.Series([1, pd.NA, 3], dtype="Int64")})
-
-    values = classifier_module._get_user_class_values(obs)
-
-    assert values.tolist() == [1, pd.NA, 3]
-
-
-def test_get_user_class_values_uses_categorical_integer_fast_path() -> None:
-    obs = pd.DataFrame(
-        {
-            USER_CLASS_COLUMN: pd.Categorical(
-                [pd.NA, 2, 1],
-                categories=[1, 2],
-            )
-        }
-    )
-
-    values = classifier_module._get_user_class_values(obs)
-
-    assert values.tolist() == [pd.NA, 2, 1]
-
-
-def test_get_user_class_values_preserves_missing_categorical_values() -> None:
-    obs = pd.DataFrame(
-        {
-            USER_CLASS_COLUMN: pd.Categorical(
-                [1, None, 2],
-                categories=[1, 2],
-            )
-        }
-    )
-
-    values = classifier_module._get_user_class_values(obs)
-
-    assert values.tolist() == [1, pd.NA, 2]
-
-
-def test_get_user_class_values_rejects_string_class_values() -> None:
-    obs = pd.DataFrame({USER_CLASS_COLUMN: pd.Series(["1", "bad", None, "3"], dtype="object")})
-
-    with pytest.raises(ValueError, match="positive integer"):
-        classifier_module._get_user_class_values(obs)
-
-
 def _patch_coordinate_system_names(monkeypatch, coordinate_systems: list[str]) -> None:
     monkeypatch.setattr(
         widget_module,
@@ -413,7 +351,7 @@ def test_widget_can_be_instantiated(qtbot) -> None:
     assert widget.selected_training_scope == classifier_module.DEFAULT_TRAINING_SCOPE
     assert widget.selected_prediction_scope == classifier_module.DEFAULT_PREDICTION_SCOPE
     assert widget.selected_coordinate_system is None
-    assert widget.selected_color_by == "user_class"
+    assert widget.selected_color_by == "annotations"
     assert widget.auto_train_checkbox.objectName() == "auto_train_checkbox"
     assert widget.findChild(QCheckBox, "auto_train_checkbox") is widget.auto_train_checkbox
     assert widget.auto_train_checkbox.text() == "Auto-train classifier"
@@ -532,14 +470,14 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     assert widget.color_by_combo.count() == 3
     assert [widget.color_by_combo.itemText(index) for index in range(widget.color_by_combo.count())] == [
         "user_class",
-        "pred_class",
-        "pred_class_confidence",
+        "user_class_pred",
+        "user_class_pred_confidence",
     ]
     assert widget.selected_segmentation_name is None
     assert widget.selected_spatialdata is sdata_blobs
     assert widget.selected_table_name is None
     assert widget.selected_feature_key is None
-    assert widget.selected_color_by == "user_class"
+    assert widget.selected_color_by == "annotations"
     assert widget.selected_table_metadata is None
     assert "adata" not in layer.metadata
     assert widget.selected_instance_id is None
@@ -895,6 +833,24 @@ def test_widget_surfaces_invalid_table_binding_for_duplicate_instance_ids(qtbot,
     assert not widget.persistence_controls.reload_button.isEnabled()
 
 
+def test_widget_rejects_a_table_whose_prediction_column_is_the_users_own(qtbot, sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(["mine"] * table.n_obs)
+    previous_obs = table.obs.copy(deep=True)
+    viewer = DummyViewer(layers=[make_blobs_labels_layer(sdata_blobs)])
+
+    widget = ObjectClassificationWidget(viewer)
+    qtbot.addWidget(widget)
+    select_segmentation(widget)
+
+    assert "Table Binding Invalid" in widget.selection_status.text()
+    assert "no classifier of `user_class` wrote" in widget._table_binding_error
+    assert widget._classifier_controller._selected_table_name is None
+    assert not widget.apply_class_button.isEnabled()
+    assert not widget.retrain_button.isEnabled()
+    pd.testing.assert_frame_equal(table.obs, previous_obs)
+
+
 def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_neutrally(
     qtbot,
     sdata_blobs: SpatialData,
@@ -1045,8 +1001,9 @@ def test_widget_updates_selected_feature_key_when_feature_matrix_changes(qtbot, 
         *,
         training_scope=classifier_module.DEFAULT_TRAINING_SCOPE,
         prediction_scope=classifier_module.DEFAULT_PREDICTION_SCOPE,
+        annotation_column,
     ) -> bool:
-        del sdata, labels_name, table_name, feature_key
+        del sdata, labels_name, table_name, feature_key, annotation_column
         bind_calls.append((training_scope, prediction_scope))
         return True
 
@@ -1394,8 +1351,9 @@ def test_widget_marks_classifier_dirty_when_training_scope_changes(
         *,
         training_scope=classifier_module.DEFAULT_TRAINING_SCOPE,
         prediction_scope=classifier_module.DEFAULT_PREDICTION_SCOPE,
+        annotation_column,
     ) -> bool:
-        del sdata, labels_name, table_name, feature_key
+        del sdata, labels_name, table_name, feature_key, annotation_column
         bind_calls.append((training_scope, prediction_scope))
         return True
 
@@ -1433,8 +1391,9 @@ def test_widget_marks_classifier_dirty_when_prediction_scope_changes(
         *,
         training_scope=classifier_module.DEFAULT_TRAINING_SCOPE,
         prediction_scope=classifier_module.DEFAULT_PREDICTION_SCOPE,
+        annotation_column,
     ) -> bool:
-        del sdata, labels_name, table_name, feature_key
+        del sdata, labels_name, table_name, feature_key, annotation_column
         bind_calls.append((training_scope, prediction_scope))
         return True
 
@@ -2115,7 +2074,7 @@ def test_widget_updates_color_by_mode_when_selection_changes(qtbot, sdata_blobs:
 
     widget.color_by_combo.setCurrentIndex(1)
 
-    assert widget.selected_color_by == "pred_class"
+    assert widget.selected_color_by == "predictions"
 
 
 def test_widget_tracks_picked_instance_id_from_labels_layer(qtbot, sdata_blobs: SpatialData) -> None:
@@ -2683,8 +2642,8 @@ def test_widget_user_class_annotation_updates_feature_only_in_prediction_color_m
         assert [(call.instance_id, call.class_id) for call in feature_refresh_calls] == [(5, 4)]
         assert full_refresh_calls == []
 
-    run_annotation_in_color_mode("pred_class")
-    run_annotation_in_color_mode("pred_class_confidence")
+    run_annotation_in_color_mode("predictions")
+    run_annotation_in_color_mode("confidence")
 
 
 def test_widget_user_class_annotation_falls_back_to_full_refresh_when_prediction_feature_refresh_fails(
@@ -2697,7 +2656,7 @@ def test_widget_user_class_annotation_falls_back_to_full_refresh_when_prediction
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("pred_class"))
+    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("predictions"))
     feature_refresh_calls = []
     full_refresh_calls = []
 
@@ -2732,7 +2691,7 @@ def test_widget_auto_train_prediction_color_mode_keeps_immediate_refresh_feature
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("pred_class"))
+    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("predictions"))
     schedule_calls: list[str] = []
     feature_refresh_calls = []
     full_refresh_calls: list[str] = []
@@ -3300,6 +3259,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
             "source": "widget",
             "pred_class_column": PRED_CLASS_COLUMN,
             "pred_confidence_column": PRED_CONFIDENCE_COLUMN,
+            "annotation_column": USER_CLASS_COLUMN,
             "feature_key": "features_1",
             "prediction_regions": ["blobs_labels"],
             "prediction_timestamp": "2026-04-13T09:00:00+00:00",
@@ -3549,7 +3509,7 @@ def test_widget_colors_predictions_using_pred_class_palette_in_pred_class_mode(q
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert not np.allclose(layer.colormap.map(1), layer.colormap.map(5))
 
-    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("pred_class"))
+    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("predictions"))
 
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert np.allclose(layer.colormap.map(1), layer.colormap.map(5))
@@ -3571,6 +3531,7 @@ def test_widget_colors_confidence_continuously_in_pred_confidence_mode(qtbot, sd
         index=table.obs.index,
         dtype="float64",
     )
+    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": USER_CLASS_COLUMN}}
 
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3578,7 +3539,7 @@ def test_widget_colors_confidence_continuously_in_pred_confidence_mode(qtbot, sd
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("pred_class_confidence"))
+    widget.color_by_combo.setCurrentIndex(widget.color_by_combo.findData("confidence"))
 
     assert isinstance(layer.colormap, DirectLabelColormap)
     assert not np.allclose(layer.colormap.color_dict[1], layer.colormap.color_dict[24])
@@ -3593,6 +3554,7 @@ def test_widget_exposes_label_metadata_in_napari_status_bar(qtbot, sdata_blobs: 
     table.obs.loc[mask, USER_CLASS_COLUMN] = 4
     table.obs.loc[mask, PRED_CLASS_COLUMN] = 2
     table.obs.loc[mask, PRED_CONFIDENCE_COLUMN] = 0.95
+    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": USER_CLASS_COLUMN}}
 
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3605,8 +3567,8 @@ def test_widget_exposes_label_metadata_in_napari_status_bar(qtbot, sdata_blobs: 
 
     assert "instance_id: 5" in status["value"]
     assert "user_class: 4" in status["value"]
-    assert "pred_class: 2" in status["value"]
-    assert "pred_class_confidence: 0.95" in status["value"]
+    assert "user_class_pred: 2" in status["value"]
+    assert "user_class_pred_confidence: 0.95" in status["value"]
 
 
 def test_widget_retrain_button_triggers_manual_retraining(qtbot, monkeypatch, sdata_blobs: SpatialData) -> None:

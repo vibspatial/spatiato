@@ -14,7 +14,7 @@ from qtpy.QtCore import QObject, QTimer
 from sklearn.ensemble import RandomForestClassifier
 
 import spatiato.core.object_classification.classifier as _classifier_core
-from spatiato.core.class_palette import normalize_class_values
+from spatiato.core.class_palette import read_class_values
 from spatiato.core.feature_matrix_metadata import (
     CUSTOM_OBSM_SOURCE_KIND,
     FeatureMatrixMetadataState,
@@ -23,8 +23,8 @@ from spatiato.core.feature_matrix_metadata import (
     normalize_feature_columns,
     normalize_feature_matrix_source_kind,
 )
-from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier import (
+    ObjectClassificationStateError,
     PredictionClasses,
     PredictionStateChange,
     ScopePredictions,
@@ -38,13 +38,20 @@ from spatiato.core.object_classification.classifier import (
     get_classifier_config_entry,
     prediction_classes_from_annotations,
     store_classifier_config_entry,
+    validate_own_prediction_columns,
     write_classifier_predictions,
 )
 from spatiato.core.object_classification.classifier_export import (
     ClassifierExportBundle,
     ClassifierModelSnapshot,
+    ClassLabel,
     build_classifier_export_bundle,
     write_classifier_export_bundle,
+)
+from spatiato.core.object_classification.columns import (
+    CLASSIFIER_CONFIG_KEY,
+    prediction_column,
+    prediction_confidence_column,
 )
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import SpatialDataTableMetadata, get_table, get_table_metadata
@@ -67,10 +74,6 @@ thread_worker = _resolve_thread_worker()
 
 BoolArray = _classifier_core.BoolArray
 TableRowPositions = _classifier_core.TableRowPositions
-PRED_CLASS_COLUMN = _classifier_core.PRED_CLASS_COLUMN
-PRED_CLASS_COLORS_KEY = _classifier_core.PRED_CLASS_COLORS_KEY
-PRED_CONFIDENCE_COLUMN = _classifier_core.PRED_CONFIDENCE_COLUMN
-CLASSIFIER_CONFIG_KEY = _classifier_core.CLASSIFIER_CONFIG_KEY
 
 DEFAULT_RETRAIN_DEBOUNCE_MS = 300
 MIN_LABELED_SAMPLES = 2
@@ -175,7 +178,7 @@ class ClassifierPreparationSummary:
     training_scope: ResolvedClassifierScope
     prediction_scope: ResolvedClassifierScope
     labeled_count: int
-    class_labels: tuple[int, ...]
+    class_labels: tuple[ClassLabel, ...]
     n_features: int | None
     training_blocker_reason: str | None = None
     training_blocker_kind: ClassifierTrainingBlockerKind | None = None
@@ -222,14 +225,14 @@ class ClassifierWorkerInput:
 
     The two sets of positions differ in kind: for training only the labeled
     rows of the scope, for prediction every row of the scope. For example,
-    training and prediction both use one region, and row 1 has a missing
-    feature value::
+    training and prediction both use one region of the annotation column
+    `cd8`, and row 1 has a missing feature value::
 
-        row  user_class  features        training                prediction
-        0    1           fine            used                    predicted
-        1    2           missing value   labeled, but skipped    skipped
-        2    -           fine            not labeled, not used   predicted
-        3    2           fine            used                    predicted
+        row  cd8     features        training                prediction
+        0    CD8+    fine            used                    predicted
+        1    other   missing value   labeled, but skipped    skipped
+        2    -       fine            not labeled, not used   predicted
+        3    other   fine            used                    predicted
 
         training scope, every row     0, 1, 2, 3
         labeled_training_positions    0, 1, 3
@@ -251,7 +254,8 @@ class ClassifierWorkerInput:
         including rows without finite features: the worker reads them and
         skips those.
     train_labels
-        `user_class` of each row, aligned with `labeled_training_positions`.
+        Class of each row in the annotation column, aligned with
+        `labeled_training_positions`: names, or integers.
     train_row_regions
         Region of each row, aligned with `labeled_training_positions` (rows
         without finite features included), so the worker can name a labels
@@ -316,6 +320,7 @@ class ClassifierWorkerInput:
         summary: ClassifierPreparationSummary,
         table: AnnData,
         *,
+        annotation_column: str,
         feature_key: str,
         region_key: str,
     ) -> ClassifierWorkerInput:
@@ -327,9 +332,10 @@ class ClassifierWorkerInput:
         itself, and `labeled_training_positions` are the labeled rows of the
         training scope, with their labels.
         """
-        user_class_values = _get_user_class_values(table.obs)
-        training_user_class_values = user_class_values.iloc[summary.training_scope.table_row_positions]
-        labeled_mask = training_user_class_values.notna().to_numpy()
+        class_values = _get_annotation_class_values(table.obs, annotation_column)
+        training_class_values = class_values.iloc[summary.training_scope.table_row_positions]
+        labeled_mask = training_class_values.notna().to_numpy()
+        label_dtype = np.int64 if pd.api.types.is_integer_dtype(class_values.dtype) else object
         labeled_training_positions = summary.training_scope.table_row_positions[labeled_mask]
         prediction_scope_positions = summary.prediction_scope.table_row_positions
         row_regions = np.asarray(table.obs[region_key].to_numpy(), dtype=object)
@@ -337,7 +343,7 @@ class ClassifierWorkerInput:
             feature_key=feature_key,
             feature_matrix=table.obsm[feature_key],
             labeled_training_positions=labeled_training_positions,
-            train_labels=training_user_class_values.iloc[labeled_mask].to_numpy(dtype=np.int64),
+            train_labels=training_class_values.iloc[labeled_mask].to_numpy(dtype=label_dtype),
             train_row_regions=row_regions[labeled_training_positions],
             prediction_scope_positions=prediction_scope_positions,
             prediction_row_regions=row_regions[prediction_scope_positions],
@@ -359,6 +365,9 @@ class ClassifierJob:
         Key of the feature matrix in `table.obsm`.
     table_name
         Table the job reads, and writes its predictions to.
+    annotation_column
+        The column of that table the job learns from. Its predictions go to
+        `prediction_column(annotation_column)`.
     summary
         The summary the job was launched from: the scopes, and the labeled
         count and classes before any row is skipped.
@@ -371,8 +380,13 @@ class ClassifierJob:
     job_id: int
     feature_key: str
     table_name: str
+    annotation_column: str
     summary: ClassifierPreparationSummary
     worker_input: ClassifierWorkerInput | None = None
+
+    @property
+    def pred_class_column(self) -> str:
+        return prediction_column(self.annotation_column)
 
     @property
     def training_scope(self) -> ResolvedClassifierScope:
@@ -426,7 +440,7 @@ class ClassifierTrainingResult:
     predicted_classes: np.ndarray
     predicted_confidences: np.ndarray
     n_training_labels: int
-    class_labels_seen: tuple[int, ...]
+    class_labels_seen: tuple[ClassLabel, ...]
     n_skipped_labeled_rows: int = 0
     n_skipped_prediction_rows: int = 0
     prediction_regions_without_features: tuple[str, ...] = ()
@@ -470,7 +484,7 @@ def _fit_classifier_job(worker_input: ClassifierWorkerInput) -> ClassifierWorker
     )
     train_labels = worker_input.train_labels[train_finite]
     n_training_labels = int(train_finite.sum())
-    class_labels_seen = tuple(sorted(int(value) for value in np.unique(train_labels)))
+    class_labels_seen = tuple(np.unique(train_labels).tolist())
 
     # The summary counted every labeled row; check again with the rows used.
     training_reason = _training_rows_ineligible_reason(worker_input, n_training_labels, class_labels_seen, train_finite)
@@ -526,7 +540,7 @@ def _regions_without_features_note(regions: tuple[str, ...]) -> str:
 def _training_rows_ineligible_reason(
     worker_input: ClassifierWorkerInput,
     n_training_labels: int,
-    class_labels_seen: tuple[int, ...],
+    class_labels_seen: tuple[ClassLabel, ...],
     train_finite: BoolArray,
 ) -> str | None:
     """Return why the labeled rows with finite features cannot train a classifier, or `None`."""
@@ -592,6 +606,8 @@ class ClassifierController:
         self._selected_spatialdata: SpatialData | None = None
         self._selected_labels_name: str | None = None
         self._selected_table_name: str | None = None
+        # `None` only before the first `bind(...)`.
+        self._selected_annotation_column: str | None = None
         self._selected_feature_key: str | None = None
         self._selected_training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE
         self._selected_prediction_scope: ClassifierScopeMode = DEFAULT_PREDICTION_SCOPE
@@ -671,8 +687,16 @@ class ClassifierController:
         feature_key: str | None,
         training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE,
         prediction_scope: ClassifierScopeMode = DEFAULT_PREDICTION_SCOPE,
+        *,
+        annotation_column: str,
     ) -> bool:
         """Bind the controller to the currently selected SpatialData inputs.
+
+        The classifier learns from `annotation_column`, a categorical column
+        whose classes are names or positive integers; the table does not need
+        to have it yet. Its predictions go to the columns derived from that
+        name (`prediction_column(...)`). Binding another column drops the
+        model, as binding another table does.
 
         Binding is read-only with respect to prediction state. Existing
         prediction columns are validated by the widget's table-state boundary,
@@ -692,6 +716,7 @@ class ClassifierController:
             sdata is not self._selected_spatialdata
             or labels_name != self._selected_labels_name
             or table_name != self._selected_table_name
+            or annotation_column != self._selected_annotation_column
             or feature_key != self._selected_feature_key
             or normalized_training_scope != self._selected_training_scope
             or normalized_prediction_scope != self._selected_prediction_scope
@@ -700,6 +725,7 @@ class ClassifierController:
         self._selected_spatialdata = sdata
         self._selected_labels_name = labels_name
         self._selected_table_name = table_name
+        self._selected_annotation_column = annotation_column
         self._selected_feature_key = feature_key
         self._selected_training_scope = normalized_training_scope
         self._selected_prediction_scope = normalized_prediction_scope
@@ -889,11 +915,7 @@ class ClassifierController:
             if summary.training_blocker_kind == "metadata":
                 self._set_status(f"Classifier: {summary.training_blocker_reason}", kind="warning")
                 return
-            self._apply_ineligible_state(
-                feature_key=job.feature_key,
-                summary=summary,
-                reason=summary.training_blocker_reason,
-            )
+            self._apply_ineligible_state(job, reason=summary.training_blocker_reason)
             return
 
         worker = self._create_training_worker(job)
@@ -920,7 +942,14 @@ class ClassifierController:
     def _prepare_classifier_summary(self) -> ClassifierPreparationSummary | None:
         table = self._get_bound_table()
         metadata = self._selected_table_metadata
-        if table is None or metadata is None or self._selected_labels_name is None or self._selected_table_name is None:
+        annotation_column = self._selected_annotation_column
+        if (
+            table is None
+            or metadata is None
+            or annotation_column is None
+            or self._selected_labels_name is None
+            or self._selected_table_name is None
+        ):
             return None
 
         scopes = self._resolve_classifier_scopes(table, metadata)
@@ -1004,14 +1033,13 @@ class ClassifierController:
                 training_blocker_kind="data",
             )
 
-        user_class_values = _get_user_class_values(table.obs)
-        training_user_class_values = user_class_values.iloc[training_scope.table_row_positions]
-        labeled_mask = training_user_class_values.notna().to_numpy()
-        class_labels = tuple(sorted(int(value) for value in training_user_class_values.iloc[labeled_mask].unique()))
+        class_values = _get_annotation_class_values(table.obs, annotation_column)
+        labeled_class_values = class_values.iloc[training_scope.table_row_positions].dropna()
+        class_labels = tuple(sorted(labeled_class_values.unique().tolist()))
         summary = ClassifierPreparationSummary(
             training_scope=training_scope,
             prediction_scope=prediction_scope,
-            labeled_count=int(labeled_mask.sum()),
+            labeled_count=len(labeled_class_values),
             class_labels=class_labels,
             n_features=n_features,
         )
@@ -1054,7 +1082,13 @@ class ClassifierController:
 
     def _prepare_classifier_job(self, job_id: int) -> ClassifierJob | None:
         table = self._get_bound_table()
-        if table is None or self._selected_labels_name is None or self._selected_table_name is None:
+        annotation_column = self._selected_annotation_column
+        if (
+            table is None
+            or annotation_column is None
+            or self._selected_labels_name is None
+            or self._selected_table_name is None
+        ):
             self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
             return None
 
@@ -1068,6 +1102,7 @@ class ClassifierController:
             job_id=job_id,
             feature_key=feature_key,
             table_name=self._selected_table_name,
+            annotation_column=annotation_column,
             summary=summary,
         )
         if not summary.eligible or self._selected_feature_key is None or self._selected_table_metadata is None:
@@ -1078,58 +1113,63 @@ class ClassifierController:
         worker_input = ClassifierWorkerInput.from_summary(
             summary,
             table,
+            annotation_column=annotation_column,
             feature_key=feature_key,
             region_key=self._selected_table_metadata.region_key,
         )
         return replace(job, worker_input=worker_input)
 
-    def _apply_ineligible_state(
-        self,
-        *,
-        feature_key: str,
-        summary: ClassifierPreparationSummary,
-        reason: str,
-    ) -> None:
+    def _apply_ineligible_state(self, job: ClassifierJob, *, reason: str) -> None:
         """Clear the scope's predictions and record why the classifier is not trained.
 
-        `summary` gives the scopes. `reason` comes from the summary when it
-        blocks Train before a job, or from a worker that found too few usable
-        rows (`ClassifierIneligibleResult`). The reason is recorded in the
-        `pred_class` entry only when that column exists.
+        `reason` comes from the job's summary when it blocks Train before the
+        worker starts, or from a worker that found too few usable rows
+        (`ClassifierIneligibleResult`). It is recorded in the entry of the
+        prediction column only when that column exists.
         """
         table = self._get_bound_table()
         if table is None:
             self._set_status(f"Classifier: {reason}", kind="warning")
             return
+        if not self._can_write_predictions(table, job):
+            return
 
-        prediction_state_change = self._clear_predictions_for_prediction_regions(
-            table,
-            summary.prediction_scope.regions,
-        )
+        prediction_state_change = self._clear_predictions_of_job(table, job)
         self._clear_model_snapshot("the latest classifier inputs are not trainable")
 
-        # `_clear_predictions_for_prediction_regions(...)` above only empties
-        # existing prediction columns; it never creates them. So when
-        # `pred_class` does not exist, nothing was written, and there is no
-        # column for a `classifier_config` entry to describe: skip the entry
-        # and the table event.
-        if PRED_CLASS_COLUMN in table.obs:
+        # `_clear_predictions_of_job(...)` above only empties existing
+        # prediction columns; it never creates them. So when the prediction
+        # column does not exist, nothing was written, and there is no column
+        # for a `classifier_config` entry to describe: skip the entry and the
+        # table event.
+        if job.pred_class_column in table.obs:
             store_classifier_config_entry(
                 table,
                 _build_widget_config_entry(
-                    feature_key=feature_key,
-                    summary=summary,
+                    job,
                     prediction_timestamp=datetime.now(UTC).isoformat(),
                     reason=reason,
                     model_provenance=None,
                 ),
             )
-            self._notify_prediction_table_state_changed(
-                summary.prediction_scope.regions,
-                prediction_state_change,
-            )
+            self._notify_prediction_table_state_changed(job, prediction_state_change)
         self._is_dirty = True
         self._set_status(f"Classifier: {reason}", kind="warning")
+
+    def _can_write_predictions(self, table: AnnData, job: ClassifierJob) -> bool:
+        """Return whether the job may write its prediction columns; if not, the status says why.
+
+        The widget checks this too when it binds the table, but the table can
+        have changed since: a column of the user's own is never written over.
+        """
+        try:
+            validate_own_prediction_columns(table, job.table_name, job.annotation_column)
+        except ObjectClassificationStateError as error:
+            self._is_dirty = True
+            self._clear_model_snapshot("its predictions could not be written")
+            self._set_status(f"Classifier: {error}", kind="error")
+            return False
+        return True
 
     def _is_current_job(self, job: ClassifierJob) -> bool:
         """Return whether `job` is the latest requested job and its worker is still the active one."""
@@ -1144,17 +1184,20 @@ class ClassifierController:
             return
 
         if isinstance(result, ClassifierIneligibleResult):
-            self._apply_ineligible_state(feature_key=job.feature_key, summary=job.summary, reason=result.reason)
+            self._apply_ineligible_state(job, reason=result.reason)
+            return
+        if not self._can_write_predictions(table, job):
             return
 
-        # The prediction column gets the classes `user_class` has now, which can
-        # differ from those it had when the job started.
-        column_classes = prediction_classes_from_annotations(table, USER_CLASS_COLUMN)
+        # The prediction column gets the classes the annotation column has now,
+        # which can differ from those it had when the job started.
+        column_classes = prediction_classes_from_annotations(table, job.annotation_column)
         apply_result = write_classifier_predictions(
             table,
             table_name=job.table_name,
             feature_key=job.feature_key,
             prediction_regions=job.prediction_scope.regions,
+            pred_class_column=job.pred_class_column,
             column_classes=column_classes,
             predictions=ScopePredictions(
                 prediction_scope_positions=job.prediction_scope.table_row_positions,
@@ -1167,18 +1210,14 @@ class ClassifierController:
         store_classifier_config_entry(
             table,
             _build_widget_config_entry(
-                feature_key=job.feature_key,
-                summary=job.summary,
+                job,
                 prediction_timestamp=result.training_timestamp,
                 reason=None,
                 model_provenance=model_provenance,
             ),
         )
-        self._store_model_snapshot(table, job.feature_key, result, column_classes, model_provenance)
-        self._notify_prediction_table_state_changed(
-            job.prediction_scope.regions,
-            apply_result.prediction_state_change,
-        )
+        self._store_model_snapshot(table, job, result, column_classes, model_provenance)
+        self._notify_prediction_table_state_changed(job, apply_result.prediction_state_change)
         self._is_dirty = False
         self._set_status(_trained_status_message(result, apply_result.n_predicted_rows), kind="success")
 
@@ -1228,11 +1267,12 @@ class ClassifierController:
     def _store_model_snapshot(
         self,
         table: AnnData,
-        feature_key: str,
+        job: ClassifierJob,
         result: ClassifierTrainingResult,
         column_classes: PredictionClasses,
         model_provenance: dict[str, object],
     ) -> None:
+        feature_key = job.feature_key
         if result.estimator is None:
             self._clear_model_snapshot("the latest training result did not include a fitted estimator")
             return
@@ -1258,7 +1298,7 @@ class ClassifierController:
         annotation_colors = dict(zip(column_classes.classes, column_classes.colors, strict=True))
         self._model_snapshot = ClassifierModelSnapshot(
             estimator=result.estimator,
-            annotation_column=USER_CLASS_COLUMN,
+            annotation_column=job.annotation_column,
             class_colors={label: annotation_colors[label] for label in result.class_labels_seen},
             model_provenance=deepcopy(model_provenance),
             feature_metadata=deepcopy(feature_metadata),
@@ -1314,11 +1354,8 @@ class ClassifierController:
 
         return get_table(self._selected_spatialdata, self._selected_table_name)
 
-    def _clear_predictions_for_prediction_regions(
-        self,
-        table: AnnData,
-        prediction_regions: tuple[str, ...],
-    ) -> PredictionStateChange:
+    def _clear_predictions_of_job(self, table: AnnData, job: ClassifierJob) -> PredictionStateChange:
+        """Clear the predictions of the job's prediction scope, in the prediction columns it would have written."""
         if self._selected_table_metadata is None:
             return PredictionStateChange(
                 pred_class_changed=False,
@@ -1329,18 +1366,22 @@ class ClassifierController:
         prediction_scope_positions = _resolve_region_row_positions(
             table.obs,
             self._selected_table_metadata.region_key,
-            prediction_regions,
+            job.prediction_scope.regions,
         )
-        return clear_predictions_for_row_positions(table, prediction_scope_positions)
+        return clear_predictions_for_row_positions(
+            table,
+            prediction_scope_positions,
+            pred_class_column=job.pred_class_column,
+        )
 
-    def _count_predicted_rows(self, table: AnnData, prediction_regions: tuple[str, ...]) -> int:
+    def _count_predicted_rows(self, table: AnnData, pred_class_column: str, prediction_regions: tuple[str, ...]) -> int:
         """Return how many rows of `prediction_regions` hold a prediction."""
-        if self._selected_table_metadata is None or PRED_CLASS_COLUMN not in table.obs:
+        if self._selected_table_metadata is None or pred_class_column not in table.obs:
             return 0
         positions = _resolve_region_row_positions(
             table.obs, self._selected_table_metadata.region_key, prediction_regions
         )
-        return int(table.obs[PRED_CLASS_COLUMN].iloc[positions].notna().sum())
+        return int(table.obs[pred_class_column].iloc[positions].notna().sum())
 
     def _set_status(self, message: str, *, kind: str) -> None:
         self._status_message = message
@@ -1372,7 +1413,7 @@ class ClassifierController:
 
     def _notify_prediction_table_state_changed(
         self,
-        regions: tuple[str, ...],
+        job: ClassifierJob,
         prediction_state_change: PredictionStateChange,
     ) -> None:
         if self._is_shutdown:
@@ -1382,15 +1423,15 @@ class ClassifierController:
             TableComponentPath("uns", (CLASSIFIER_CONFIG_KEY,)),
         }
         if prediction_state_change.pred_class_changed:
-            changed_paths.add(TableComponentPath("obs", (PRED_CLASS_COLUMN,)))
+            changed_paths.add(TableComponentPath("obs", (job.pred_class_column,)))
         if prediction_state_change.pred_confidence_changed:
-            changed_paths.add(TableComponentPath("obs", (PRED_CONFIDENCE_COLUMN,)))
+            changed_paths.add(TableComponentPath("obs", (prediction_confidence_column(job.pred_class_column),)))
         if prediction_state_change.palette_changed:
-            changed_paths.add(TableComponentPath("uns", (PRED_CLASS_COLORS_KEY,)))
+            changed_paths.add(TableComponentPath("uns", (f"{job.pred_class_column}_colors",)))
 
         self._notify_table_state_changed(
             frozenset(changed_paths),
-            regions=regions,
+            regions=job.prediction_scope.regions,
             source="object_classification_inference",
         )
         if prediction_state_change.changed and self._on_prediction_state_changed is not None:
@@ -1421,14 +1462,15 @@ class ClassifierController:
         self._set_status("Classifier: model is up to date.", kind="success")
 
     def _update_status_from_reloaded_table(self, table: AnnData) -> None:
-        if self._selected_feature_key is None:
+        if self._selected_feature_key is None or self._selected_annotation_column is None:
             self._set_status("Classifier: choose a feature matrix to enable training.", kind="info")
             return
 
-        # Only the widget's own entry counts: a table whose `pred_class` column
-        # another writer wrote last, such as an earlier version of headless
-        # `apply_classifier(...)`, is as if nothing was trained here.
-        entry = get_classifier_config_entry(table, PRED_CLASS_COLUMN)
+        # Only the widget's own entry counts: a table whose prediction column
+        # headless `apply_classifier(...)` wrote last is as if nothing was
+        # trained here.
+        pred_class_column = prediction_column(self._selected_annotation_column)
+        entry = get_classifier_config_entry(table, pred_class_column)
         if entry is None or entry.get("source") != "widget":
             self._is_dirty = True
             self._set_status(
@@ -1467,7 +1509,7 @@ class ClassifierController:
 
         if isinstance(model_provenance, Mapping):
             # Counted from the table, which holds the predictions themselves.
-            predicted_count = self._count_predicted_rows(table, entry_prediction_regions)
+            predicted_count = self._count_predicted_rows(table, pred_class_column, entry_prediction_regions)
             self._set_status(
                 f"Classifier: model is up to date. Loaded predictions for {predicted_count} objects from disk.",
                 kind="success",
@@ -1597,34 +1639,34 @@ def _build_model_provenance(
 
 
 def _build_widget_config_entry(
+    job: ClassifierJob,
     *,
-    feature_key: str,
-    summary: ClassifierPreparationSummary,
     prediction_timestamp: str,
     reason: str | None,
     model_provenance: dict[str, object] | None,
 ) -> dict[str, object]:
-    """Return the widget's `uns["classifier_config"]` entry, for the `pred_class` column.
+    """Return the widget's `uns["classifier_config"]` entry, for the prediction column of the job.
 
     `model_provenance` is `None` when nothing was trained, with `reason`
-    saying why. `summary` gives the prediction scope.
+    saying why.
     """
     return build_classifier_config_entry(
         source="widget",
-        pred_class_column=PRED_CLASS_COLUMN,
-        annotation_column=USER_CLASS_COLUMN,
-        feature_key=feature_key,
-        prediction_regions=summary.prediction_scope.regions,
+        pred_class_column=job.pred_class_column,
+        annotation_column=job.annotation_column,
+        feature_key=job.feature_key,
+        prediction_regions=job.prediction_scope.regions,
         prediction_timestamp=prediction_timestamp,
-        prediction_scope=summary.prediction_scope.mode,
+        prediction_scope=job.prediction_scope.mode,
         classifier_path=None,
         reason=reason,
         model_provenance=model_provenance,
     )
 
 
-def _get_user_class_values(obs: pd.DataFrame) -> pd.Series:
-    if USER_CLASS_COLUMN not in obs:
-        return pd.Series(pd.NA, index=obs.index, dtype="Int64", name=USER_CLASS_COLUMN)
+def _get_annotation_class_values(obs: pd.DataFrame, annotation_column: str) -> pd.Series:
+    """Return the class of each row in the annotation column, all missing when the table does not have it yet."""
+    if annotation_column not in obs:
+        return pd.Series(pd.NA, index=obs.index, dtype="Int64", name=annotation_column)
 
-    return normalize_class_values(obs[USER_CLASS_COLUMN], column_name=USER_CLASS_COLUMN)
+    return read_class_values(obs[annotation_column], column_name=annotation_column)
