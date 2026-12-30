@@ -237,13 +237,14 @@ class _RandomEdits:
 
     def _apply_exported_classifier(self, classes: list[str]) -> None:
         predicted_classes = self._random_predictions(classes)
-        self.steps.append(f"apply a classifier of {classes}, predicting {len(predicted_classes)} rows")
+        class_colors = dict(zip(classes, self.rng.sample(default_categorical_colors(6), len(classes)), strict=True))
+        self.steps.append(f"apply a classifier of {class_colors}, predicting {len(predicted_classes)} rows")
         colors, rows, predictions = self._state()
         prediction_colors = _class_colors(self.sdata, "cd8_pred")
         column_classes = prediction_classes_from_column_and_classifier(
             self.sdata[TABLE_NAME],
             "cd8_pred",
-            classifier_classes=classes,
+            classifier_class_colors=class_colors,
             annotation_column="cd8",
         )
         _write_cd8_predictions(self.sdata, column_classes, predicted_classes)
@@ -259,6 +260,13 @@ class _RandomEdits:
             {**new_prediction_colors, **prediction_colors} == new_prediction_colors,
             "a class of the predictions changed color",
         )
+        table_colors = {to_rgba(color) for color in [*colors.values(), *prediction_colors.values()]}
+        for name in new_classes:
+            if name not in colors and to_rgba(class_colors[name]) not in table_colors:
+                self._check(
+                    new_prediction_colors[name] == class_colors[name],
+                    f"{name} did not get its color in the classifier",
+                )
 
     def _check_colors(self) -> None:
         """Check that a color stands for one class, in the annotations and the predictions together."""

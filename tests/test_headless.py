@@ -96,6 +96,8 @@ def _make_classifier_bundle(
         spatiato_version="0.0.0-test",
         sklearn_version=None,
         estimator=classifier,
+        annotation_column="cd8",
+        class_colors={1: "#111111", 2: "#222222"},
         model_provenance=model_provenance,
         source_feature_metadata=dict(table.uns[_FEATURE_MATRICES_KEY][feature_key]),
     )
@@ -120,6 +122,8 @@ def _make_area_classifier_bundle() -> ClassifierExportBundle:
         spatiato_version="0.0.0-test",
         sklearn_version=None,
         estimator=classifier,
+        annotation_column="cd8",
+        class_colors={1: "#111111", 2: "#222222"},
         model_provenance={
             "feature_key": "area_features",
             "model_type": "RandomForestClassifier",
@@ -246,6 +250,26 @@ def test_apply_classifier_can_write_custom_prediction_columns(sdata_blobs: Spati
     assert table.obs[PRED_CONFIDENCE_COLUMN].eq(0.66).all()
     assert "pred_confidence" not in table.obs
     assert table.uns[CLASSIFIER_CONFIG_KEY][PRED_CLASS_COLUMN] == widget_entry
+
+
+def test_apply_classifier_gives_the_classifiers_colors_to_classes_that_are_new_to_the_table(
+    sdata_blobs: SpatialData,
+) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    classifier = _make_classifier_bundle(sdata_blobs)
+    table = sdata_blobs["table"]
+
+    headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table")
+
+    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [1, 2]
+    assert table.uns["pred_class_colors"] == ["#111111", "#222222"]
+
+    # The table has these classes now, so other colors do not replace theirs.
+    other_colors = replace(classifier, class_colors={1: "#333333", 2: "#444444"})
+    headless.apply_classifier(sdata_blobs, classifier=other_colors, table_name="table")
+
+    assert table.uns["pred_class_colors"] == ["#111111", "#222222"]
 
 
 def test_apply_classifier_replaces_the_entry_of_its_pred_class_column_and_keeps_other_entries(

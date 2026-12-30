@@ -4,9 +4,11 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from numbers import Integral
 from pathlib import Path
 
 import joblib
+from matplotlib.colors import is_color_like
 from sklearn import __version__ as sklearn_version
 from sklearn.ensemble import RandomForestClassifier
 
@@ -14,8 +16,11 @@ from spatiato import __version__ as spatiato_version
 from spatiato.core.feature_matrix_metadata import normalize_feature_columns
 
 CLASSIFIER_EXPORT_BUNDLE_TYPE = "spatiato_classifier"
-CLASSIFIER_EXPORT_SCHEMA_VERSION = 2
+CLASSIFIER_EXPORT_SCHEMA_VERSION = 3
 DEFAULT_CLASSIFIER_EXPORT_SUFFIX = ".spatiato-classifier.joblib"
+
+# A class name, or an integer class of the widget's `user_class` column.
+ClassLabel = str | int
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,13 @@ class ClassifierExportBundle:
         The scikit-learn version that fitted the estimator.
     estimator
         The fitted model itself.
+    annotation_column
+        The annotation column the model learned from.
+    class_colors
+        The color of each class the model knows, in the order of
+        `class_labels_seen`, as it was in the annotation column when the model
+        was trained. A class that is new to a table takes this color there
+        (`prediction_classes_from_column_and_classifier(...)`).
     model_provenance
         How the model was obtained, as recorded in the widget's
         `uns["classifier_config"]` entry: `feature_key` (the key it was
@@ -50,6 +62,8 @@ class ClassifierExportBundle:
     spatiato_version: str | None
     sklearn_version: str | None
     estimator: RandomForestClassifier
+    annotation_column: str
+    class_colors: dict[ClassLabel, str]
     model_provenance: dict[str, object]
     source_feature_metadata: dict[str, object]
 
@@ -64,9 +78,9 @@ class ClassifierExportBundle:
         return normalize_required_str(self.model_provenance, "feature_key")
 
     @property
-    def class_labels_seen(self) -> tuple[int, ...]:
-        """Return the class labels observed during training."""
-        return normalize_int_tuple(self.model_provenance, "class_labels_seen")
+    def class_labels_seen(self) -> tuple[ClassLabel, ...]:
+        """Return the classes observed during training."""
+        return normalize_class_labels(self.model_provenance, "class_labels_seen")
 
     @property
     def feature_columns(self) -> tuple[str, ...]:
@@ -98,9 +112,15 @@ class ClassifierExportBundle:
 
 @dataclass(frozen=True)
 class ClassifierModelSnapshot:
-    """In-memory fitted model snapshot owned by the widget controller."""
+    """In-memory fitted model snapshot owned by the widget controller.
+
+    `annotation_column` and `class_colors` are those of the export bundle
+    (`ClassifierExportBundle`).
+    """
 
     estimator: RandomForestClassifier
+    annotation_column: str
+    class_colors: dict[ClassLabel, str]
     model_provenance: dict[str, object]
     feature_metadata: dict[str, object]
     feature_key: str
@@ -123,6 +143,8 @@ def build_classifier_export_bundle(
         spatiato_version=spatiato_version,
         sklearn_version=sklearn_version,
         estimator=snapshot.estimator,
+        annotation_column=snapshot.annotation_column,
+        class_colors=dict(snapshot.class_colors),
         model_provenance=deepcopy(snapshot.model_provenance),
         source_feature_metadata=deepcopy(snapshot.feature_metadata),
     )
@@ -155,9 +177,14 @@ def normalize_required_str(mapping: Mapping[str, object], key: str) -> str:
     return value
 
 
-def normalize_int_tuple(mapping: Mapping[str, object], key: str) -> tuple[int, ...]:
-    """Return a tuple of integer values from a metadata mapping."""
-    return tuple(int(value) for value in _normalize_sequence(mapping, key))
+def normalize_class_labels(mapping: Mapping[str, object], key: str) -> tuple[ClassLabel, ...]:
+    """Return the class labels of a metadata mapping: all names, or all integers."""
+    labels = _normalize_sequence(mapping, key)
+    if all(isinstance(label, str) and label for label in labels):
+        return tuple(str(label) for label in labels)
+    if all(isinstance(label, Integral) and not isinstance(label, bool) for label in labels):
+        return tuple(int(label) for label in labels)
+    raise ValueError(f"Classifier export metadata `{key}` must contain only class names, or only integers.")
 
 
 def normalize_feature_names(feature_metadata: Mapping[str, object]) -> tuple[str, ...]:
@@ -233,6 +260,28 @@ def _validate_export_bundle(bundle: ClassifierExportBundle) -> None:
             "Classifier export bundle feature schema does not match the fitted estimator: "
             f"metadata has {bundle.n_features} column(s), estimator expects {int(estimator_feature_count)}."
         )
+    _validate_export_bundle_classes(bundle)
+
+
+def _validate_export_bundle_classes(bundle: ClassifierExportBundle) -> None:
+    """Raise unless the estimator, the provenance and the colors have the same classes."""
+    if not isinstance(bundle.annotation_column, str) or not bundle.annotation_column:
+        raise ValueError("Classifier export bundle is missing the name of its annotation column.")
+    class_labels = list(bundle.class_labels_seen)
+    estimator_classes = bundle.estimator.classes_.tolist()
+    if estimator_classes != class_labels:
+        raise ValueError(
+            "Classifier export bundle classes do not match the fitted estimator: "
+            f"metadata has {class_labels}, estimator knows {estimator_classes}."
+        )
+    if list(bundle.class_colors) != class_labels:
+        raise ValueError(
+            "Classifier export bundle must have one color for each class, in the same order: "
+            f"the classes are {class_labels}, the colors are for {list(bundle.class_colors)}."
+        )
+    for class_label, color in bundle.class_colors.items():
+        if not isinstance(color, str) or not is_color_like(color):
+            raise ValueError(f"Classifier export bundle has an invalid color for class {class_label!r}: {color!r}.")
 
 
 def _bundle_to_payload(bundle: ClassifierExportBundle) -> dict[str, object]:
@@ -242,6 +291,8 @@ def _bundle_to_payload(bundle: ClassifierExportBundle) -> dict[str, object]:
         "created_at": bundle.created_at,
         "spatiato_version": bundle.spatiato_version,
         "sklearn_version": bundle.sklearn_version,
+        "annotation_column": bundle.annotation_column,
+        "class_colors": dict(bundle.class_colors),
         "model_provenance": deepcopy(bundle.model_provenance),
         "source_feature_metadata": deepcopy(bundle.source_feature_metadata),
         "estimator": bundle.estimator,
@@ -265,6 +316,12 @@ def _payload_to_bundle(payload: Mapping[str, object]) -> ClassifierExportBundle:
     source_feature_metadata = payload.get("source_feature_metadata")
     if not isinstance(source_feature_metadata, Mapping):
         raise ValueError("Classifier artifact is missing `source_feature_metadata` metadata.")
+    annotation_column = payload.get("annotation_column")
+    if not isinstance(annotation_column, str):
+        raise ValueError("Classifier artifact is missing string `annotation_column`.")
+    class_colors = payload.get("class_colors")
+    if not isinstance(class_colors, Mapping):
+        raise ValueError("Classifier artifact is missing `class_colors`.")
 
     created_at = payload.get("created_at")
     if not isinstance(created_at, str) or not created_at:
@@ -286,6 +343,8 @@ def _payload_to_bundle(payload: Mapping[str, object]) -> ClassifierExportBundle:
         spatiato_version=napari_version,
         sklearn_version=sklearn_artifact_version,
         estimator=estimator,
+        annotation_column=annotation_column,
+        class_colors=dict(class_colors),
         model_provenance=dict(model_provenance),
         source_feature_metadata=dict(source_feature_metadata),
     )

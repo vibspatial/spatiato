@@ -283,13 +283,17 @@ def test_prediction_classes_from_column_and_classifier_adds_the_classifiers_othe
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         table,
         "cd8_pred",
-        classifier_classes=["CD8+", "other", "unsure"],
+        classifier_class_colors={
+            "CD8+": "#aaaaaa",
+            "other": "#bbbbbb",
+            "unsure": default_categorical_colors(1)[0],
+        },
         annotation_column="cd8",
     )
 
     # "other" and "CD8+" have the colors of the annotations, "CD14+" keeps its
-    # own. "unsure" is new: the first default color is "other"'s, so it takes
-    # the second.
+    # own. "unsure" is new, but "other" has its color in the classifier, the
+    # first default color. So it takes the second.
     assert column_classes == classifier_core.PredictionClasses(
         classes=("other", "CD14+", "CD8+", "unsure"),
         colors=(
@@ -307,6 +311,7 @@ def test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_remov
     # The example of the function's docstring and of the developer doc.
     table = sdata_blobs["table"]
     yellow, cyan, magenta = default_categorical_colors(3)
+    blue, red = "#0000ff", "#ff0000"
     # "unsure" was removed from the annotations since it was predicted.
     table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+"])
     table.uns["cd8_colors"] = [yellow]
@@ -321,13 +326,42 @@ def test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_remov
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         table,
         "cd8_pred",
-        classifier_classes=["CD8+", "CD14+"],
+        classifier_class_colors={"CD8+": blue, "CD14+": red, "NK": yellow},
+        annotation_column="cd8",
+    )
+
+    # "NK" cannot have yellow, because "CD8+" has it.
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "unsure", "CD14+", "NK"),
+        colors=(yellow, magenta, red, cyan),
+    )
+
+
+def test_prediction_classes_from_column_and_classifier_take_the_classifiers_colors_before_default_colors(
+    sdata_blobs: SpatialData,
+) -> None:
+    table = sdata_blobs["table"]
+    yellow, cyan, magenta, red = default_categorical_colors(4)
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("CD8+", 0.9)},
+        classes=["CD8+"],
+        colors=[yellow],
+    )
+
+    # "a" cannot have yellow. "b" keeps its cyan, although "a" comes before it
+    # and needs a default color. "c" has the same color as "b".
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_class_colors={"a": yellow.lower(), "b": cyan, "c": cyan.lower()},
         annotation_column="cd8",
     )
 
     assert column_classes == classifier_core.PredictionClasses(
-        classes=("CD8+", "unsure", "CD14+"),
-        colors=(yellow, magenta, cyan),
+        classes=("CD8+", "a", "b", "c"),
+        colors=(yellow, magenta, cyan, red),
     )
 
 
@@ -347,7 +381,7 @@ def test_prediction_classes_from_column_and_classifier_keep_their_colors_without
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         table,
         "cd8_pred",
-        classifier_classes=["CD14+"],
+        classifier_class_colors={"CD14+": magenta},
         annotation_column="cd8",
     )
 
@@ -375,7 +409,7 @@ def test_prediction_classes_from_column_and_classifier_do_not_share_a_color(sdat
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         table,
         "cd8_pred",
-        classifier_classes=["other"],
+        classifier_class_colors={"other": cyan},
         annotation_column="cd8",
     )
 
@@ -406,11 +440,14 @@ def test_prediction_classes_from_column_and_classifier_ignore_colors_that_do_not
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         table,
         "cd8_pred",
-        classifier_classes=["CD14+"],
+        classifier_class_colors={"other": "#333333", "CD14+": "#444444"},
         annotation_column="cd8",
     )
 
-    assert column_classes.colors == tuple(default_categorical_colors(3))
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "other", "CD14+"),
+        colors=(default_categorical_colors(1)[0], "#333333", "#444444"),
+    )
 
 
 def test_prediction_classes_from_column_and_classifier_without_any_column_are_the_classifiers(
@@ -419,13 +456,13 @@ def test_prediction_classes_from_column_and_classifier_without_any_column_are_th
     column_classes = classifier_core.prediction_classes_from_column_and_classifier(
         sdata_blobs["table"],
         "cd8_pred",
-        classifier_classes=["CD8+", "other"],
+        classifier_class_colors={"CD8+": "#111111", "other": "#222222"},
         annotation_column="cd8",
     )
 
     assert column_classes == classifier_core.PredictionClasses(
         classes=("CD8+", "other"),
-        colors=tuple(default_categorical_colors(2)),
+        colors=("#111111", "#222222"),
     )
 
 
@@ -439,7 +476,7 @@ def test_prediction_classes_refuse_an_annotation_column_that_is_not_categorical(
         classifier_core.prediction_classes_from_column_and_classifier(
             table,
             "cd8_pred",
-            classifier_classes=["CD8+"],
+            classifier_class_colors={"CD8+": "#111111"},
             annotation_column="cd8",
         )
 
@@ -918,12 +955,15 @@ def test_classifier_controller_exports_trained_classifier_bundle(
     _set_deterministic_features(sdata_blobs)
     _set_feature_metadata(sdata_blobs)
     _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
+    table = sdata_blobs["table"]
+    # No object has class 3, so the model does not know it.
+    table.obs[USER_CLASS_COLUMN] = pd.Categorical(table.obs[USER_CLASS_COLUMN], categories=[1, 2, 3])
+    table.uns[USER_CLASS_COLORS_KEY] = ["#123456", "#abcdef", "#333333"]
 
     controller = ClassifierController(debounce_interval_ms=0)
     controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
     controller.retrain_now()
 
-    table = sdata_blobs["table"]
     qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
 
     export_path = tmp_path / "trained.spatiato-classifier.joblib"
@@ -936,7 +976,9 @@ def test_classifier_controller_exports_trained_classifier_bundle(
     assert loaded.feature_columns == ("is_large", "instance_fraction")
     assert loaded.feature_names == ("synthetic_size", "synthetic_position")
     assert loaded.n_features == 2
+    assert loaded.annotation_column == USER_CLASS_COLUMN
     assert loaded.class_labels_seen == (1, 2)
+    assert loaded.class_colors == {1: "#123456", 2: "#abcdef"}
     assert loaded.model_provenance == _widget_entry(table)["model_provenance"]
     assert loaded.source_feature_metadata == table.uns[_FEATURE_MATRICES_KEY]["features_1"]
     assert np.array_equal(loaded.estimator.predict(feature_matrix), bundle.estimator.predict(feature_matrix))

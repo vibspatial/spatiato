@@ -25,6 +25,7 @@ from spatiato.core.feature_matrix_metadata import (
 )
 from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier import (
+    PredictionClasses,
     PredictionStateChange,
     ScopePredictions,
     _get_feature_metadata,
@@ -1148,12 +1149,13 @@ class ClassifierController:
 
         # The prediction column gets the classes `user_class` has now, which can
         # differ from those it had when the job started.
+        column_classes = prediction_classes_from_annotations(table, USER_CLASS_COLUMN)
         apply_result = write_classifier_predictions(
             table,
             table_name=job.table_name,
             feature_key=job.feature_key,
             prediction_regions=job.prediction_scope.regions,
-            column_classes=prediction_classes_from_annotations(table, USER_CLASS_COLUMN),
+            column_classes=column_classes,
             predictions=ScopePredictions(
                 prediction_scope_positions=job.prediction_scope.table_row_positions,
                 predicted_positions=result.predicted_positions,
@@ -1172,7 +1174,7 @@ class ClassifierController:
                 model_provenance=model_provenance,
             ),
         )
-        self._store_model_snapshot(table, job.feature_key, result, model_provenance)
+        self._store_model_snapshot(table, job.feature_key, result, column_classes, model_provenance)
         self._notify_prediction_table_state_changed(
             job.prediction_scope.regions,
             apply_result.prediction_state_change,
@@ -1228,6 +1230,7 @@ class ClassifierController:
         table: AnnData,
         feature_key: str,
         result: ClassifierTrainingResult,
+        column_classes: PredictionClasses,
         model_provenance: dict[str, object],
     ) -> None:
         if result.estimator is None:
@@ -1250,8 +1253,13 @@ class ClassifierController:
             self._clear_model_snapshot(str(error))
             return
 
+        # The annotations can have classes that no training row had; the model
+        # does not know those.
+        annotation_colors = dict(zip(column_classes.classes, column_classes.colors, strict=True))
         self._model_snapshot = ClassifierModelSnapshot(
             estimator=result.estimator,
+            annotation_column=USER_CLASS_COLUMN,
+            class_colors={label: annotation_colors[label] for label in result.class_labels_seen},
             model_provenance=deepcopy(model_provenance),
             feature_metadata=deepcopy(feature_metadata),
             feature_key=feature_key,
