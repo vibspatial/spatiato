@@ -685,6 +685,39 @@ def test_add_annotation_class_leaves_the_color_of_a_removed_class_to_its_predict
     assert _colors(sdata_blobs, "cd8_pred") == default_categorical_colors(2)
 
 
+@pytest.mark.parametrize(
+    ("first_class", "entry_annotation_column", "color"),
+    [
+        # A predicted class has the first default color.
+        ("unsure", "cd8", GODSNOT_102[2]),
+        # A predicted class has the same color in the annotations.
+        ("other", "cd8", GODSNOT_102[1]),
+        # The predictions belong to another annotation column.
+        ("unsure", "cd14", GODSNOT_102[0]),
+    ],
+)
+def test_create_annotation_column_takes_the_colors_of_its_predictions_into_account(
+    sdata_blobs: SpatialData,
+    first_class: str,
+    entry_annotation_column: str,
+    color: str,
+) -> None:
+    # A classifier was applied to a table without annotations.
+    _put_predictions(
+        sdata_blobs,
+        ["CD8+", "other"],
+        values_at={0: "CD8+", 1: "other"},
+        colors=default_categorical_colors(2),
+        entry_annotation_column=entry_annotation_column,
+    )
+
+    create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", first_class)
+
+    assert _colors(sdata_blobs, "cd8") == [color]
+    assert _annotated(sdata_blobs, "cd8_pred") == {0: "CD8+", 1: "other"}
+    assert _colors(sdata_blobs, "cd8_pred") == default_categorical_colors(2)
+
+
 def test_add_annotation_class_does_not_take_a_prediction_color_another_class_has(sdata_blobs: SpatialData) -> None:
     # The predictions still have "other", in the color "CD8+" has now.
     _put_column(sdata_blobs, "cd8", ["CD8+"], colors=["#1ce6ff"])

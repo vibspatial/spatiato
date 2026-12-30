@@ -287,17 +287,130 @@ def test_prediction_classes_from_column_and_classifier_adds_the_classifiers_othe
         annotation_column="cd8",
     )
 
-    # A class the annotations do not have takes the first default color no
-    # class has: the first is "other"'s. The stored colors are not used.
+    # "other" and "CD8+" have the colors of the annotations, "CD14+" keeps its
+    # own. "unsure" is new: the first default color is "other"'s, so it takes
+    # the second.
     assert column_classes == classifier_core.PredictionClasses(
         classes=("other", "CD14+", "CD8+", "unsure"),
         colors=(
             default_categorical_colors(1)[0],
-            default_categorical_colors(2)[1],
+            "#444444",
             "#111111",
-            default_categorical_colors(3)[2],
+            default_categorical_colors(2)[1],
         ),
     )
+
+
+def test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_removed_class(
+    sdata_blobs: SpatialData,
+) -> None:
+    # The example of the function's docstring and of the developer doc.
+    table = sdata_blobs["table"]
+    yellow, cyan, magenta = default_categorical_colors(3)
+    # "unsure" was removed from the annotations since it was predicted.
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+"])
+    table.uns["cd8_colors"] = [yellow]
+    _write_predictions(
+        table,
+        scope=_positions(0, 1),
+        predicted={0: ("CD8+", 0.9), 1: ("unsure", 0.8)},
+        classes=["CD8+", "unsure"],
+        colors=[yellow, magenta],
+    )
+
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_classes=["CD8+", "CD14+"],
+        annotation_column="cd8",
+    )
+
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "unsure", "CD14+"),
+        colors=(yellow, magenta, cyan),
+    )
+
+
+def test_prediction_classes_from_column_and_classifier_keep_their_colors_without_annotations(
+    sdata_blobs: SpatialData,
+) -> None:
+    table = sdata_blobs["table"]
+    yellow, cyan, magenta = default_categorical_colors(3)
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("CD8+", 0.9)},
+        classes=["CD8+", "other"],
+        colors=[magenta, yellow],
+    )
+
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_classes=["CD14+"],
+        annotation_column="cd8",
+    )
+
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("CD8+", "other", "CD14+"),
+        colors=(magenta, yellow, cyan),
+    )
+
+
+def test_prediction_classes_from_column_and_classifier_do_not_share_a_color(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs["table"]
+    yellow, cyan, magenta = default_categorical_colors(3)
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+"])
+    table.uns["cd8_colors"] = [yellow]
+    # As after an edit in another tool: "other" has the color of "CD8+", which
+    # was not predicted, and "unsure" and "CD14+" have the same color.
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("other", 0.9)},
+        classes=["other", "unsure", "CD14+"],
+        colors=[yellow.lower(), cyan, cyan.lower()],
+    )
+
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_classes=["other"],
+        annotation_column="cd8",
+    )
+
+    # "unsure" keeps its color, although "other" before it needs a new one.
+    assert column_classes == classifier_core.PredictionClasses(
+        classes=("other", "unsure", "CD14+"),
+        colors=(magenta, cyan, default_categorical_colors(4)[3]),
+    )
+
+
+@pytest.mark.parametrize("stored_colors", [["#111111"], ["#111111", "no color"], None])
+def test_prediction_classes_from_column_and_classifier_ignore_colors_that_do_not_fit_the_classes(
+    sdata_blobs: SpatialData,
+    stored_colors: list[str] | None,
+) -> None:
+    table = sdata_blobs["table"]
+    _write_predictions(
+        table,
+        scope=_positions(0),
+        predicted={0: ("CD8+", 0.9)},
+        classes=["CD8+", "other"],
+        colors=["#111111", "#222222"],
+    )
+    del table.uns["cd8_pred_colors"]
+    if stored_colors is not None:
+        table.uns["cd8_pred_colors"] = stored_colors
+
+    column_classes = classifier_core.prediction_classes_from_column_and_classifier(
+        table,
+        "cd8_pred",
+        classifier_classes=["CD14+"],
+        annotation_column="cd8",
+    )
+
+    assert column_classes.colors == tuple(default_categorical_colors(3))
 
 
 def test_prediction_classes_from_column_and_classifier_without_any_column_are_the_classifiers(

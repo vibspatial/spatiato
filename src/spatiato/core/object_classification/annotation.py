@@ -333,8 +333,17 @@ def create_annotation_column(
 ) -> AnnotationStateChange:
     """Add an annotation column with one class, `first_class`, and no annotated row.
 
-    The column gets the first default color. A new column always has a class,
-    so no empty annotation column is written.
+    The caller names the first class together with the column, so that the user
+    has a class to annotate with right away. For example, a new column `cd8`
+    with the first class `CD8+`::
+
+        classes   CD8+
+        colors    yellow
+        rows      all without a class
+
+    `first_class` gets its color by the rule of `add_annotation_class(...)`:
+    the table can already have predictions for this column, from an exported
+    classifier. Without them, it gets the first default color.
 
     Raises
     ------
@@ -359,7 +368,8 @@ def create_annotation_column(
         index=table.obs.index,
         name=column_name,
     )
-    _store_annotation_column(table, column_name, values, default_categorical_colors(1))
+    color = _new_class_color(table, column_name, first_class, [])
+    _store_annotation_column(table, column_name, values, [color])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
 
 
@@ -630,7 +640,8 @@ def _own_prediction_values(table: AnnData, column_name: str) -> pd.Series | None
 def _new_class_color(table: AnnData, column_name: str, class_name: str, palette: list[str]) -> str:
     """Return the color of a class to add to an annotation column (`add_annotation_class(...)`).
 
-    `palette` holds the colors of the classes the column has.
+    `palette` holds the colors of the classes the column has; it is empty for
+    the first class of a new column (`create_annotation_column(...)`).
     """
     pred_class = _own_prediction_values(table, column_name)
     if pred_class is None:

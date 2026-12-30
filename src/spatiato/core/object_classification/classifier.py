@@ -11,6 +11,7 @@ import dask.array as da
 import numpy as np
 import pandas as pd
 from harpy.table._metadata import _FEATURE_MATRICES_KEY
+from matplotlib.colors import to_rgba
 from numpy.typing import NDArray
 
 from spatiato.core.class_palette import (
@@ -503,27 +504,57 @@ def prediction_classes_from_column_and_classifier(
     writes the predictions. Without `unsure` among the classes, row 3 would
     lose its prediction.
 
-    A class of the annotation column, if the table has that column, takes its
-    color there, so a class has the same color in the annotations and in the
-    predictions. Any other class takes the first default color that no class
-    has yet. The stored colors of the prediction column are not consulted.
+    A class keeps the color it has in the table. Each class takes the first of
+    these colors that it has:
+
+    1. its color in the annotation column, if the table has that column;
+    2. its color in the prediction column, unless another class has it;
+    3. the first default color that no class has, neither in the annotations
+       nor in the predictions.
+
+    In the example, with `unsure` removed from the annotations::
+
+        class    annotations  predictions before  predictions after
+        CD8+     yellow       yellow              yellow     1
+        unsure   -            magenta             magenta    2
+        CD14+    -            -                   cyan       3
+
+    Without 2, `unsure` would become cyan and `CD14+` would get its magenta.
+    Prediction colors that do not fit the classes, for example because their
+    number differs, are not used.
     """
     existing_columns = _read_existing_prediction_columns(table, pred_class_column)
-    classes: list[object] = [] if existing_columns is None else existing_columns[0].cat.categories.tolist()
+    existing_classes: list[object] = [] if existing_columns is None else existing_columns[0].cat.categories.tolist()
+    classes = list(existing_classes)
     for class_value in classifier_classes:
         if class_value not in classes:
             classes.append(class_value)
 
-    annotation_colors: dict[object, str] = {}
+    # The colors the table has come first, for all classes, so that a default
+    # color is never one that a later class already has.
+    class_colors: dict[object, str] = {}
     if annotation_column in table.obs:
-        annotation_colors = _annotation_class_colors(table, annotation_column)
-    colors: list[str] = []
+        class_colors = _annotation_class_colors(table, annotation_column)
+    palette_source, pred_palette = resolve_table_categorical_palette(
+        table=table,
+        column_name=pred_class_column,
+        categories=existing_classes,
+    )
+    if palette_source == "stored":
+        used_colors = {to_rgba(color) for color in class_colors.values()}
+        for class_value, color in zip(existing_classes, pred_palette, strict=True):
+            if class_value not in class_colors and to_rgba(color) not in used_colors:
+                class_colors[class_value] = color
+                used_colors.add(to_rgba(color))
     for class_value in classes:
-        color = annotation_colors.get(class_value)
-        if color is None:
-            color = next_unused_default_color([*annotation_colors.values(), *colors])
-        colors.append(color)
-    return PredictionClasses(classes=tuple(classes), colors=tuple(colors))
+        if class_value not in class_colors:
+            class_colors[class_value] = next_unused_default_color(list(class_colors.values()))
+
+    # `class_colors` also has the annotation classes that are not predicted.
+    return PredictionClasses(
+        classes=tuple(classes),
+        colors=tuple(class_colors[class_value] for class_value in classes),
+    )
 
 
 def _annotation_class_colors(table: AnnData, annotation_column: str) -> dict[object, str]:

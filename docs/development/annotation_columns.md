@@ -67,7 +67,9 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
 5. A new class gets the first default color that no class has, neither in the
    annotations nor in the predictions. A class that was removed, and that the
    predictions still have, gets its color back when it is added again, unless
-   another class has that color by then.
+   another class has that color by then. The first class of a new column
+   follows the same rule: a classifier can have been applied before the table
+   has any annotations.
 
 **Predictions**
 
@@ -80,7 +82,12 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
    its class and its confidence, on every row of the table.
 9. An exported classifier is the exception to rule 6. It predicts only the
    regions it is asked to, so the prediction column keeps the classes it has,
-   and gets the classifier's other classes after them.
+   and gets the classifier's other classes after them. A class keeps the color
+   it has in the table. Each class takes the first of these colors that it has:
+   1. its color in the annotation column, if the table has that column;
+   2. its color in the prediction column, unless another class has it;
+   3. the first default color that no class has, neither in the annotations
+      nor in the predictions.
 
 **Ownership**
 
@@ -110,6 +117,17 @@ After "other" is removed, the predictions still show it in cyan until the next
 training. That is why "unsure" does not get cyan: the viewer would show two
 different classes in one color.
 
+An exported classifier that knows CD8+ and CD14+, applied to one region only,
+keeps the colors the table has (rule 9). The test
+`test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_removed_class`
+has the same example.
+
+| Class | `cd8` | `cd8_pred` before | `cd8_pred` after | Its color comes from |
+| --- | --- | --- | --- | --- |
+| CD8+ | yellow | yellow | yellow | 1. the annotations |
+| unsure, removed from `cd8` | | magenta | magenta | 2. the predictions |
+| CD14+, new | | | cyan | 3. the default colors |
+
 ## What can surprise the user
 
 | Situation | What happens | Why |
@@ -118,7 +136,13 @@ different classes in one color.
 | A class is renamed to the name of a removed class that the predictions still have | The old predictions of that name are cleared | They would seem to belong to the renamed class |
 | The number of stored colors does not match the classes, or one is not a color, for example after an edit in another tool | Every class gets the default color of its position, also those with a valid color | It is unknown which color belonged to which class |
 | The column has no stored colors | Every class gets the default color of its position | There is no color to keep |
-| A prediction color is changed by hand | It is replaced at the next training | Rule 6: change it in the annotations instead |
+| A prediction color is changed by hand | It is replaced at the next training. Applying an exported classifier replaces it only when it differs from the annotations, or when another class has it | Rules 6 and 9: change it in the annotations instead |
+
+The two rows about stored colors that do not fit, or are missing, are about
+reading a column's colors. When an exported classifier is applied, prediction
+colors that do not fit, or are missing, are skipped instead: each class takes
+its color in the annotations, or else the first default color that no class
+has (rule 9, 1 and 3).
 
 Default colors that replace stored ones are written with the next edit of the
 column. Its result says that the colors changed

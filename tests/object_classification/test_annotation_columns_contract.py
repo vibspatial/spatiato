@@ -135,9 +135,14 @@ class _RandomEdits:
                 del table.obs[column_name]
             table.uns.pop(f"{column_name}_colors", None)
         table.uns.pop(CLASSIFIER_CONFIG_KEY, None)
+        self.steps = [f"seed {seed}"]
+        # A classifier can be applied before the table has any annotations.
+        for _ in range(self.rng.choice([0, 1, 2])):
+            self._apply_exported_classifier(self.rng.sample(CLASS_NAMES, 2))
         first_class = self.rng.choice(CLASS_NAMES)
+        self.steps.append(f"create {first_class}")
         create_annotation_column(sdata, TABLE_NAME, "cd8", first_class)
-        self.steps = [f"seed {seed}: create {first_class}"]
+        self._check_colors()
 
     def step(self) -> None:
         classes = list(_class_colors(self.sdata, "cd8"))
@@ -234,7 +239,7 @@ class _RandomEdits:
         predicted_classes = self._random_predictions(classes)
         self.steps.append(f"apply a classifier of {classes}, predicting {len(predicted_classes)} rows")
         colors, rows, predictions = self._state()
-        existing_classes = list(_class_colors(self.sdata, "cd8_pred"))
+        prediction_colors = _class_colors(self.sdata, "cd8_pred")
         column_classes = prediction_classes_from_column_and_classifier(
             self.sdata[TABLE_NAME],
             "cd8_pred",
@@ -244,10 +249,15 @@ class _RandomEdits:
         _write_cd8_predictions(self.sdata, column_classes, predicted_classes)
         predictions[: len(predicted_classes)] = predicted_classes
         self._check(self._state() == (colors, rows, predictions), "the wrong rows or annotations changed")
-        new_classes = [name for name in classes if name not in existing_classes]
+        new_prediction_colors = _class_colors(self.sdata, "cd8_pred")
+        new_classes = [name for name in classes if name not in prediction_colors]
         self._check(
-            list(_class_colors(self.sdata, "cd8_pred")) == [*existing_classes, *new_classes],
+            list(new_prediction_colors) == [*prediction_colors, *new_classes],
             "the predictions lost a class",
+        )
+        self._check(
+            {**new_prediction_colors, **prediction_colors} == new_prediction_colors,
+            "a class of the predictions changed color",
         )
 
     def _check_colors(self) -> None:

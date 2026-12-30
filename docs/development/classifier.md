@@ -261,9 +261,10 @@ The widget and headless differ only in which classes they give:
   only the regions it is asked to, and must not drop the predictions of the
   others.
 
-Either way, a class of the annotation column takes its color there. Any other
-class takes the first default color no class has yet. The stored prediction
-colors are never used as a source.
+Either way, a class of the annotation column takes its color there. In
+headless, a class that only the predictions have keeps its color, and any other
+class takes the first default color no class has yet. The rules are in
+[`annotation_columns.md`](annotation_columns.md).
 
 Missing columns are created; a column, or the colors, is written only when it
 changes. The result, `PredictionStateChange`, says which changed. Clearing for
