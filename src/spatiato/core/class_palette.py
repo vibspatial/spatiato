@@ -164,6 +164,58 @@ def normalize_class_values(
     return normalized_values
 
 
+def read_classes(values: pd.Series, *, column_name: str) -> list[str] | list[int]:
+    """Return the classes of a class column, in order: its categories, all names or all positive integers.
+
+    Raises
+    ------
+    ValueError
+        If the column is not categorical, or has other classes.
+    """
+    if not isinstance(values.dtype, pd.CategoricalDtype):
+        raise ValueError(
+            f"`{column_name}` must use a categorical dtype, with its classes as the categories. "
+            f"Observed dtype: `{values.dtype}`."
+        )
+    categories = values.cat.categories.tolist()
+    if all(isinstance(category, str) for category in categories):
+        return categories
+    if all(
+        isinstance(category, (int, np.integer)) and not isinstance(category, bool) and category > 0
+        for category in categories
+    ):
+        return [int(category) for category in categories]
+    raise ValueError(
+        f"The classes of `{column_name}` must be all names, or all positive integers. "
+        "Rows without a class must be stored as missing values."
+    )
+
+
+def read_class_values(values: pd.Series, *, column_name: str) -> pd.Series:
+    """Return a plain copy of a class column: the class of each row, `pd.NA` for a row without one.
+
+    The column itself is categorical, and is not changed. The copy is not
+    categorical: it has the class of each row, but not the list of classes,
+    which `read_classes(...)` returns. For example::
+
+        row  cd8 (categorical)    copy ("string")
+        0    CD8+                 "CD8+"
+        1    -                    pd.NA
+        2    other                "other"
+
+    The copy has the dtype "string" for names and "Int64" for integers. For a
+    column without any class yet, it is "Int64", with only `pd.NA`.
+
+    Raises
+    ------
+    ValueError
+        As for `read_classes(...)`: also when the column is not categorical.
+    """
+    classes = read_classes(values, column_name=column_name)
+    has_names = bool(classes) and isinstance(classes[0], str)
+    return values.astype("string" if has_names else "Int64")
+
+
 def default_class_colors(categories: Sequence[int]) -> list[str]:
     """Return the default palette list aligned to the given ordered categories."""
     return [default_labeled_class_color(int(class_id)) for class_id in categories]
