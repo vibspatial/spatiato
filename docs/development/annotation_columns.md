@@ -12,17 +12,17 @@ Not covered here: how a classifier is trained, applied and exported
 ([`table_state.md`](table_state.md)), and how colors reach the Labels layer
 ([`labels_coloring.md`](labels_coloring.md)).
 
-**Not everything follows the contract yet.** The core functions do, for any
-annotation column. Until the rest does:
+**Not everything follows the contract yet.** The core functions and the
+headless API do, for any annotation column. Until the rest does:
 
 - the Object Classification widget still annotates one fixed column,
   `user_class`, with integer classes, and writes `pred_class`. Its predictions
-  do take the classes and colors of `user_class` as described here;
-- headless `apply_classifier(...)` takes `user_class` as the annotation column,
-  whichever column the classifier was trained on, and writes to a column the
-  caller names;
-- nothing checks rule 10 before it writes predictions. The check exists
-  (`validate_classification_columns(...)`), but no writer calls it;
+  do take the classes and colors of `user_class` as described here, but it
+  does not check rule 10 before it writes them
+  (`validate_classification_columns(...)`);
+- so a classifier exported by the widget has integer classes. Headless applies
+  it to `user_class` only, and writes `user_class_pred`, which the widget does
+  not show;
 - Spatial Query gives a new class the default color of its position, which can
   be a color another class has. It refuses only `pred_class` and
   `pred_class_confidence` as prediction columns, not every prediction column.
@@ -99,7 +99,9 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
 
 10. A prediction column belongs to an annotation column only when its
     `uns["classifier_config"]` entry says so. Any other column of that name is
-    the user's own, and is never changed.
+    the user's own, and is never changed. This also holds when the table does
+    not have the annotation column: a classifier can be applied to a new
+    sample without annotations.
 11. A prediction column cannot be an annotation column, nor can the region or
     instance column, or a column whose classes are not names.
 
@@ -109,7 +111,10 @@ The colors are the first three default colors: yellow, cyan and magenta. The
 test `test_classes_and_colors_step_by_step` follows the same steps. Next to
 it, `test_random_edits_keep_the_contract` checks the rules after each of many
 random edits, trainings and applied classifiers; when it fails, it names the
-steps. Extend it with every new kind of edit.
+steps. It makes the predictions up.
+`test_random_edits_with_classifiers_keep_the_contract` makes the same edits and
+checks with real classifiers: it fits them, exports them, and applies the files
+with the headless API. Extend both with every new kind of edit.
 
 | Step | `cd8` | `cd8_pred` | Rule |
 | --- | --- | --- | --- |
@@ -126,7 +131,8 @@ different classes in one color.
 An exported classifier that knows CD8+, CD14+ and NK, applied to one region
 only, keeps the colors the table has (rule 9). The test
 `test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_removed_class`
-has the same example.
+has the same example, and `test_train_export_and_apply_to_another_sample`
+follows it from training on one sample to applying the file to another.
 
 | Class | `cd8` | `cd8_pred` before | Classifier | `cd8_pred` after | Its color comes from (step of rule 9) |
 | --- | --- | --- | --- | --- | --- |
@@ -175,8 +181,9 @@ yet.
   [`src/spatiato/core/object_classification/columns.py`](../../src/spatiato/core/object_classification/columns.py).
 - Predictions: `prediction_classes_from_annotations` (rule 6),
   `prediction_classes_from_column_and_classifier` (rule 9),
-  `write_prediction_state` (rule 8) and `validate_classification_columns`
-  (rule 10) in
+  `write_prediction_state` (rule 8), `validate_classification_columns`,
+  `resolve_annotation_column_to_predict` and
+  `_validate_own_prediction_columns` (rules 10 and 11) in
   [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).
 - Colors: `resolve_table_categorical_palette` and `next_unused_default_color`
   in [`src/spatiato/core/class_palette.py`](../../src/spatiato/core/class_palette.py).

@@ -23,7 +23,8 @@ work ([`table_state.md`](table_state.md)).
   `apply_spatial_annotation(...)`, and cannot create one.
 - **Prediction class column:** the predicted class of each row, a categorical
   column with the same kind of class ids. The widget writes `pred_class`;
-  headless `apply_classifier(...)` writes any column the caller names.
+  headless `apply_classifier(...)` writes the one derived from the annotation
+  column, `prediction_column(column)`, that is `f"{column}_pred"`.
 - **Confidence column:** the probability of the predicted class, a float in
   [0, 1]. Its name is derived from the class column, never chosen:
   `prediction_confidence_column(column)`, that is `f"{column}_confidence"`.
@@ -63,9 +64,8 @@ work ([`table_state.md`](table_state.md)).
   entry with the selection; it can miss a change (see "When the model is
   stale").
 - **Untrained:** after a reload, the table has no entry of the widget's own
-  for `pred_class`: nothing was trained, or another writer, such as headless
-  `apply_classifier(...)`, wrote that column last. The widget asks the user to
-  train.
+  for `pred_class`: nothing was trained, or another writer wrote that column
+  last. The widget asks the user to train.
 - **Model snapshot** (`ClassifierModelSnapshot`): the fitted estimator, the
   colors of its classes and its feature metadata, kept in memory by the
   widget's controller, for export. The table never holds an estimator.
@@ -111,7 +111,7 @@ SpatialData is backed. It wraps the core `apply_classifier(...)` in
 
 ```mermaid
 flowchart TD
-    h_entry(["apply_classifier<br/>(also via the _from_path and<br/>_with_feature_extraction variants)"]) -- ClassifierExportBundle --> h_check["Check the bundle<br/>against the feature matrix,<br/>resolve the prediction regions"]
+    h_entry(["apply_classifier<br/>(also via the _from_path and<br/>_with_feature_extraction variants)"]) -- ClassifierExportBundle --> h_check["Check the annotation column and<br/>its prediction columns, and the bundle<br/>against the feature matrix;<br/>resolve the prediction regions"]
     h_check --> h_predict["Read the prediction rows,<br/>skip rows without finite features,<br/>predict"]
     h_predict --> h_write["Write the prediction columns,<br/>created if missing, and the entry"]
     h_write -- ClassifierApplyResult --> h_backed{"Backed?"}
@@ -278,8 +278,8 @@ The classifier config entry (`build_classifier_config_entry(...)`) holds:
 | Field | Widget | Headless `apply_classifier(...)` |
 | --- | --- | --- |
 | `source` | `"widget"` | `"apply_classifier"` |
-| `pred_class_column`, `pred_confidence_column` | `pred_class`, `pred_class_confidence` | the caller's column and its derived confidence column |
-| `annotation_column` | `user_class` | `None` |
+| `pred_class_column`, `pred_confidence_column` | `pred_class`, `pred_class_confidence` | derived from the annotation column, such as `cd8_pred` and `cd8_pred_confidence` |
+| `annotation_column` | `user_class` | the requested annotation column, or the bundle's; the table may not have it |
 | `feature_key` | the selected key | the key it applied to |
 | `prediction_regions` | the labels elements of the prediction scope | the requested labels elements, or every one of the table |
 | `prediction_timestamp` | when it was trained, or when it was found ineligible | when it was applied |
@@ -312,12 +312,13 @@ with `obs["user_class"]` and `uns["user_class_colors"]`, and source
 Headless is not connected to the widget's app state. On backed SpatialData it
 writes through `persist_table_components(...)`
 (`_write_backed_prediction_state_if_needed(...)`): one `obs` path, which
-writes the whole `obs`, and the `uns` keys `user_class_colors`, the class
-column's colors and `classifier_config`, each only when it exists in memory.
-So unsaved changes in the same SpatialData object reach the store too: every
-unsaved `obs` change, and unsaved changes to those three `uns` keys, such as
-the widget's own `classifier_config` entry. As after any Write, the table's
-`obs` and `uns` are then new objects, read back from the store (see
+writes the whole `obs`, and the `uns` keys with the class column's colors, the
+colors of every annotation column and `classifier_config`, each only when it
+exists in memory. So unsaved changes in the same SpatialData object reach the
+store too: every unsaved `obs` change, and unsaved changes to those `uns` keys,
+such as the widget's own `classifier_config` entry. The colors of the
+annotation columns go along because their classes do. As after any Write, the
+table's `obs` and `uns` are then new objects, read back from the store (see
 [`table_state.md`](table_state.md)).
 
 ## The table's state when it is bound
@@ -367,12 +368,10 @@ prediction creates them.
 
   Only these fields are compared (see "When the model is stale").
 - **Headless on the same SpatialData:** the widget is not notified. Backed,
-  headless writes to the store, and a Reload shows the new predictions; after
-  a headless apply on `pred_class`, the widget is untrained, since the entry's
-  `source` is `"apply_classifier"`. Unbacked, there is no store to reload
-  from: the table already holds the new predictions, but the Labels layer is
-  not restyled until another change refreshes it, and the widget still
-  reports, and can export, its own model.
+  headless writes to the store, and a Reload loads the new predictions.
+  Unbacked, there is no store to reload from: the table already holds them.
+  Either way they are in columns such as `cd8_pred`, and the widget shows only
+  `pred_class`, so its own predictions and its model stay as they were.
 
 ## Export and apply
 
@@ -413,6 +412,11 @@ has to be exported again.
 
 Headless `apply_classifier(...)` checks, before it reads any value:
 
+- the annotation column, by default the bundle's, can be annotated, if the
+  table has it, and is not a prediction column. Its prediction columns, if
+  they exist, are its own and valid, so a column of the user's is never
+  overwritten (`resolve_annotation_column_to_predict(...)`). A bundle with
+  integer classes applies to `user_class` only;
 - the target matrix and its metadata record exist
   (`_validate_feature_matrix_compatible_with_bundle(...)`);
 - its `feature_columns` equal the bundle's, in the same order. The source kind
@@ -426,24 +430,19 @@ Headless `apply_classifier(...)` checks, before it reads any value:
   instead of being skipped (`_resolve_prediction_regions(...)`). Without
   `prediction_regions`, every labels element of the table is predicted.
 
-The columns it writes, and `user_class`, are checked only when it writes,
-after the rows are read and predicted: the class column must be categorical
-with positive integer categories, the two prediction columns must exist
-together, the confidence column must be floating point, and `user_class`, if
-present, must be valid to derive the colors from. Unlike the widget's check
-before binding, the confidence range and the missing values are not checked.
-
-`apply_classifier_with_feature_extraction(...)` first calculates the matrix
-with `compute_features_for_classifier(...)`, with the bundle's feature names
-and, for intensity features, its `source_channels`, then applies the model to
-the labels elements it calculated. A bundle trained on a custom matrix cannot
-calculate its features this way.
+`apply_classifier_with_feature_extraction(...)` checks the columns first, so
+nothing is calculated or written when they are refused. It then calculates the
+matrix with `compute_features_for_classifier(...)`, with the bundle's feature
+names and, for intensity features, its `source_channels`, and applies the model
+to the labels elements it calculated. A bundle trained on a custom matrix
+cannot calculate its features this way.
 
 ## Errors and outcomes
 
 | Situation | Found by | Table changed? | Widget | Headless |
 | --- | --- | --- | --- | --- |
-| Invalid class or prediction columns | `validate_object_classification_table_state`, before binding; headless: `prediction_classes_from_column_and_classifier`, after reading and predicting | no | table not bound, status card | exception, for `user_class` and the columns it writes; the confidence range and missing values are not checked |
+| Invalid class or prediction columns | `validate_object_classification_table_state`, before binding; headless: `resolve_annotation_column_to_predict`, before reading | no | table not bound, status card | exception, for the annotation column and the columns it writes |
+| The prediction columns are the user's own | headless: `resolve_annotation_column_to_predict` | no | – | exception |
 | Feature matrix or its metadata record missing, invalid or mismatched, also a matrix without columns | the summary (`"metadata"`); headless: `_validate_feature_matrix_compatible_with_bundle` | no | Train disabled, status | exception |
 | No table rows in the prediction scope, fewer than 2 labeled rows or 2 classes | the summary (`"data"`) | Auto-train: prediction scope cleared; reason recorded if `pred_class` exists | Train disabled, status | – |
 | Fewer than 2 labeled rows or 2 classes after skipping rows without finite features | the worker | prediction scope cleared; reason recorded if `pred_class` exists | status | – |
@@ -462,6 +461,7 @@ calculate its features this way.
   `store_classifier_config_entry`, `get_classifier_config_entry`,
   `validate_object_classification_table_state`,
   `validate_classification_columns`, `validate_prediction_columns`,
+  `resolve_annotation_column_to_predict`, `_validate_own_prediction_columns`,
   `_validate_feature_matrix_compatible_with_bundle`,
   `_validate_estimator_matches_feature_matrix`, `_resolve_prediction_regions`,
   `_read_rows_with_finite_features`, `PredictionClasses`,

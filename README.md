@@ -91,8 +91,10 @@ Interactive(hp.io.read_zarr(path))
 
 Export a trained classifier from **Object Classification** and apply it to
 other samples or datasets. spatiato computes the features the classifier
-needs, then writes the predictions to the `pred_class` and
-`pred_class_confidence` columns of the table.
+needs, then writes the predictions to the table, in columns named after the
+annotation column the classifier was trained on: `user_class_pred` and
+`user_class_pred_confidence`. An existing column of your own with such a name
+is never overwritten.
 
 ```python
 import harpy as hp
