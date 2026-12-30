@@ -2,8 +2,9 @@
 
 Status: data model and widget agreed, with renaming and removing a class. The
 widget's layout was agreed from the Object Classification mockups, step 3 of
-[`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 to 3 of the
-[order of the work](#order-of-the-work) are done.
+[`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 to 5 of the
+[order of the work](#order-of-the-work) are done; step 6, the widget, is
+agreed in seven parts.
 
 ## Goal
 
@@ -120,9 +121,9 @@ For an annotation column `cd8`:
   have "CD8+". Remove the class and clear their annotations?'. It then clears
   those annotations and removes the class. The user does not have to clear
   each object first.
-- **Predictions of a removed class** stay until the next training, as after
-  any other change to the annotations: the model is marked stale, only when
-  there is a model, and Auto-train replaces them at once. The next training
+- **Predictions of a removed class** stay until the next training. When
+  objects had the class, the model is marked stale, only when there is a
+  model, and Auto-train replaces the predictions at once. The next training
   takes the class out of the prediction column too, as the prediction column
   gets the annotation column's classes.
 - **Renaming a class** renames it in the annotation column and in the
@@ -148,6 +149,9 @@ A clean break, without migration:
   table as ordinary columns; nothing writes or reads them again.
 - The export bundle moves to schema version 3. A bundle of version 2 is
   refused, as any other version already is.
+- A bundle of version 3 with integer classes, exported before the widget had
+  class names, is refused from part 4 of step 6 on, with a message to train
+  and export again.
 
 ## Export And Headless
 
@@ -193,8 +197,9 @@ A clean break, without migration:
   `user_class` special case goes.
 - It refuses prediction columns, the columns with a `classifier_config` entry,
   in place of the three fixed names.
-- Object Classification marks its model stale when its annotation column
-  changes, from either widget, as it does now for `user_class`.
+- Object Classification marks its model stale when objects get or lose a class
+  of its annotation column, from either widget, as it does now for
+  `user_class`.
 - A value typed in Spatial Query gets its colour by the same rule as a class
   added in Object Classification: the first default colour not in use.
 
@@ -208,6 +213,10 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
   table…". "Create column…" shows a "New column name" field. The new column is
   written to the table with its first class, so the widget never writes an
   empty column.
+- **The widget never chooses a column itself**, also when the table has only
+  one. The list has every categorical column with text values, so also
+  `condition` or `leiden`, and a stray click would edit it. When the user
+  chooses another table, the chosen column stays if the new table has it too.
 - **A column with integer classes** is not offered. While no column is chosen,
   the status card names the columns it leaves out, for example 'Left out:
   "user_class", whose classes are numbers.'
@@ -218,6 +227,11 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
   its number, a colour swatch, the class name, how many objects have it, and a
   ×. A click on a row, or its number key (1 to 9), makes that class the active
   class, and the active row is highlighted.
+- **The number keys take over keys of napari.** On a labels layer, napari uses
+  1 to 7 for its own tools: 1 erases and 2 paints. The widget therefore uses
+  the number keys only while a column with classes is chosen; napari's tools
+  stay available as buttons. A test first has to show that the widget's key
+  wins: otherwise 2 would start painting over the segmentation.
 - **Removing and renaming:** the × removes a class, and asks first when
   objects have it. A double-click on a class name renames it in place.
 - **Picked object**, a form row with the picked object and its class, for
@@ -228,6 +242,19 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
 - The widget trains one model at a time, for the chosen annotation column.
   Choosing another column rebinds, as choosing another table does: the model is
   dropped, and nothing is reported stale.
+- **Which edits make the model stale**, when there is a model. Before, every
+  edit did:
+
+  | Edit | Model | Why |
+  | --- | --- | --- |
+  | Assign or clear a class, here or in Spatial Query | stale | the training data changed |
+  | Remove a class that objects have | stale | the training data changed |
+  | Rename a class | stale | the model, and so its export, still has the old name |
+  | Add a class | stays | no object has it yet |
+  | Remove a class that no object has | stays | the training data is the same |
+
+  `AnnotationStateChange` does not tell these apart: `annotation_changed` is
+  also true when only the list of classes changes.
 
 ## Order Of The Work
 
@@ -307,26 +334,66 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
      still needs integers in `user_class`: it would refuse the table when
      Spatial Query could write names there. They are now in one place,
      `_WIDGET_COLUMNS` in `core/spatial_query/annotation.py`.
-6. The widget, in small steps, with the cleanup items of step 3. It moves to
-   the new annotation functions and the derived prediction columns, and calls
-   `validate_classification_columns(...)` when it binds and before it writes;
-   `set_user_class_for_rows(...)`, `USER_CLASS_COLUMN`, `pred_class` and
-   `validate_object_classification_table_state(...)` are then removed, and with
-   them Spatial Query's special case of `user_class` and its reserved names
-   (`_WIDGET_COLUMNS`).
-   - **A message when stored colours are replaced.** When the stored colours do
-     not fit the classes, for example after an edit in another tool, every
-     class gets a default colour, also those whose colour was valid: it is
-     unknown which colour belonged to which class. The widget tells the user
-     so. `AnnotationStateChange` says that the colours changed, but not yet
-     why, so the core has to report the reason.
-   - **A test of the whole route in the widget, with a real model and class
-     names:** train, remove and rename a class, and train again, with the rules
-     of `docs/development/annotation_columns.md` checked after each step.
-   - **The random edits with a real classifier, through the widget's
-     controller:** in the test of step 4, a training then goes through the
-     controller, with its worker and its export, instead of a model that the
-     test fits itself.
+6. The widget, with the cleanup items of step 3 of the UI cleanup, in seven
+   parts. The fixed names and the integers run through annotating, training,
+   colouring and the widget at once. What can move first does, so that the
+   switch itself, part 3, stays as small as possible. Parts 2, 3, 5 and 6 are
+   reviewed with renders.
+
+   | Part | What changes | What the user sees |
+   | --- | --- | --- |
+   | 1. Training and colouring | Both take the annotation column, and handle names and integers | Predictions in `user_class_pred` |
+   | 2. Class list | A component of its own, not yet in the widget | Nothing |
+   | 3. The switch | The chosen column and class names | Named columns and class names |
+   | 4. Old code | The fixed names and the integers go | Spatial Query treats `user_class` as any column |
+   | 5. Layout | Three sections and the other layout items | The agreed mockup, with the old cards |
+   | 6. Status card | One card in place of five | The agreed card states |
+   | 7. Replaced colours | The core reports why colours changed | A message when stored colours were replaced |
+
+   1. **Training and colouring.** The classifier controller and the viewer
+      styling get the annotation column when they bind. The widget still
+      passes `user_class`, with integers.
+      - The predictions go to the derived columns, `user_class_pred` and
+        `user_class_pred_confidence`, as headless already writes them. Nothing
+        writes `pred_class` any more. As in headless, prediction columns of
+        the user's own are not overwritten.
+      - The predictions are coloured by their stored colours. Before,
+        `_read_prediction_class_color_lookup(...)` worked the colours out
+        again from the class number and ignored the stored ones, against
+        `docs/development/annotation_columns.md`.
+      - **The random edits with a real classifier, through the widget's
+        controller:** in the test of step 4, a training then goes through the
+        controller, with its worker and its export, instead of a model that
+        the test fits itself. It comes with this part, so that it protects the
+        switch.
+   2. **Class list.** The list of "The Widget", with its own tests: adding a
+      class, the active class, counts, renaming in place and the ×.
+   3. **The switch.** The Annotations field with "Create column…", the class
+      list, Color by, the Picked object row, "Assign (A)" and "Clear (R)".
+      - The widget moves to the new annotation functions, and calls
+        `validate_classification_columns(...)` when it binds and before it
+        writes.
+      - It follows what Spatial Query changes in the chosen column.
+      - **A test of the whole route in the widget, with a real model and class
+        names:** train, remove and rename a class, and train again, with the
+        rules of `docs/development/annotation_columns.md` checked after each
+        step.
+   4. **Old code.** Removed: `set_user_class_for_rows(...)`,
+      `USER_CLASS_COLUMN`, `PRED_CLASS_COLUMN`,
+      `validate_object_classification_table_state(...)`, Spatial Query's
+      special case of `user_class` and its reserved names (`_WIDGET_COLUMNS`),
+      and the integer classes in headless and in the export bundle.
+   5. **Layout.** The sections "Annotate objects", "Classify objects" and
+      "Table state", the shorter scope names, the "Register feature matrix"
+      row only when it is needed, and texts in the empty fields.
+   6. **Status card.** One card, with the states of the UI cleanup, and no
+      stale model before there is a model.
+   7. **A message when stored colours are replaced.** When the stored colours
+      do not fit the classes, for example after an edit in another tool, every
+      class gets a default colour, also those whose colour was valid: it is
+      unknown which colour belonged to which class. The widget tells the user
+      so. `AnnotationStateChange` says that the colours changed, but not yet
+      why, so the core has to report the reason.
 7. Docs: `docs/development/classifier.md`,
    `docs/development/labels_coloring.md`, the README and the notebooks.
    `docs/development/annotation_columns.md` has the contract between an

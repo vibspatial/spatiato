@@ -375,9 +375,10 @@ renders on macOS.
      the user names the annotation column and its classes, so one table holds
      several classifiers. That brings a field for the annotation column, the
      class list, and Color by for the chosen column; that document describes
-     them. It changes `spatiato.core`, the controllers and what the widget
-     does, an exception to the non-goals, agreed because the same form changes
-     either way.
+     them, and has the order of the work, in seven parts (its step 6). It
+     changes `spatiato.core`, the controllers and what the widget does, an
+     exception to the non-goals, agreed because the same form changes either
+     way.
    - The coordinate system, labels element and table, which both sections
      use, sit at the top without a heading, as in Annotation and Feature
      Extraction. Then three section headings (rule 6): "Annotate objects"
@@ -416,7 +417,7 @@ renders on macOS.
      | Metadata that does not match the matrix | Feature Matrix Unusable | `warning` |
      | Enough annotations to train | Ready to Train | `success` |
      | Trained | Classifier Trained | `success` |
-     | The annotations changed after training | Classifier Stale | `warning` |
+     | The class of an object changed, or a class was renamed, after training | Classifier Stale | `warning` |
 
      "Annotate Objects" says "Annotate at least 2 objects, in at least 2
      classes." A table without a feature matrix is a next step: 'Table
