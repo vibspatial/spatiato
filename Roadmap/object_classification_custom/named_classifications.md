@@ -32,7 +32,8 @@ convention of scanpy and squidpy: a categorical column, with its colours in
   - the confidence column and the colours are derived from the prediction
     column (`prediction_confidence_column(...)`, `f"{column}_colors"`);
   - `uns["classifier_config"]` holds one entry per prediction column;
-  - headless `apply_classifier(...)` writes to any `pred_class_column`;
+  - headless `apply_classifier(...)` writes to any `pred_class_column` (until
+    step 4);
   - the widget always writes `pred_class`.
 - Spatial Query annotates existing categorical columns with string or positive
   integer classes. It treats `user_class` apart (positive integers only),
@@ -258,20 +259,42 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
      records `user_class` as its annotation column.
    - Headless records no annotation column (`None`) until step 4.
    - The no-overwriting check, `validate_classification_columns(...)`, is
-     there; headless calls it from step 4, the widget from step 6. The legacy
-     `pred_class` of the widget is not checked.
+     there; the widget calls it from step 6, and headless has its own version
+     from step 4. The legacy `pred_class` of the widget is not checked.
 4. The export bundle, version 3, and the headless entry points. Headless
-   records the annotation column in its entry, and calls
-   `validate_classification_columns(...)` before it writes.
+   records the annotation column in its entry, and checks the columns before it
+   writes. Done:
    - **Colours of an exported classifier**, in the order of "Export And
-     Headless". Done in `prediction_classes_from_column_and_classifier(...)`,
-     except for the bundle's colours: they come with bundle version 3.
+     Headless". Done in `prediction_classes_from_column_and_classifier(...)`.
+   - **Bundle version 3** has the annotation column and the colour of each
+     class. Done. Its classes are names, or, until the widget moves to names in
+     step 6, integers.
+   - **The headless entry points** take the annotation column, by default the
+     bundle's, in place of the name of the prediction column. Done.
+     `resolve_annotation_column_to_predict(...)` checks the columns before
+     anything is read, calculated or written. It allows a table without the
+     annotation column, which `validate_classification_columns(...)` does not.
+     Until step 6, a bundle of the widget has integer classes: it applies to
+     `user_class` only, and its predictions go to `user_class_pred`, which the
+     widget does not show yet.
+   - **A test of the whole route, with a real model and class names.** Done:
+     train a model on "CD8+", "CD14+" and "NK", export it, read the file and
+     apply it to one region of a table with its own annotations and
+     predictions, as in the example of
+     `docs/development/annotation_columns.md`.
+   - **The random edits with a real classifier.** Done: the same edits and
+     checks as the test with random edits, but a training fits a model on the
+     annotated rows and exports it, and applying reads such a file and calls
+     the headless function, on one region or all. The expected predictions come
+     from the model itself. The test fits the model and writes its predictions
+     with the core functions the widget uses; step 6 replaces that part. The
+     test with made-up predictions stays: it is faster, so it tries more
+     sequences.
    - **The colour of the first class** follows the rule of
      `add_annotation_class(...)`. Done in `create_annotation_column(...)`.
    - `docs/development/annotation_columns.md` has both rules, and the test
      with random edits checks that applying a classifier never changes a
-     colour that is already in the table. Done; the bundle's colours are still
-     to be added to both.
+     colour that is already in the table. Done.
 5. Spatial Query: the special case and the reserved names, and colours of
    typed values by the rule of the annotation columns.
 6. The widget, in small steps, with the cleanup items of step 3. It moves to
@@ -285,6 +308,13 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
      unknown which colour belonged to which class. The widget tells the user
      so. `AnnotationStateChange` says that the colours changed, but not yet
      why, so the core has to report the reason.
+   - **A test of the whole route in the widget, with a real model and class
+     names:** train, remove and rename a class, and train again, with the rules
+     of `docs/development/annotation_columns.md` checked after each step.
+   - **The random edits with a real classifier, through the widget's
+     controller:** in the test of step 4, a training then goes through the
+     controller, with its worker and its export, instead of a model that the
+     test fits itself.
 7. Docs: `docs/development/classifier.md`,
    `docs/development/labels_coloring.md`, the README and the notebooks.
    `docs/development/annotation_columns.md` has the contract between an
