@@ -18,8 +18,9 @@ annotation column. Until the rest does:
 - the Object Classification widget still annotates one fixed column,
   `user_class`, with integer classes, and writes `pred_class`. Its predictions
   do take the classes and colors of `user_class` as described here;
-- headless `apply_classifier(...)` takes its colors from `user_class`, and
-  writes to a column the caller names;
+- headless `apply_classifier(...)` takes `user_class` as the annotation column,
+  whichever column the classifier was trained on, and writes to a column the
+  caller names;
 - nothing checks rule 10 before it writes predictions. The check exists
   (`validate_classification_columns(...)`), but no writer calls it;
 - Spatial Query gives a new class the default color of its position, which can
@@ -86,8 +87,13 @@ colors     uns["cd8_colors"]    ----->  uns["cd8_pred_colors"]
    it has in the table. Each class takes the first of these colors that it has:
    1. its color in the annotation column, if the table has that column;
    2. its color in the prediction column, unless another class has it;
-   3. the first default color that no class has, neither in the annotations
+   3. its color in the exported classifier, unless another class has it;
+   4. the first default color that no class has, neither in the annotations
       nor in the predictions.
+
+   The colors in the exported classifier are those its annotation column had
+   when it was trained. So a table without any of its classes looks like the
+   one it was trained on.
 
 **Ownership**
 
@@ -117,16 +123,20 @@ After "other" is removed, the predictions still show it in cyan until the next
 training. That is why "unsure" does not get cyan: the viewer would show two
 different classes in one color.
 
-An exported classifier that knows CD8+ and CD14+, applied to one region only,
-keeps the colors the table has (rule 9). The test
+An exported classifier that knows CD8+, CD14+ and NK, applied to one region
+only, keeps the colors the table has (rule 9). The test
 `test_prediction_classes_from_column_and_classifier_keep_the_color_of_a_removed_class`
 has the same example.
 
-| Class | `cd8` | `cd8_pred` before | `cd8_pred` after | Its color comes from |
-| --- | --- | --- | --- | --- |
-| CD8+ | yellow | yellow | yellow | 1. the annotations |
-| unsure, removed from `cd8` | | magenta | magenta | 2. the predictions |
-| CD14+, new | | | cyan | 3. the default colors |
+| Class | `cd8` | `cd8_pred` before | Classifier | `cd8_pred` after | Its color comes from (step of rule 9) |
+| --- | --- | --- | --- | --- | --- |
+| CD8+ | yellow | yellow | blue | yellow | 1. the annotations |
+| unsure, removed from `cd8` | | magenta | | magenta | 2. the predictions |
+| CD14+, new | | | red | red | 3. the exported classifier |
+| NK, new | | | yellow | cyan | 4. the default colors |
+
+NK cannot have yellow, because CD8+ has it. The first default color that no
+class has is cyan.
 
 ## What can surprise the user
 
@@ -141,8 +151,8 @@ has the same example.
 The two rows about stored colors that do not fit, or are missing, are about
 reading a column's colors. When an exported classifier is applied, prediction
 colors that do not fit, or are missing, are skipped instead: each class takes
-its color in the annotations, or else the first default color that no class
-has (rule 9, 1 and 3).
+its color in the annotations, or else in the exported classifier, or else the
+first default color that no class has (rule 9, without 2).
 
 Default colors that replace stored ones are written with the next edit of the
 column. Its result says that the colors changed

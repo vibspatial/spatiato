@@ -66,12 +66,12 @@ work ([`table_state.md`](table_state.md)).
   for `pred_class`: nothing was trained, or another writer, such as headless
   `apply_classifier(...)`, wrote that column last. The widget asks the user to
   train.
-- **Model snapshot** (`ClassifierModelSnapshot`): the fitted estimator and its
-  feature metadata, kept in memory by the widget's controller, for export. The
-  table never holds an estimator.
+- **Model snapshot** (`ClassifierModelSnapshot`): the fitted estimator, the
+  colors of its classes and its feature metadata, kept in memory by the
+  widget's controller, for export. The table never holds an estimator.
 - **Export bundle** (`ClassifierExportBundle`): a joblib file with the
-  estimator, its provenance and its feature metadata, to apply the model to
-  other data.
+  estimator, its annotation column, the colors of its classes, its provenance
+  and its feature metadata, to apply the model to other data.
 
 ## Entry points
 
@@ -262,8 +262,9 @@ The widget and headless differ only in which classes they give:
   others.
 
 Either way, a class of the annotation column takes its color there. In
-headless, a class that only the predictions have keeps its color, and any other
-class takes the first default color no class has yet. The rules are in
+headless, a class that only the predictions have keeps its color, and a class
+that is new to the table takes its color in the bundle. A color that another
+class has is replaced by a default color. The rules are in
 [`annotation_columns.md`](annotation_columns.md).
 
 Missing columns are created; a column, or the colors, is written only when it
@@ -386,9 +387,12 @@ unavailable, with that reason, although the model is current.
 The bundle (`build_classifier_export_bundle(...)`, a `ClassifierExportBundle`)
 holds:
 
-- `schema_version` (2);
+- `schema_version` (3);
 - `created_at`, `spatiato_version` and `sklearn_version`;
 - `estimator`, the fitted `RandomForestClassifier`;
+- `annotation_column`, the annotation column it learned from;
+- `class_colors`, the color of each class in `class_labels_seen`, as it was in
+  the annotation column when the model was trained;
 - `model_provenance`, as in the widget's entry;
 - `source_feature_metadata`, the training matrix's metadata record: its
   `feature_columns`, and how the features were calculated, including
@@ -400,8 +404,12 @@ with `joblib`, which uses pickle: only load bundles from trusted sources.
 `read_classifier_export_bundle(...)` checks the bundle type, then the schema
 version, before any other field; then the fields, the estimator type, the
 model type in `model_provenance`, the source kind, that there is at least one
-feature column, and that the estimator's feature count matches
-`feature_columns`. There is no migration from older schema versions.
+feature column, that the estimator's feature count matches `feature_columns`,
+and that the estimator, `class_labels_seen` and `class_colors` have the same
+classes, in the same order. The classes are all names, or all integers: the
+widget still trains on the integers of `user_class`. There is no migration from
+older schema versions: a file of version 1 or 2 is refused, and the classifier
+has to be exported again.
 
 Headless `apply_classifier(...)` checks, before it reads any value:
 
@@ -458,8 +466,8 @@ calculate its features this way.
   `_validate_estimator_matches_feature_matrix`, `_resolve_prediction_regions`,
   `_read_rows_with_finite_features`, `PredictionClasses`,
   `prediction_classes_from_annotations`,
-  `prediction_classes_from_column_and_classifier`, `_annotation_class_colors`,
-  `ScopePredictions`, `write_classifier_predictions`,
+  `prediction_classes_from_column_and_classifier`, `_add_free_class_colors`,
+  `_annotation_class_colors`, `ScopePredictions`, `write_classifier_predictions`,
   `write_prediction_state`, `_read_existing_prediction_columns` and
   `clear_predictions_for_row_positions` in
   [`src/spatiato/core/object_classification/classifier.py`](../../src/spatiato/core/object_classification/classifier.py).

@@ -433,7 +433,7 @@ def apply_classifier(
         column_classes=prediction_classes_from_column_and_classifier(
             table,
             resolved_pred_class_column,
-            classifier_classes=np.asarray(bundle.estimator.classes_).tolist(),
+            classifier_class_colors=bundle.class_colors,
             annotation_column=USER_CLASS_COLUMN,
         ),
         predictions=ScopePredictions(
@@ -476,62 +476,90 @@ def prediction_classes_from_column_and_classifier(
     table: AnnData,
     pred_class_column: str,
     *,
-    classifier_classes: Sequence[object],
+    classifier_class_colors: Mapping[Any, str],
     annotation_column: str,
 ) -> PredictionClasses:
-    """Return the classes the prediction column has, then the classifier's other classes.
+    """Return the classes a prediction column gets from an exported classifier, with their colors.
 
-    This is the rule for an exported classifier. It predicts only the regions
-    it is asked to, and its classes need not be those of earlier predictions.
-    `write_prediction_state(...)` drops every prediction whose class is not
-    among the returned ones, so the classes the column has must be included to
-    keep the predictions of the other regions.
+    The function decides two things, and writes nothing:
 
-    For example, a classifier that knows `CD8+` and `CD14+` is applied to
-    region A only::
+    - **Classes:** those the prediction column has, then the classifier's
+      other classes.
+    - **Colors:** a class keeps the color it has in the table; a class that is
+      new to the table gets its color from the classifier.
 
-        row  region  before    after
-        0    A       CD8+      CD14+     new prediction
-        1    A       unsure    CD8+      new prediction
-        2    B       CD8+      CD8+      not in the scope
-        3    B       unsure    unsure    not in the scope
+    Both parts below use one example. A classifier that knows `CD8+`, `CD14+`
+    and `NK` is applied to region A only. The table already has predictions of
+    `CD8+` and `unsure`, and `unsure` was since removed from the annotations.
+
+    **Classes**
+
+    An exported classifier predicts only the regions it is asked to, and the
+    other regions keep their predictions. So the classes the column has must
+    stay: `write_prediction_state(...)`, which writes the predictions, drops
+    every prediction whose class is not among the returned ones::
+
+                     prediction column
+        row  region  before applying  after applying  what happens
+        0    A       CD8+             CD14+           predicted again
+        1    A       unsure           CD8+            predicted again
+        2    B       CD8+             CD8+            kept, not in region A
+        3    B       unsure           unsure          kept, not in region A
 
         classes the column has          CD8+, unsure
-        + classifier's other classes    CD14+
-        = returned classes              CD8+, unsure, CD14+
+        + classifier's other classes    CD14+, NK
+        = returned classes              CD8+, unsure, CD14+, NK
 
-    This function only returns the classes; `write_prediction_state(...)`
-    writes the predictions. Without `unsure` among the classes, row 3 would
-    lose its prediction.
+    Without `unsure` among the classes, row 3 would lose its prediction. `NK`
+    is among them although no object is predicted as `NK`.
 
-    A class keeps the color it has in the table. Each class takes the first of
-    these colors that it has:
+    **Colors**
+
+    Each class takes the first of these colors that it has:
 
     1. its color in the annotation column, if the table has that column;
     2. its color in the prediction column, unless another class has it;
-    3. the first default color that no class has, neither in the annotations
+    3. its color in the classifier, unless another class has it;
+    4. the first default color that no class has, neither in the annotations
        nor in the predictions.
 
-    In the example, with `unsure` removed from the annotations::
+    "Step" is the number in this list that gives the class its color::
 
-        class    annotations  predictions before  predictions after
-        CD8+     yellow       yellow              yellow     1
-        unsure   -            magenta             magenta    2
-        CD14+    -            -                   cyan       3
+                          colors before applying            after applying
+        class    annotations  predictions  classifier    predictions  step
+        CD8+     yellow       yellow       blue          yellow       1
+        unsure   -            magenta      -             magenta      2
+        CD14+    -            -            red           red          3
+        NK       -            -            yellow        cyan         4
 
-    Without 2, `unsure` would become cyan and `CD14+` would get its magenta.
+    `NK` cannot have yellow, because `CD8+` has it. The first default color
+    that no class has is cyan.
+
     Prediction colors that do not fit the classes, for example because their
     number differs, are not used.
+
+    Parameters
+    ----------
+    table
+        The table the classifier is applied to.
+    pred_class_column
+        The prediction column. The table does not need to have it yet.
+    classifier_class_colors
+        The classes the classifier knows, each with its color
+        (`ClassifierExportBundle.class_colors`).
+    annotation_column
+        The annotation column, for the colors of its classes. The table does
+        not need to have it.
     """
     existing_columns = _read_existing_prediction_columns(table, pred_class_column)
     existing_classes: list[object] = [] if existing_columns is None else existing_columns[0].cat.categories.tolist()
     classes = list(existing_classes)
-    for class_value in classifier_classes:
+    for class_value in classifier_class_colors:
         if class_value not in classes:
             classes.append(class_value)
 
-    # The colors the table has come first, for all classes, so that a default
-    # color is never one that a later class already has.
+    # One source of colors at a time, for all classes, so that a class never
+    # takes a color that a later class has in a source that comes first.
     class_colors: dict[object, str] = {}
     if annotation_column in table.obs:
         class_colors = _annotation_class_colors(table, annotation_column)
@@ -541,11 +569,8 @@ def prediction_classes_from_column_and_classifier(
         categories=existing_classes,
     )
     if palette_source == "stored":
-        used_colors = {to_rgba(color) for color in class_colors.values()}
-        for class_value, color in zip(existing_classes, pred_palette, strict=True):
-            if class_value not in class_colors and to_rgba(color) not in used_colors:
-                class_colors[class_value] = color
-                used_colors.add(to_rgba(color))
+        _add_free_class_colors(class_colors, dict(zip(existing_classes, pred_palette, strict=True)))
+    _add_free_class_colors(class_colors, classifier_class_colors)
     for class_value in classes:
         if class_value not in class_colors:
             class_colors[class_value] = next_unused_default_color(list(class_colors.values()))
@@ -555,6 +580,15 @@ def prediction_classes_from_column_and_classifier(
         classes=tuple(classes),
         colors=tuple(class_colors[class_value] for class_value in classes),
     )
+
+
+def _add_free_class_colors(class_colors: dict[object, str], candidates: Mapping[Any, str]) -> None:
+    """Add to `class_colors` the candidates whose class has no color yet, and whose color no class has."""
+    used_colors = {to_rgba(color) for color in class_colors.values()}
+    for class_value, color in candidates.items():
+        if class_value not in class_colors and to_rgba(color) not in used_colors:
+            class_colors[class_value] = color
+            used_colors.add(to_rgba(color))
 
 
 def _annotation_class_colors(table: AnnData, annotation_column: str) -> dict[object, str]:
