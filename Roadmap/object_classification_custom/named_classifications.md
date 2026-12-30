@@ -95,9 +95,11 @@ For an annotation column `cd8`:
   still have gets its colour back when it is added again, unless another class
   has that colour by then. Before, a new class got the default colour of its
   position; after a class is removed, that colour can be one another class
-  already has. A
-  prediction takes the colour its class has in the annotation column, so the
-  two columns' colours line up one to one.
+  already has. The first class of a new annotation column follows the same
+  rule: from step 4, a table can have the predictions of a column before the
+  column itself. At training, a prediction takes the colour its class has in
+  the annotation column, so the two columns' colours line up one to one. For
+  an exported classifier, see "Export And Headless".
 - **Which columns can be the annotation column:** a categorical column whose
   categories are strings, or that has no categories yet; not the region or
   instance column; and not a prediction column, that is, a column with a
@@ -154,8 +156,31 @@ A clean break, without migration:
   annotation column, by default the bundle's, and write its derived prediction
   and confidence columns. The caller no longer names the prediction column
   itself, so headless predictions follow the same naming rule as the widget's.
-- A prediction takes its class's colour from the target table's annotation
-  column; when that column has no colour for the class, from the bundle.
+- **Applying an exported classifier never changes a colour that is already in
+  the table.** Each class of the prediction column takes the first of these
+  colours that it has:
+  1. its colour in the annotation column, as at training;
+  2. its colour in the prediction column;
+  3. its colour in the bundle;
+  4. the first default colour that no class has.
+
+  A colour from 2 or 3 is skipped when another class in the table, in the
+  annotations or in the predictions, already has it, so two classes never
+  share a colour. Consequences:
+  - Without 2, a class that only the predictions have would change colour when
+    a classifier that does not know it is applied to another region: a class
+    removed from the annotations, or any class of a table without
+    annotations. The new class could even get the colour that class had.
+  - The table comes before the bundle: a class that is yellow in the table and
+    red in the bundle stays yellow. A table without these classes, for example
+    of a new sample, gets the colours of the bundle.
+  - Only prediction colours that break the rules already are replaced, for
+    example after an edit in another tool: one that differs from the class's
+    colour in the annotations, or that another class has. When the stored
+    colours do not fit the classes, for example because their number differs,
+    none of them count, and those classes continue at 3.
+  - Training does not change: the predictions get exactly the classes and
+    colours of the annotation column.
 - **Headless keeps classes.** It predicts only the regions it is asked to, so
   the prediction column keeps the classes it has, and gets the bundle's other
   classes after them. It does not take out a class, as training in the widget
@@ -238,6 +263,15 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
 4. The export bundle, version 3, and the headless entry points. Headless
    records the annotation column in its entry, and calls
    `validate_classification_columns(...)` before it writes.
+   - **Colours of an exported classifier**, in the order of "Export And
+     Headless". `prediction_classes_from_column_and_classifier(...)` does not
+     look at the prediction column's own colours yet.
+   - **The colour of the first class.** `create_annotation_column(...)` always
+     gives it the first default colour, which a predicted class can already
+     have. It has to follow the rule of `add_annotation_class(...)`.
+   - `docs/development/annotation_columns.md` gets both rules, and the test
+     with random edits checks that applying a classifier never changes a
+     colour that is already in the table.
 5. Spatial Query: the special case and the reserved names, and colours of
    typed values by the rule of the annotation columns.
 6. The widget, in small steps, with the cleanup items of step 3. It moves to
