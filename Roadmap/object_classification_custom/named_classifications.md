@@ -264,14 +264,14 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
    records the annotation column in its entry, and calls
    `validate_classification_columns(...)` before it writes.
    - **Colours of an exported classifier**, in the order of "Export And
-     Headless". `prediction_classes_from_column_and_classifier(...)` does not
-     look at the prediction column's own colours yet.
-   - **The colour of the first class.** `create_annotation_column(...)` always
-     gives it the first default colour, which a predicted class can already
-     have. It has to follow the rule of `add_annotation_class(...)`.
-   - `docs/development/annotation_columns.md` gets both rules, and the test
+     Headless". Done in `prediction_classes_from_column_and_classifier(...)`,
+     except for the bundle's colours: they come with bundle version 3.
+   - **The colour of the first class** follows the rule of
+     `add_annotation_class(...)`. Done in `create_annotation_column(...)`.
+   - `docs/development/annotation_columns.md` has both rules, and the test
      with random edits checks that applying a classifier never changes a
-     colour that is already in the table.
+     colour that is already in the table. Done; the bundle's colours are still
+     to be added to both.
 5. Spatial Query: the special case and the reserved names, and colours of
    typed values by the rule of the annotation columns.
 6. The widget, in small steps, with the cleanup items of step 3. It moves to
