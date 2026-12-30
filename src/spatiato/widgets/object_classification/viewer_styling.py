@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -10,13 +10,11 @@ from matplotlib.colors import to_rgba
 
 from spatiato.core.class_palette import (
     DEFAULT_NEUTRAL_COLOR,
-    default_labeled_class_color,
-    normalize_class_values,
+    read_class_values,
+    read_classes,
     resolve_table_categorical_palette,
 )
-from spatiato.core.object_classification.annotation import (
-    USER_CLASS_COLUMN,
-)
+from spatiato.core.object_classification.columns import prediction_column, prediction_confidence_column
 from spatiato.core.spatialdata import (
     SpatialDataTableMetadata,
     get_table,
@@ -31,10 +29,6 @@ from spatiato.viewer.labels_colormap import (
     compact_continuous_label_colormap_from_values,
 )
 from spatiato.viewer.labels_styling import _build_labels_features, _get_region_rows_by_instance
-from spatiato.widgets.object_classification.controller import (
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
 
 if TYPE_CHECKING:
     from anndata import AnnData
@@ -43,16 +37,29 @@ if TYPE_CHECKING:
 
     from spatiato.widgets.object_classification.annotation_controller import UserClassAnnotationChange
 
-COLOR_BY_USER_CLASS = USER_CLASS_COLUMN
-COLOR_BY_PRED_CLASS = PRED_CLASS_COLUMN
-COLOR_BY_PRED_CONFIDENCE = PRED_CONFIDENCE_COLUMN
-COLOR_BY_OPTIONS = (
-    COLOR_BY_USER_CLASS,
-    COLOR_BY_PRED_CLASS,
-    COLOR_BY_PRED_CONFIDENCE,
+# What the labels layer is colored by. The column each stands for follows from
+# the annotation column, see `color_by_column(...)`.
+ColorBy = Literal["annotations", "predictions", "confidence"]
+COLOR_BY_ANNOTATIONS: ColorBy = "annotations"
+COLOR_BY_PREDICTIONS: ColorBy = "predictions"
+COLOR_BY_CONFIDENCE: ColorBy = "confidence"
+COLOR_BY_OPTIONS: tuple[ColorBy, ...] = (
+    COLOR_BY_ANNOTATIONS,
+    COLOR_BY_PREDICTIONS,
+    COLOR_BY_CONFIDENCE,
 )
 
 PRED_CONFIDENCE_COLORMAP = "plasma"
+
+
+def color_by_column(color_by: ColorBy, annotation_column: str) -> str:
+    """Return the table column the labels are colored by, such as `cd8_pred` for the predictions of `cd8`."""
+    if color_by == COLOR_BY_ANNOTATIONS:
+        return annotation_column
+    pred_class_column = prediction_column(annotation_column)
+    if color_by == COLOR_BY_PREDICTIONS:
+        return pred_class_column
+    return prediction_confidence_column(pred_class_column)
 
 
 class ClassStateError(ValueError):
@@ -60,7 +67,11 @@ class ClassStateError(ValueError):
 
 
 class ViewerStylingController:
-    """Manage labels-layer styling from user labels and classifier outputs."""
+    """Manage labels-layer styling from an annotation column and its predictions.
+
+    The colors of the classes, in the annotations and in the predictions, are
+    those stored in the table; see `docs/development/annotation_columns.md`.
+    """
 
     def __init__(self, viewer_adapter: ViewerAdapter) -> None:
         self._viewer_adapter = viewer_adapter
@@ -70,10 +81,12 @@ class ViewerStylingController:
         self._selected_coordinate_system: str | None = None
         self._selected_table_name: str | None = None
         self._selected_table_metadata: SpatialDataTableMetadata | None = None
-        self._color_by = COLOR_BY_USER_CLASS
+        # `None` only before the first `bind(...)`, when there is no layer either.
+        self._selected_annotation_column: str | None = None
+        self._color_by: ColorBy = COLOR_BY_ANNOTATIONS
 
     @property
-    def color_by(self) -> str:
+    def color_by(self) -> ColorBy:
         """Return the current labels-layer coloring mode."""
         return self._color_by
 
@@ -88,8 +101,14 @@ class ViewerStylingController:
         labels_name: str | None,
         table_name: str | None,
         coordinate_system: str | None = None,
+        *,
+        annotation_column: str,
     ) -> None:
-        """Bind styling to the selected labels layer and annotation table."""
+        """Bind styling to the selected labels layer, and to an annotation column of the selected table.
+
+        The classes of the column are names or positive integers. The table
+        does not need to have the column, or its predictions, yet.
+        """
         next_layer = None
         if sdata is not None and labels_name is not None:
             next_layer = self._viewer_adapter.get_loaded_primary_labels_layer(
@@ -108,8 +127,9 @@ class ViewerStylingController:
         self._selected_coordinate_system = coordinate_system
         self._selected_table_name = table_name
         self._selected_table_metadata = next_table_metadata
+        self._selected_annotation_column = annotation_column
 
-    def set_color_by(self, color_by: str) -> None:
+    def set_color_by(self, color_by: ColorBy) -> None:
         """Set the active coloring mode for the bound labels layer."""
         if color_by not in COLOR_BY_OPTIONS:
             raise ValueError(f"Unsupported color mode `{color_by}`.")
@@ -140,25 +160,23 @@ class ViewerStylingController:
             feature_rows = self._get_region_feature_rows()
 
         default_color = self._get_not_in_table_color()
-        if self._color_by == COLOR_BY_PRED_CONFIDENCE:
+        color_column = self._column(self._color_by)
+        if self._color_by == COLOR_BY_CONFIDENCE:
             self._labels_layer.colormap = compact_continuous_label_colormap_from_values(
-                feature_rows[PRED_CONFIDENCE_COLUMN],
+                feature_rows[color_column],
                 colormap_name=PRED_CONFIDENCE_COLORMAP,
                 missing_color=MISSING_CONTINUOUS_COLOR,
                 default_color=default_color,
                 value_range=(0.0, 1.0),
             )
         else:
-            class_values_by_instance = feature_rows[self._color_by]
-            category_column = USER_CLASS_COLUMN
-            if self._color_by == COLOR_BY_PRED_CLASS:
-                category_column = PRED_CLASS_COLUMN
+            class_values_by_instance = feature_rows[color_column]
 
-            # Object-classification values are class ids, not colors. Resolve
+            # Object-classification values are classes, not colors. Resolve
             # them through the class palette stored in table `.uns`; generic
             # styled-labels coloring intentionally uses a separate color path.
             class_color_lookup = self._get_class_color_lookup(
-                category_column=category_column,
+                color_column,
                 observed_class_values=class_values_by_instance,
             )
 
@@ -174,7 +192,7 @@ class ViewerStylingController:
             self._labels_layer.colormap = compact_categorical_label_colormap_from_values(
                 class_values,
                 categories=categories,
-                palette=[class_color_lookup[class_id] for class_id in categories],
+                palette=[class_color_lookup[category] for category in categories],
                 default_color=default_color,
                 missing_color=DEFAULT_NEUTRAL_COLOR,
                 background_value=0,
@@ -202,7 +220,7 @@ class ViewerStylingController:
         Returns ``True`` when the row-scoped update was fully applied. Returns
         ``False`` when the caller should fall back to a normal full refresh.
         """
-        if self._labels_layer is None or self._color_by != COLOR_BY_USER_CLASS:
+        if self._labels_layer is None or self._color_by != COLOR_BY_ANNOTATIONS:
             return False
 
         feature_rows = self._build_user_class_annotation_features(change)
@@ -230,7 +248,7 @@ class ViewerStylingController:
         class_id = change.class_id
         if class_id is None:
             # Clearing the class does not remove the object from the table: its row
-            # stays, with an empty `user_class`. Color it as unlabeled (neutral), not
+            # stays, without a class. Color it as unlabeled (neutral), not
             # as an object without a table row (transparent).
             result = colormap.set_label_missing(instance_id)
         else:
@@ -261,8 +279,8 @@ class ViewerStylingController:
     def refresh_user_class_feature_only(self, change: UserClassAnnotationChange) -> bool:
         """Refresh one user-class feature value without repainting label colors.
 
-        This is the direct-annotation fast path for prediction color modes:
-        annotation changes `user_class`, while `pred_class`/`pred_class_confidence`
+        This is the direct-annotation fast path for coloring by predictions or
+        confidence: annotation changes the annotation column, while those
         colors are refreshed only when the classifier writes predictions.
         """
         if self._labels_layer is None:
@@ -282,7 +300,8 @@ class ViewerStylingController:
         features = getattr(self._labels_layer, "features", None)
         if not isinstance(features, pd.DataFrame) or features.empty:
             return None
-        if "index" not in features or USER_CLASS_COLUMN not in features:
+        annotation_column = self._column(COLOR_BY_ANNOTATIONS)
+        if "index" not in features or annotation_column not in features:
             return None
 
         feature_index = pd.to_numeric(features["index"], errors="coerce")
@@ -291,19 +310,24 @@ class ViewerStylingController:
             return None
 
         updated_features = features.copy()
-        updated_features.loc[matching_rows, USER_CLASS_COLUMN] = (
+        updated_features.loc[matching_rows, annotation_column] = (
             pd.NA if change.class_id is None else int(change.class_id)
         )
         return updated_features
 
-    def _get_valid_user_class_color_lookup(self) -> dict[int, np.ndarray] | None:
+    def _get_valid_user_class_color_lookup(self) -> dict[str | int, np.ndarray] | None:
         table = self._get_bound_table()
-        if table is None or USER_CLASS_COLUMN not in table.obs:
+        annotation_column = self._column(COLOR_BY_ANNOTATIONS)
+        if table is None or annotation_column not in table.obs:
             return None
 
-        return self._get_class_color_lookup(
-            category_column=USER_CLASS_COLUMN,
-        )
+        return self._get_class_color_lookup(annotation_column)
+
+    def _column(self, color_by: ColorBy) -> str:
+        """Return the column that `color_by` stands for, for the bound annotation column."""
+        if self._selected_annotation_column is None:
+            raise RuntimeError("Bind an annotation column before styling labels.")
+        return color_by_column(color_by, self._selected_annotation_column)
 
     def _get_bound_table(self) -> AnnData | None:
         if self._selected_spatialdata is None or self._selected_table_name is None:
@@ -334,45 +358,37 @@ class ViewerStylingController:
     def _get_region_feature_rows(self) -> pd.DataFrame:
         """Return normalized labels features for the selected segmentation region.
 
-        The returned rows are indexed by label/instance id and include
-        `user_class`, `pred_class`, and `pred_class_confidence`. This is scoped to the
-        currently selected labels element, not necessarily the complete table.
+        The returned rows are indexed by label/instance id and include the
+        annotation column, its prediction column and its confidence column,
+        also those the table does not have yet, without values. This is scoped
+        to the currently selected labels element, not necessarily the complete
+        table.
         """
         region_rows = self._get_region_rows_by_instance()
         feature_rows = pd.DataFrame(index=region_rows.index.astype("int64", copy=False))
         feature_rows.index.name = "index"
 
-        if USER_CLASS_COLUMN in region_rows:
-            feature_rows[USER_CLASS_COLUMN] = normalize_class_values(
-                region_rows[USER_CLASS_COLUMN],
-                column_name=USER_CLASS_COLUMN,
-            )
-        else:
-            feature_rows[USER_CLASS_COLUMN] = pd.Series(
-                pd.NA,
-                index=feature_rows.index,
-                dtype="Int64",
-            )
+        for class_column in (self._column(COLOR_BY_ANNOTATIONS), self._column(COLOR_BY_PREDICTIONS)):
+            if class_column in region_rows:
+                try:
+                    feature_rows[class_column] = read_class_values(region_rows[class_column], column_name=class_column)
+                except ValueError as error:
+                    raise ClassStateError(str(error)) from error
+            else:
+                feature_rows[class_column] = pd.Series(
+                    pd.NA,
+                    index=feature_rows.index,
+                    dtype="Int64",
+                )
 
-        if PRED_CLASS_COLUMN in region_rows:
-            feature_rows[PRED_CLASS_COLUMN] = normalize_class_values(
-                region_rows[PRED_CLASS_COLUMN],
-                column_name=PRED_CLASS_COLUMN,
+        confidence_column = self._column(COLOR_BY_CONFIDENCE)
+        if confidence_column in region_rows:
+            feature_rows[confidence_column] = _to_numeric_values(
+                region_rows[confidence_column],
+                confidence_column,
             )
         else:
-            feature_rows[PRED_CLASS_COLUMN] = pd.Series(
-                pd.NA,
-                index=feature_rows.index,
-                dtype="Int64",
-            )
-
-        if PRED_CONFIDENCE_COLUMN in region_rows:
-            feature_rows[PRED_CONFIDENCE_COLUMN] = _to_numeric_values(
-                region_rows[PRED_CONFIDENCE_COLUMN],
-                PRED_CONFIDENCE_COLUMN,
-            )
-        else:
-            feature_rows[PRED_CONFIDENCE_COLUMN] = pd.Series(
+            feature_rows[confidence_column] = pd.Series(
                 np.nan,
                 index=feature_rows.index,
                 dtype="float64",
@@ -382,52 +398,46 @@ class ViewerStylingController:
 
     def _get_class_color_lookup(
         self,
+        class_column: str,
         *,
-        category_column: str,
         observed_class_values: pd.Series | None = None,
-    ) -> dict[int, np.ndarray]:
-        """Build the complete class-id-to-RGBA lookup used for labels-layer styling without mutating table state."""
-        table = self._get_bound_table()
-        observed_class_ids: set[int] = set()
-        if observed_class_values is not None:
-            observed_class_ids = _read_class_values_without_normalizing(observed_class_values)
-            if observed_class_ids is None:
-                raise ClassStateError(
-                    f"Cannot style labels by `{category_column}` because the current feature rows contain "
-                    "invalid class values. Class values must be positive integers or missing."
-                )
+    ) -> dict[str | int, np.ndarray]:
+        """Return the RGBA of each class of an annotation or prediction column, without mutating table state.
 
-        if table is None or category_column not in table.obs:
-            if not observed_class_ids:
+        The colors are those stored with the column itself. When they are
+        missing or do not fit the classes, each class gets the default color
+        of its position, for display only.
+        """
+        table = self._get_bound_table()
+        observed_classes: set[str | int] = set()
+        if observed_class_values is not None:
+            observed_classes = set(observed_class_values.dropna().unique().tolist())
+
+        if table is None or class_column not in table.obs:
+            if not observed_classes:
                 return {}
             raise ClassStateError(
-                f"Cannot style labels by `{category_column}` because the selected table is unavailable or does "
+                f"Cannot style labels by `{class_column}` because the selected table is unavailable or does "
                 "not contain the required categorical class column."
             )
 
-        categories = _read_class_categories(
-            table.obs[category_column],
-            column_name=category_column,
-        )
-        unknown_observed_classes = sorted(observed_class_ids - set(categories))
-        if unknown_observed_classes:
+        try:
+            classes = read_classes(table.obs[class_column], column_name=class_column)
+        except ValueError as error:
+            raise ClassStateError(str(error)) from error
+        unknown_classes = observed_classes.difference(classes)
+        if unknown_classes:
             raise ClassStateError(
-                f"Cannot style labels by `{category_column}` because observed class ids "
-                f"{unknown_observed_classes} are not declared as categories in the selected table column."
+                f"Cannot style labels by `{class_column}` because observed classes "
+                f"{sorted(map(str, unknown_classes))} are not declared as categories in the selected table column."
             )
-
-        if category_column == PRED_CLASS_COLUMN:
-            return _read_prediction_class_color_lookup(table, categories)
-
-        if category_column != USER_CLASS_COLUMN:
-            raise ValueError(f"Unsupported Object Classification category column `{category_column}`.")
 
         _, colors = resolve_table_categorical_palette(
             table=table,
-            column_name=category_column,
-            categories=categories,
+            column_name=class_column,
+            categories=classes,
         )
-        return {class_id: _rgba_array(color) for class_id, color in zip(categories, colors, strict=True)}
+        return {class_value: _rgba_array(color) for class_value, color in zip(classes, colors, strict=True)}
 
 
 def _colors_labels_by_label_id_on_gpu(layer: Labels) -> bool:
@@ -441,106 +451,10 @@ def _colors_labels_by_label_id_on_gpu(layer: Labels) -> bool:
     return np.dtype(layer.data.dtype).itemsize <= 2
 
 
-def _read_class_categories(
-    values: pd.Series,
-    *,
-    column_name: str,
-) -> list[int]:
-    if not isinstance(values.dtype, pd.CategoricalDtype):
-        raise ClassStateError(
-            f"`{column_name}` must use a categorical dtype with positive integer categories before labels "
-            "can be styled."
-        )
-
-    categories: list[int] = []
-    for category in values.cat.categories:
-        if isinstance(category, (bool, np.bool_)) or not isinstance(category, (int, np.integer)):
-            raise ClassStateError(
-                f"`{column_name}` categories must be positive integers. "
-                "Rows without a class must be stored as missing values."
-            )
-        class_id = int(category)
-        if class_id <= 0:
-            raise ClassStateError(
-                f"`{column_name}` categories must be positive integer class ids. "
-                "Rows without a class must be stored as missing values."
-            )
-        categories.append(class_id)
-
-    return categories
-
-
-def _read_prediction_class_color_lookup(
-    table: AnnData,
-    pred_categories: list[int],
-) -> dict[int, np.ndarray]:
-    """Derive prediction colors without reading stored ``pred_class_colors``.
-
-    ``user_class_colors`` is the user-owned color authority. Prediction
-    classes that occur in the user-class vocabulary reuse those colors, while
-    prediction-only classes receive deterministic defaults.
-
-    Classifier write operations persist the same derived result in
-    ``pred_class_colors`` for AnnData persistence and external consumers.
-    Viewer styling deliberately derives the lookup again instead of treating
-    that stored, classifier-derived palette as a second color authority. This
-    also keeps display colors aligned with the current user-class palette when
-    the stored prediction palette is missing or temporarily stale.
-    """
-    user_color_lookup: dict[int, str] = {}
-    if USER_CLASS_COLUMN in table.obs:
-        user_categories = _read_class_categories(
-            table.obs[USER_CLASS_COLUMN],
-            column_name=USER_CLASS_COLUMN,
-        )
-        _, user_colors = resolve_table_categorical_palette(
-            table=table,
-            column_name=USER_CLASS_COLUMN,
-            categories=user_categories,
-        )
-        user_color_lookup = dict(zip(user_categories, user_colors, strict=True))
-
-    return {
-        class_id: _rgba_array(user_color_lookup.get(class_id, default_labeled_class_color(class_id)))
-        for class_id in pred_categories
-    }
-
-
 def _to_numeric_values(values: pd.Series, column_name: str) -> pd.Series:
     numeric_values = pd.to_numeric(values, errors="coerce").astype("float64")
     numeric_values.name = column_name
     return numeric_values
-
-
-def _read_class_values_without_normalizing(values: pd.Series) -> set[int] | None:
-    if pd.api.types.is_integer_dtype(values.dtype) and not pd.api.types.is_bool_dtype(values.dtype):
-        # Nullable integer columns preserve missing annotations. Drop those
-        # rows before the NumPy conversion so the normal styling path remains
-        # vectorized even for large tables.
-        non_missing_values = values.dropna()
-        if len(non_missing_values) == 0:
-            return set()
-        raw_values = non_missing_values.to_numpy(dtype=np.int64, copy=False)
-        if int(np.min(raw_values)) <= 0:
-            return None
-        return {int(value) for value in np.unique(raw_values)}
-
-    categories: set[int] = set()
-    for value in values.to_numpy(copy=False):
-        if pd.isna(value):
-            continue
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
-            return None
-        class_id = int(value)
-        if class_id <= 0:
-            return None
-        categories.add(class_id)
-
-    return categories
-
-
-def _rgba_color_lookup(color_lookup: dict[int, Any]) -> dict[int, np.ndarray]:
-    return {class_id: _rgba_array(color) for class_id, color in color_lookup.items()}
 
 
 def _rgba_array(color: Any) -> np.ndarray:

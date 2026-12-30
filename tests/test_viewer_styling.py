@@ -15,7 +15,6 @@ from spatiato.core.class_palette import (
     DEFAULT_NEUTRAL_COLOR,
     default_categorical_colors,
     default_class_colors,
-    default_labeled_class_color,
 )
 from spatiato.core.object_classification.annotation import (
     USER_CLASS_COLORS_KEY,
@@ -24,17 +23,19 @@ from spatiato.core.object_classification.annotation import (
 )
 from spatiato.viewer.labels_colormap import CompactLabelColormap
 from spatiato.widgets.object_classification.annotation_controller import UserClassAnnotationChange
-from spatiato.widgets.object_classification.controller import (
-    PRED_CLASS_COLORS_KEY,
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
 from spatiato.widgets.object_classification.viewer_styling import (
-    COLOR_BY_PRED_CLASS,
-    COLOR_BY_PRED_CONFIDENCE,
-    COLOR_BY_USER_CLASS,
+    COLOR_BY_ANNOTATIONS,
+    COLOR_BY_CONFIDENCE,
+    COLOR_BY_OPTIONS,
+    COLOR_BY_PREDICTIONS,
     ViewerStylingController,
+    color_by_column,
 )
+
+# The prediction columns of `user_class`.
+PRED_CLASS_COLUMN = "user_class_pred"
+PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
+PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
 
 
 def _user_class_annotation_change(
@@ -87,9 +88,13 @@ class _FakeViewerAdapter:
         return self._layer
 
 
-def _make_controller(sdata: SpatialData, layer: _FakeLabelsLayer) -> ViewerStylingController:
+def _make_controller(
+    sdata: SpatialData,
+    layer: _FakeLabelsLayer,
+    annotation_column: str = USER_CLASS_COLUMN,
+) -> ViewerStylingController:
     controller = ViewerStylingController(_FakeViewerAdapter(layer))
-    controller.bind(sdata, "blobs_labels", "table")
+    controller.bind(sdata, "blobs_labels", "table", annotation_column=annotation_column)
     return controller
 
 
@@ -205,7 +210,7 @@ def test_refresh_reuses_one_region_feature_snapshot(monkeypatch: pytest.MonkeyPa
     assert USER_CLASS_COLUMN in layer.features.columns
 
 
-def test_user_class_color_lookup_uses_valid_categorical_without_full_normalization(
+def test_user_class_color_lookup_does_not_read_the_values_of_all_rows(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
@@ -214,11 +219,11 @@ def test_user_class_color_lookup_uses_valid_categorical_without_full_normalizati
     controller = _make_controller(sdata_blobs, layer)
     feature_rows = _feature_rows({1: None, 5: 4, 6: None})
 
-    def fail_normalization(*args: Any, **kwargs: Any) -> pd.Series:
+    def fail_reading_values(*args: Any, **kwargs: Any) -> pd.Series:
         del args, kwargs
-        raise AssertionError("valid categorical user_class should not be normalized")
+        raise AssertionError("the color lookup should not read the values of all rows of the table")
 
-    monkeypatch.setattr(viewer_styling_module, "normalize_class_values", fail_normalization)
+    monkeypatch.setattr(viewer_styling_module, "read_class_values", fail_reading_values)
 
     controller.refresh_layer_colors(feature_rows=feature_rows)
 
@@ -263,8 +268,8 @@ def test_absent_class_and_prediction_sources_remain_read_only_and_neutral(
     controller = _make_controller(sdata_blobs, layer)
 
     controller.refresh()
-    controller.set_color_by(COLOR_BY_PRED_CLASS)
-    controller.set_color_by(COLOR_BY_PRED_CONFIDENCE)
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
+    controller.set_color_by(COLOR_BY_CONFIDENCE)
 
     assert USER_CLASS_COLUMN not in table.obs
     assert PRED_CLASS_COLUMN not in table.obs
@@ -273,24 +278,24 @@ def test_absent_class_and_prediction_sources_remain_read_only_and_neutral(
     assert isinstance(layer.colormap, CompactLabelColormap)
 
 
-def test_pred_class_color_lookup_uses_valid_categorical_without_full_normalization(
+def test_pred_class_color_lookup_does_not_read_the_values_of_all_rows(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
     _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    controller.set_color_by(COLOR_BY_PRED_CLASS)
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
         {1: None, 5: None, 6: None},
         pred_class_by_instance={1: None, 5: 2, 6: 2},
     )
 
-    def fail_normalization(*args: Any, **kwargs: Any) -> pd.Series:
+    def fail_reading_values(*args: Any, **kwargs: Any) -> pd.Series:
         del args, kwargs
-        raise AssertionError("valid categorical pred_class should not be normalized")
+        raise AssertionError("the color lookup should not read the values of all rows of the table")
 
-    monkeypatch.setattr(viewer_styling_module, "normalize_class_values", fail_normalization)
+    monkeypatch.setattr(viewer_styling_module, "read_class_values", fail_reading_values)
 
     controller.refresh_layer_colors(feature_rows=feature_rows)
 
@@ -299,21 +304,22 @@ def test_pred_class_color_lookup_uses_valid_categorical_without_full_normalizati
     np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba(2))
 
 
-def test_pred_class_coloring_derives_shared_colors_from_user_palette(
+def test_pred_class_coloring_uses_the_stored_prediction_colors(
     sdata_blobs: SpatialData,
 ) -> None:
+    """The predictions show the colors of `user_class_pred_colors`, also where the annotations have another color."""
     _set_user_classes(sdata_blobs, {5: 4}, categories=[4], colors=["#123456"])
     _set_pred_classes(
         sdata_blobs,
         {5: 4, 6: 7},
         categories=[4, 7],
-        colors=["#000000", "#000000"],
+        colors=["#aa0000", "#00bb00"],
     )
     table = sdata_blobs["table"]
     previous_pred_palette = list(table.uns[PRED_CLASS_COLORS_KEY])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    controller.set_color_by(COLOR_BY_PRED_CLASS)
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
 
     controller.refresh_layer_colors(
         feature_rows=_feature_rows(
@@ -322,21 +328,88 @@ def test_pred_class_coloring_derives_shared_colors_from_user_palette(
         )
     )
 
-    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba("#123456"))
-    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(default_labeled_class_color(7)))
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba("#aa0000"))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba("#00bb00"))
     assert table.uns[PRED_CLASS_COLORS_KEY] == previous_pred_palette
 
 
-def test_class_value_reader_uses_vectorized_integer_fast_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    values = pd.Series([pd.NA, 4, 4, 2], dtype="Int64")
+def test_color_by_column_follows_from_the_annotation_column() -> None:
+    assert color_by_column(COLOR_BY_ANNOTATIONS, "cd8") == "cd8"
+    assert color_by_column(COLOR_BY_PREDICTIONS, "cd8") == "cd8_pred"
+    assert color_by_column(COLOR_BY_CONFIDENCE, "cd8") == "cd8_pred_confidence"
 
-    def fail_scalar_missing_check(*args: Any, **kwargs: Any) -> bool:
-        del args, kwargs
-        raise AssertionError("integer class ids should use the vectorized path")
 
-    monkeypatch.setattr(viewer_styling_module.pd, "isna", fail_scalar_missing_check)
+def _set_named_classes(sdata: SpatialData) -> None:
+    """Annotate `cd8` with class names, and predict it.
 
-    assert viewer_styling_module._read_class_values_without_normalizing(values) == {2, 4}
+    object  cd8     cd8_pred
+    5       CD8+    CD8+
+    6       -       other
+    others  -       -
+    """
+    table = sdata["table"]
+    annotations = {5: "CD8+"}
+    predictions = {5: "CD8+", 6: "other"}
+    is_blob = table.obs["region"].astype(str) == "blobs_labels"
+    instance_ids = table.obs["instance_id"].where(is_blob)
+    table.obs["cd8"] = pd.Categorical(instance_ids.map(annotations), categories=["CD8+", "other"])
+    table.uns["cd8_colors"] = ["#e41a1c", "#377eb8"]
+    table.obs["cd8_pred"] = pd.Categorical(instance_ids.map(predictions), categories=["CD8+", "other"])
+    table.uns["cd8_pred_colors"] = ["#e41a1c", "#377eb8"]
+
+
+def test_coloring_by_class_names_uses_the_stored_colors(sdata_blobs: SpatialData) -> None:
+    _set_named_classes(sdata_blobs)
+    layer = _FakeLabelsLayer()
+    controller = _make_controller(sdata_blobs, layer, annotation_column="cd8")
+
+    controller.refresh()
+
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba("#e41a1c"))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
+
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
+    controller.refresh()
+
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba("#e41a1c"))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba("#377eb8"))
+    np.testing.assert_allclose(layer.colormap.map(1), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
+
+    features = layer.features.set_index("index")
+    assert {"cd8", "cd8_pred", "cd8_pred_confidence"} <= set(features.columns)
+    assert USER_CLASS_COLUMN not in features
+    assert features.loc[5, "cd8"] == "CD8+"
+    assert pd.isna(features.loc[6, "cd8"])
+    assert features.loc[6, "cd8_pred"] == "other"
+
+
+@pytest.mark.parametrize("stored_colors", [None, ["#000000"]], ids=["missing", "too_few"])
+def test_pred_class_coloring_shows_default_colors_without_usable_stored_colors(
+    sdata_blobs: SpatialData, stored_colors: list[str] | None
+) -> None:
+    """Default colors are for display only: the table is not changed."""
+    _set_named_classes(sdata_blobs)
+    table = sdata_blobs["table"]
+    if stored_colors is None:
+        del table.uns["cd8_pred_colors"]
+    else:
+        table.uns["cd8_pred_colors"] = stored_colors
+    layer = _FakeLabelsLayer()
+    controller = _make_controller(sdata_blobs, layer, annotation_column="cd8")
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
+
+    controller.refresh()
+
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba(default_categorical_colors(2)[0]))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(default_categorical_colors(2)[1]))
+    assert table.uns.get("cd8_pred_colors") == stored_colors
+
+
+def test_styling_before_bind_fails(sdata_blobs: SpatialData) -> None:
+    controller = ViewerStylingController(_FakeViewerAdapter(_FakeLabelsLayer()))
+
+    with pytest.raises(RuntimeError, match="Bind an annotation column"):
+        controller._column(COLOR_BY_ANNOTATIONS)
 
 
 def test_user_class_color_lookup_rejects_invalid_table_state(sdata_blobs: SpatialData) -> None:
@@ -383,7 +456,7 @@ def test_pred_class_coloring_uses_neutral_fallback_for_missing_predictions(sdata
     _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    controller.set_color_by(COLOR_BY_PRED_CLASS)
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
         {1: None, 5: None, 6: None},
         pred_class_by_instance={1: None, 5: 2, 6: 2},
@@ -407,7 +480,7 @@ def test_pred_confidence_coloring_uses_compact_continuous_colormap_without_expli
     _set_user_classes(sdata_blobs, {}, categories=[])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    controller.set_color_by(COLOR_BY_PRED_CONFIDENCE)
+    controller.set_color_by(COLOR_BY_CONFIDENCE)
     feature_rows = _feature_rows(
         {1: None, 5: None, 6: None},
         pred_confidence_by_instance={1: 0.0, 5: 1.0},
@@ -428,11 +501,11 @@ def test_pred_confidence_coloring_uses_compact_continuous_colormap_without_expli
     assert layer.refresh_count == 0
 
 
-@pytest.mark.parametrize("color_by", [COLOR_BY_USER_CLASS, COLOR_BY_PRED_CLASS, COLOR_BY_PRED_CONFIDENCE])
+@pytest.mark.parametrize("color_by", COLOR_BY_OPTIONS)
 def test_coloring_without_bound_table_keeps_all_labels_neutral(sdata_blobs: SpatialData, color_by: str) -> None:
     layer = _FakeLabelsLayer()
     controller = ViewerStylingController(_FakeViewerAdapter(layer))
-    controller.bind(sdata_blobs, "blobs_labels", None)
+    controller.bind(sdata_blobs, "blobs_labels", None, annotation_column=USER_CLASS_COLUMN)
     controller.set_color_by(color_by)
 
     controller.refresh()
@@ -673,7 +746,7 @@ def test_row_scoped_user_class_feature_only_refresh_keeps_prediction_colormap(
     _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    controller.set_color_by(COLOR_BY_PRED_CLASS)
+    controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
         {1: None, 5: 4, 6: None},
         pred_class_by_instance={1: None, 5: 2, 6: 2},
