@@ -295,13 +295,25 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
    - `docs/development/annotation_columns.md` has both rules, and the test
      with random edits checks that applying a classifier never changes a
      colour that is already in the table. Done.
-5. Spatial Query: the special case and the reserved names, and colours of
-   typed values by the rule of the annotation columns.
+5. Spatial Query. Done, except for the special case of `user_class`:
+   - It refuses every prediction column, and every confidence column that goes
+     with one, by their `classifier_config` entry (`is_prediction_column(...)`).
+   - A typed value that is a new class gets its colour by the rule of
+     `add_annotation_class(...)` (`new_class_color(...)`), also as the first
+     class of a new column, and also in a column with integer classes.
+   - The tests with random edits also annotate in Spatial Query.
+   - **The special case of `user_class`, and the reserved names `user_class`,
+     `pred_class` and `pred_class_confidence`, stay until step 6.** The widget
+     still needs integers in `user_class`: it would refuse the table when
+     Spatial Query could write names there. They are now in one place,
+     `_WIDGET_COLUMNS` in `core/spatial_query/annotation.py`.
 6. The widget, in small steps, with the cleanup items of step 3. It moves to
    the new annotation functions and the derived prediction columns, and calls
    `validate_classification_columns(...)` when it binds and before it writes;
    `set_user_class_for_rows(...)`, `USER_CLASS_COLUMN`, `pred_class` and
-   `validate_object_classification_table_state(...)` are then removed.
+   `validate_object_classification_table_state(...)` are then removed, and with
+   them Spatial Query's special case of `user_class` and its reserved names
+   (`_WIDGET_COLUMNS`).
    - **A message when stored colours are replaced.** When the stored colours do
      not fit the classes, for example after an edit in another tool, every
      class gets a default colour, also those whose colour was valid: it is
