@@ -357,7 +357,7 @@ def create_annotation_column(
     table = get_table(sdata, table_name)
     if column_name in table.obs.columns:
         raise ValueError(f"Table `{table_name}` already has a column `{column_name}`.")
-    if _is_prediction_column(table, column_name):
+    if is_prediction_column(table, column_name):
         raise ValueError(
             f"Column name `{column_name}` belongs to a prediction column of table `{table_name}`, "
             "in `uns['classifier_config']`."
@@ -368,7 +368,7 @@ def create_annotation_column(
         index=table.obs.index,
         name=column_name,
     )
-    color = _new_class_color(table, column_name, first_class, [])
+    color = new_class_color(table, column_name, first_class, [])
     _store_annotation_column(table, column_name, values, [color])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
 
@@ -399,7 +399,7 @@ def add_annotation_class(
         raise ValueError(f'Column `{column_name}` already has a class "{class_name}".')
 
     _, palette = resolve_table_categorical_palette(table=table, column_name=column_name, categories=classes)
-    color = _new_class_color(table, column_name, class_name, palette)
+    color = new_class_color(table, column_name, class_name, palette)
     replacement = values.cat.set_categories([*classes, class_name])
     _store_annotation_column(table, column_name, replacement, [*palette, color])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
@@ -588,7 +588,7 @@ def _annotation_column_problem(
         return "it is the region column"
     if column_name == metadata.instance_key:
         return "it is the instance column"
-    if _is_prediction_column(table, column_name):
+    if is_prediction_column(table, column_name):
         return "it is a prediction column, in `uns['classifier_config']`"
 
     values = table.obs[column_name]
@@ -602,9 +602,18 @@ def _annotation_column_problem(
     return None
 
 
-def _is_prediction_column(table: AnnData, column_name: str) -> bool:
+def is_prediction_column(table: AnnData, column_name: str) -> bool:
+    """Return whether a classifier writes this column: a column of predicted classes, or of their confidences.
+
+    The classes' column has an entry in `uns["classifier_config"]`. A column
+    that only has such a name, without the entry, is the user's own.
+    """
     config = table.uns.get(CLASSIFIER_CONFIG_KEY)
-    return isinstance(config, Mapping) and column_name in config
+    if not isinstance(config, Mapping):
+        return False
+    return column_name in config or any(
+        column_name == prediction_confidence_column(pred_class_column) for pred_class_column in config
+    )
 
 
 def _remove_class_in_order(values: pd.Series, class_name: str) -> pd.Series:
@@ -637,11 +646,12 @@ def _own_prediction_values(table: AnnData, column_name: str) -> pd.Series | None
     return pred_class
 
 
-def _new_class_color(table: AnnData, column_name: str, class_name: str, palette: list[str]) -> str:
+def new_class_color(table: AnnData, column_name: str, class_name: str | int, palette: list[str]) -> str:
     """Return the color of a class to add to an annotation column (`add_annotation_class(...)`).
 
     `palette` holds the colors of the classes the column has; it is empty for
-    the first class of a new column (`create_annotation_column(...)`).
+    the first class of a new column (`create_annotation_column(...)`). Spatial
+    Query uses this rule too, also for a column with integer classes.
     """
     pred_class = _own_prediction_values(table, column_name)
     if pred_class is None:

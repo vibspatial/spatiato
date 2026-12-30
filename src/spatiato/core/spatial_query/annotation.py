@@ -9,13 +9,12 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from spatiato.core.class_palette import (
-    default_categorical_colors,
-    extend_categorical_palette,
-    normalize_color_sequence,
-    resolve_table_categorical_palette,
+from spatiato.core.class_palette import normalize_color_sequence, resolve_table_categorical_palette
+from spatiato.core.object_classification.annotation import (
+    USER_CLASS_COLUMN,
+    is_prediction_column,
+    new_class_color,
 )
-from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
 from spatiato.core.object_classification.classifier import (
     PRED_CLASS_COLUMN,
     PRED_CONFIDENCE_COLUMN,
@@ -37,8 +36,13 @@ type SpatialAnnotationColumnMode = Literal["existing", "new"]
 type SpatialAnnotationValueKind = Literal["string", "positive_integer"]
 type SpatialAnnotationValue = str | int | None
 
-_CLASSIFIER_OWNED_COLUMNS = frozenset((PRED_CLASS_COLUMN, PRED_CONFIDENCE_COLUMN))
-_OBJECT_CLASSIFICATION_COLUMNS = frozenset((USER_CLASS_COLUMN, PRED_CLASS_COLUMN, PRED_CONFIDENCE_COLUMN))
+# The Object Classification widget still annotates `user_class`, with integer
+# classes, and predicts into the other two columns. It refuses a table where
+# they hold anything else, so Spatial Query protects them by name, also when
+# `uns["classifier_config"]` has no entry for them. This goes when the widget
+# takes any annotation column.
+_WIDGET_PREDICTION_COLUMNS = frozenset((PRED_CLASS_COLUMN, PRED_CONFIDENCE_COLUMN))
+_WIDGET_COLUMNS = _WIDGET_PREDICTION_COLUMNS | {USER_CLASS_COLUMN}
 
 
 class SpatialAnnotationColumnChangedError(ValueError):
@@ -247,7 +251,7 @@ def prepare_spatial_annotation(
         current_column = require_compatible_spatial_annotation_column(table, normalized_column_name)
         prepared_values = current_column.iloc[row_positions].copy(deep=True)
     else:
-        if normalized_column_name in _OBJECT_CLASSIFICATION_COLUMNS:
+        if is_reserved_for_object_classification(table, normalized_column_name):
             raise ValueError(f"New annotation column `{normalized_column_name}` is reserved for Object Classification.")
         if normalized_column_name in table.obs.columns:
             raise ValueError(f"New annotation column `{normalized_column_name}` already exists.")
@@ -361,7 +365,7 @@ def apply_spatial_annotation(
             )
         _require_unchanged_existing_column(preparation, current_column)
     else:
-        if preparation.column_name in _OBJECT_CLASSIFICATION_COLUMNS:
+        if is_reserved_for_object_classification(table, preparation.column_name):
             raise ValueError(
                 f"New annotation column `{preparation.column_name}` is reserved for Object Classification."
             )
@@ -419,10 +423,24 @@ def _canonical_centers_region_rows_match(current: CanonicalCentersRegion, querie
     )
 
 
+def is_reserved_for_object_classification(table: AnnData, column_name: str) -> bool:
+    """Return whether Spatial Query cannot create a column of this name, because Object Classification uses it."""
+    return column_name in _WIDGET_COLUMNS or is_prediction_column(table, column_name)
+
+
+def _is_classifier_owned(table: AnnData, column_name: str) -> bool:
+    return column_name in _WIDGET_PREDICTION_COLUMNS or is_prediction_column(table, column_name)
+
+
 def require_compatible_spatial_annotation_column(table: AnnData, column_name: str) -> pd.Series:
-    """Return an existing column that can store spatial annotations."""
+    """Return an existing column that can store spatial annotations.
+
+    A prediction column cannot: a classifier writes it.
+    """
     if column_name not in table.obs.columns:
         raise ValueError(f"Existing annotation column `{column_name}` is not present.")
+    if _is_classifier_owned(table, column_name):
+        raise ValueError(f"Existing annotation column `{column_name}` is classifier-owned and cannot be annotated.")
     values = table.obs[column_name]
     validate_and_resolve_spatial_annotation_value_kind(values, column_name=column_name)
     return values
@@ -433,9 +451,11 @@ def validate_and_resolve_spatial_annotation_value_kind(
     *,
     column_name: str,
 ) -> SpatialAnnotationValueKind:
-    """Validate a categorical annotation column and return its value kind."""
-    if column_name in _CLASSIFIER_OWNED_COLUMNS:
-        raise ValueError(f"Existing annotation column `{column_name}` is classifier-owned and cannot be annotated.")
+    """Validate the categories of an annotation column and return its value kind.
+
+    Whether the column is a prediction column depends on the table
+    (`require_compatible_spatial_annotation_column(...)`).
+    """
     if not isinstance(values, pd.Series):
         raise TypeError("Spatial annotation values must be a pandas Series.")
     if not isinstance(values.dtype, pd.CategoricalDtype):
@@ -472,20 +492,13 @@ def get_compatible_spatial_annotation_column_names(
     """Return compatible existing annotation columns in table order."""
     table = sdata.tables[table_name]
     table_metadata = get_table_metadata(sdata, table_name)
-    excluded_columns = {
-        table_metadata.region_key,
-        table_metadata.instance_key,
-        *_CLASSIFIER_OWNED_COLUMNS,
-    }
+    linkage_columns = {table_metadata.region_key, table_metadata.instance_key}
     compatible_columns: list[str] = []
     for column_name in table.obs.columns:
-        if not isinstance(column_name, str) or column_name in excluded_columns:
+        if not isinstance(column_name, str) or column_name in linkage_columns:
             continue
         try:
-            validate_and_resolve_spatial_annotation_value_kind(
-                table.obs[column_name],
-                column_name=column_name,
-            )
+            require_compatible_spatial_annotation_column(table, column_name)
         except (TypeError, ValueError):
             continue
         compatible_columns.append(column_name)
@@ -593,14 +606,13 @@ def _build_annotation_replacement(
             name=column_name,
         )
         replacement.iloc[preparation.row_positions] = annotation_value
-        return replacement, default_categorical_colors(1), True
+        return replacement, [new_class_color(table, column_name, annotation_value, [])], True
 
     assert current_column is not None
     current_categories = tuple(current_column.cat.categories)
     replacement = current_column.copy(deep=True)
-    next_categories = current_categories
-    if annotation_value is not None and annotation_value not in current_categories:
-        next_categories = (*current_categories, annotation_value)
+    is_new_class = annotation_value is not None and annotation_value not in current_categories
+    if is_new_class:
         replacement = replacement.cat.add_categories([annotation_value])
     replacement.iloc[preparation.row_positions] = pd.NA if annotation_value is None else annotation_value
 
@@ -609,13 +621,10 @@ def _build_annotation_replacement(
         column_name=column_name,
         categories=current_categories,
     )
-    if next_categories != current_categories:
-        palette = extend_categorical_palette(
-            current_palette,
-            current_categories=current_categories,
-            next_categories=next_categories,
-        )
-        return replacement, palette, True
+    if is_new_class:
+        # The same rule as for a class added in Object Classification.
+        color = new_class_color(table, column_name, annotation_value, current_palette)
+        return replacement, [*current_palette, color], True
     if palette_source != "stored":
         return replacement, current_palette, True
     return replacement, None, False

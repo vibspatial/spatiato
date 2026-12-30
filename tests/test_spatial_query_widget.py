@@ -588,6 +588,29 @@ def test_spatial_query_shell_rejects_reserved_object_classification_new_columns(
         assert f'New annotation column "{column_name}" is reserved for Object Classification' in status_text
 
 
+def test_spatial_query_shell_protects_the_predictions_of_any_annotation_column(
+    qtbot,
+    sdata_blobs: SpatialData,
+) -> None:
+    table = sdata_blobs.tables["table"]
+    table.obs["cd8"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+"])
+    table.obs["cd8_pred"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+"])
+    table.obs["cd8_pred_confidence"] = 0.9
+    table.uns["classifier_config"] = {"cd8_pred": {"annotation_column": "cd8"}}
+    widget = SpatialQuery(_Viewer())
+    qtbot.addWidget(widget)
+    widget.apply_annotation_context(_context(sdata_blobs))
+    _select_labels(widget)
+
+    assert "cd8" in widget.existing_column_input.choices()
+    assert "cd8_pred" not in widget.existing_column_input.choices()
+    for column_name in ("cd8_pred", "cd8_pred_confidence"):
+        widget.new_column_edit.setText(column_name)
+        assert widget.selected_column_name is None
+        status_text = _status_text(widget.status_label)
+        assert f'New annotation column "{column_name}" is reserved for Object Classification' in status_text
+
+
 def test_spatial_query_shell_uses_named_default_when_preferred_existing_column_disappears(
     qtbot,
     sdata_blobs: SpatialData,

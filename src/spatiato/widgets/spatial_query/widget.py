@@ -27,11 +27,6 @@ from spatiato._app_state import (
     format_table_busy_message,
     get_or_create_app_state,
 )
-from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN
-from spatiato.core.object_classification.classifier import (
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatial_query import (
     CanonicalCenterQueryResult,
@@ -39,6 +34,7 @@ from spatiato.core.spatial_query import (
     SpatialAnnotationValueKind,
     apply_spatial_annotation,
     get_compatible_spatial_annotation_column_names,
+    is_reserved_for_object_classification,
     prepare_spatial_annotation,
     require_compatible_spatial_annotation_column,
     summarize_spatial_annotation,
@@ -212,7 +208,6 @@ class _SpatialQueryRunIntent:
 
 
 _PREFERRED_ANNOTATION_COLUMN_NAME = "spatial_annotation"
-_OBJECT_CLASSIFICATION_COLUMNS = frozenset((USER_CLASS_COLUMN, PRED_CLASS_COLUMN, PRED_CONFIDENCE_COLUMN))
 _INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QLineEdit, QSpinBox")
 _FIELD_MIN_WIDTH = 180
 CANONICAL_CENTERS_SOURCE = "spatial_query_canonical_centers"
@@ -1170,13 +1165,8 @@ class SpatialQuery(QWidget):
                     error_is_next_step=True,
                 )
             try:
-                table = sdata.tables[table_name]
-                if column_name not in table.obs.columns:
-                    raise ValueError(f"Existing annotation column `{column_name}` is not present.")
-                value_kind = validate_and_resolve_spatial_annotation_value_kind(
-                    table.obs[column_name],
-                    column_name=column_name,
-                )
+                values = require_compatible_spatial_annotation_column(sdata.tables[table_name], column_name)
+                value_kind = validate_and_resolve_spatial_annotation_value_kind(values, column_name=column_name)
             except (KeyError, TypeError, ValueError) as error:
                 return _AnnotationColumnResolution(
                     mode=None,
@@ -1244,7 +1234,7 @@ class SpatialQuery(QWidget):
                 column_name=None,
                 error=f'Annotation column "{column_name}" cannot be a table linkage column.',
             )
-        if column_name in _OBJECT_CLASSIFICATION_COLUMNS:
+        if is_reserved_for_object_classification(table, column_name):
             return _AnnotationColumnResolution(
                 mode=None,
                 column_name=None,

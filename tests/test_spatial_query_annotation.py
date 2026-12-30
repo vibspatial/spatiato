@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from spatialdata import SpatialData
 
-from spatiato.core.class_palette import default_categorical_colors, default_labeled_class_color
+from spatiato.core.class_palette import default_categorical_colors
 from spatiato.core.spatial_query import (
     CanonicalCenterQueryResult,
     SpatialAnnotationColumnChangedError,
@@ -72,7 +72,7 @@ def test_existing_annotation_set_extends_category_and_valid_palette_stably(
     assert table.obs["annotation"].iloc[:4].tolist() == ["C", "C", "C", "B"]
     assert list(table.obs["annotation"].cat.categories) == ["A", "B", "C"]
     assert table.obs["annotation"].cat.ordered
-    assert table.uns["annotation_colors"] == ["#112233", "#445566", default_labeled_class_color(3)]
+    assert table.uns["annotation_colors"] == ["#112233", "#445566", *default_categorical_colors(1)]
 
 
 def test_positive_integer_annotation_appends_and_retains_vocabulary_and_palette(
@@ -98,7 +98,7 @@ def test_positive_integer_annotation_appends_and_retains_vocabulary_and_palette(
     assert summary.annotation_value == 2
     assert table.obs["user_class"].iloc[:3].tolist() == [2, 2, 2]
     assert list(table.obs["user_class"].cat.categories) == [3, 1, 2]
-    assert table.uns["user_class_colors"] == ["#112233", "#445566", default_labeled_class_color(3)]
+    assert table.uns["user_class_colors"] == ["#112233", "#445566", *default_categorical_colors(1)]
     assert result.annotation_changed and result.palette_changed
 
     removal_preparation = prepare_spatial_annotation(
@@ -116,7 +116,7 @@ def test_positive_integer_annotation_appends_and_retains_vocabulary_and_palette(
 
     assert table.obs["user_class"].iloc[:3].isna().all()
     assert list(table.obs["user_class"].cat.categories) == [3, 1, 2]
-    assert table.uns["user_class_colors"] == ["#112233", "#445566", default_labeled_class_color(3)]
+    assert table.uns["user_class_colors"] == ["#112233", "#445566", *default_categorical_colors(1)]
     assert removal_result.annotation_changed
     assert removal_result.palette_changed is False
 
@@ -205,6 +205,111 @@ def test_prediction_columns_and_new_object_classification_columns_are_rejected(
                 column_name=column_name,
                 column_mode="new",
             )
+
+
+def _set_cd8_predictions(sdata: SpatialData, class_colors: dict[str, str]) -> None:
+    """Give the table predictions of `cd8`, as a classifier of that column writes them."""
+    table = sdata.tables["table"]
+    table.obs["cd8_pred"] = pd.Categorical([next(iter(class_colors))] * table.n_obs, categories=list(class_colors))
+    table.obs["cd8_pred_confidence"] = 0.9
+    table.uns["cd8_pred_colors"] = list(class_colors.values())
+    table.uns["classifier_config"] = {"cd8_pred": {"annotation_column": "cd8"}}
+
+
+@pytest.mark.parametrize("column_name", ["cd8_pred", "cd8_pred_confidence"])
+def test_prediction_columns_of_any_annotation_column_are_rejected(sdata_blobs: SpatialData, column_name: str) -> None:
+    table = sdata_blobs.tables["table"]
+    query_result = _query_result(sdata_blobs, matched_positions=(0,))
+    table.obs["cd8"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+"])
+    _set_cd8_predictions(sdata_blobs, {"CD8+": "#ffff00"})
+
+    assert get_compatible_spatial_annotation_column_names(sdata_blobs, "table") == ["cd8"]
+    with pytest.raises(ValueError, match="classifier-owned"):
+        prepare_spatial_annotation(
+            sdata_blobs, query_result=query_result, column_name=column_name, column_mode="existing"
+        )
+    # The entry reserves the names, also when the columns are gone.
+    del table.obs[column_name]
+    with pytest.raises(ValueError, match="reserved for Object Classification"):
+        prepare_spatial_annotation(sdata_blobs, query_result=query_result, column_name=column_name, column_mode="new")
+
+
+def test_a_column_that_only_looks_like_a_prediction_column_can_be_annotated(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs.tables["table"]
+    # No classifier wrote it: `uns["classifier_config"]` has no entry for it.
+    table.obs["cd8_pred"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+"])
+
+    assert get_compatible_spatial_annotation_column_names(sdata_blobs, "table") == ["cd8_pred"]
+
+
+def test_apply_rejects_a_column_that_became_a_prediction_column_after_preparation(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs.tables["table"]
+    query_result = _query_result(sdata_blobs, matched_positions=(0,))
+    preparation = prepare_spatial_annotation(
+        sdata_blobs, query_result=query_result, column_name="cd8_pred", column_mode="new"
+    )
+    summary = summarize_spatial_annotation(preparation, "CD8+")
+    table.uns["classifier_config"] = {"cd8_pred": {"annotation_column": "cd8"}}
+
+    with pytest.raises(ValueError, match="reserved for Object Classification"):
+        apply_spatial_annotation(sdata_blobs, preparation, summary)
+
+    assert "cd8_pred" not in table.obs
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_color"),
+    [
+        # Yellow and cyan are taken in `cd8`, magenta in `cd8_pred`.
+        ("NK", "#FF4A46"),
+        # Removed from `cd8`, and still in the predictions.
+        ("unsure", "#FF34FF"),
+    ],
+)
+def test_a_new_class_gets_a_color_that_no_class_has(sdata_blobs: SpatialData, value: str, expected_color: str) -> None:
+    table = sdata_blobs.tables["table"]
+    query_result = _query_result(sdata_blobs, matched_positions=(0, 1))
+    # The position of the new class, the third, has the default color magenta.
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["CD8+", "other"])
+    table.uns["cd8_colors"] = ["#FFFF00", "#1CE6FF"]
+    _set_cd8_predictions(sdata_blobs, {"CD8+": "#FFFF00", "unsure": "#FF34FF"})
+
+    preparation = prepare_spatial_annotation(
+        sdata_blobs, query_result=query_result, column_name="cd8", column_mode="existing"
+    )
+    apply_spatial_annotation(sdata_blobs, preparation, summarize_spatial_annotation(preparation, value))
+
+    assert table.obs["cd8"].cat.categories.tolist() == ["CD8+", "other", value]
+    assert table.uns["cd8_colors"] == ["#FFFF00", "#1CE6FF", expected_color]
+
+
+def test_the_first_class_of_a_new_column_gets_its_color_in_the_predictions(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs.tables["table"]
+    query_result = _query_result(sdata_blobs, matched_positions=(0, 1))
+    # An exported classifier was applied before the table had annotations.
+    _set_cd8_predictions(sdata_blobs, {"other": "#FFFF00", "CD8+": "#FF34FF"})
+
+    preparation = prepare_spatial_annotation(
+        sdata_blobs, query_result=query_result, column_name="cd8", column_mode="new"
+    )
+    apply_spatial_annotation(sdata_blobs, preparation, summarize_spatial_annotation(preparation, "CD8+"))
+
+    assert table.uns["cd8_colors"] == ["#FF34FF"]
+
+
+def test_a_new_integer_class_does_not_get_a_color_that_another_class_has(sdata_blobs: SpatialData) -> None:
+    table = sdata_blobs.tables["table"]
+    query_result = _query_result(sdata_blobs, matched_positions=(0, 1))
+    # Class 1 was removed, so class 2 has the default color of the second position.
+    table.obs["user_class"] = pd.Categorical([pd.NA] * table.n_obs, categories=[2])
+    table.uns["user_class_colors"] = ["#1CE6FF"]
+
+    preparation = prepare_spatial_annotation(
+        sdata_blobs, query_result=query_result, column_name="user_class", column_mode="existing"
+    )
+    apply_spatial_annotation(sdata_blobs, preparation, summarize_spatial_annotation(preparation, 3))
+
+    assert table.uns["user_class_colors"] == ["#1CE6FF", "#FFFF00"]
 
 
 @pytest.mark.parametrize(

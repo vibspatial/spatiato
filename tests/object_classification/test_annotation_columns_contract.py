@@ -40,6 +40,14 @@ from spatiato.core.object_classification.classifier_export import (
     write_classifier_export_bundle,
 )
 from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
+from spatiato.core.spatial_query import (
+    CanonicalCenterQueryResult,
+    apply_spatial_annotation,
+    compute_canonical_centers,
+    prepare_spatial_annotation,
+    read_canonical_centers_region,
+    summarize_spatial_annotation,
+)
 from spatiato.headless import apply_classifier_from_path
 
 TABLE_NAME = "table"
@@ -155,14 +163,17 @@ class _RandomEdits:
         for _ in range(self.rng.choice([0, 1, 2])):
             self._apply_exported_classifier(self.rng.sample(CLASS_NAMES, 2))
         first_class = self.rng.choice(CLASS_NAMES)
-        self.steps.append(f"create {first_class}")
-        create_annotation_column(sdata, TABLE_NAME, "cd8", first_class)
+        if self.rng.random() < 0.5:
+            self._annotate_in_spatial_query(first_class)
+        else:
+            self.steps.append(f"create {first_class}")
+            create_annotation_column(sdata, TABLE_NAME, "cd8", first_class)
         self._check_colors()
 
     def step(self) -> None:
         classes = list(_class_colors(self.sdata, "cd8"))
         unused_names = [name for name in CLASS_NAMES if name not in classes]
-        choices = ["apply an exported classifier"]
+        choices = ["apply an exported classifier", "annotate in Spatial Query"]
         if unused_names:
             choices.append("add")
         if classes:
@@ -179,6 +190,9 @@ class _RandomEdits:
             self._rename(self.rng.choice(classes), self.rng.choice(unused_names))
         elif choice == "annotate":
             self._annotate(self.rng.choice(classes))
+        elif choice == "annotate in Spatial Query":
+            # Any name, also one that is not a class yet, or none to clear the rows.
+            self._annotate_in_spatial_query(self.rng.choice([*CLASS_NAMES, None]))
         elif choice == "train":
             self._train(classes)
         else:
@@ -232,6 +246,31 @@ class _RandomEdits:
         for position in positions:
             rows[position] = name
         self._check(self._state() == (colors, rows, predictions), "more changed than these rows")
+
+    def _annotate_in_spatial_query(self, name: str | None) -> None:
+        """Give matched rows a class by typing its name, or clear them; creates the column when it is missing."""
+        region = read_canonical_centers_region(self.sdata, table_name=TABLE_NAME, labels_name="blobs_labels")
+        matched = self.rng.sample(range(len(region.instance_ids)), 5)
+        positions = sorted(int(position) for position in region.row_positions[matched])
+        self.steps.append(f"in Spatial Query, annotate rows {positions} as {name}")
+        colors, rows, predictions = self._state()
+        preparation = prepare_spatial_annotation(
+            self.sdata,
+            query_result=CanonicalCenterQueryResult(
+                canonical_centers=region, matched_instance_ids=np.sort(region.instance_ids[matched])
+            ),
+            column_name="cd8",
+            column_mode="existing" if "cd8" in self.sdata[TABLE_NAME].obs else "new",
+        )
+        apply_spatial_annotation(self.sdata, preparation, summarize_spatial_annotation(preparation, name))
+        new_colors, new_rows, new_predictions = self._state()
+        expected_classes = [*colors] if name is None or name in colors else [*colors, name]
+        self._check(list(new_colors) == expected_classes, "the classes are not the old ones and the typed one")
+        self._check({**new_colors, **colors} == new_colors, "another class changed color")
+        for position in positions:
+            rows[position] = name
+        self._check(new_rows == rows, "the wrong rows changed")
+        self._check(new_predictions == predictions, "a prediction changed")
 
     def _train(self, classes: list[str]) -> None:
         new_predictions = self._random_predictions(classes)
@@ -333,6 +372,7 @@ class _RandomEdits:
 
 def test_random_edits_keep_the_contract(sdata_blobs: SpatialData) -> None:
     """Edit, train and apply in any order; the seeds are fixed, so every run is the same."""
+    compute_canonical_centers(sdata_blobs, table_name=TABLE_NAME)
     for seed in range(N_SEQUENCES):
         edits = _RandomEdits(sdata_blobs, seed)
         for _ in range(N_STEPS):
@@ -469,6 +509,7 @@ def test_random_edits_with_classifiers_keep_the_contract(sdata_blobs_multi_regio
     # One row of each region cannot be predicted.
     features[[3, n_obs - 3], 0] = np.nan
     _use_table_with_two_regions(sdata_blobs_multi_region, features)
+    compute_canonical_centers(sdata_blobs_multi_region, table_name=TABLE_NAME)
 
     n_trained = 0
     n_applied_own = 0
