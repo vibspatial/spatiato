@@ -12,11 +12,12 @@ from spatiato.core.feature_extraction import (
     calculate_feature_matrix,
 )
 from spatiato.core.feature_matrix_metadata import CUSTOM_OBSM_SOURCE_KIND
-from spatiato.core.object_classification.annotation import USER_CLASS_COLORS_KEY
+from spatiato.core.object_classification.annotation import USER_CLASS_COLUMN, get_annotation_column_names
 from spatiato.core.object_classification.classifier import (
     CLASSIFIER_CONFIG_KEY,
     ClassifierApplyResult,
     _validate_feature_matrix_compatible_with_bundle,
+    resolve_annotation_column_to_predict,
 )
 from spatiato.core.object_classification.classifier import apply_classifier as _apply_classifier
 from spatiato.core.object_classification.classifier_export import (
@@ -97,27 +98,34 @@ def apply_classifier(
     classifier: ClassifierExportBundle,
     *,
     table_name: str,
+    annotation_column: str | None = None,
     feature_key: str | None = None,
     prediction_regions: Sequence[str] | None = None,
-    pred_class_column: str = "pred_class",
     classifier_path: str | Path | None = None,
 ) -> ClassifierApplyResult:
     """Apply an exported classifier to an existing feature matrix.
 
     The target table must already contain a compatible feature matrix in
     `.obsm`. When `feature_key` is omitted, the source feature key stored in the
-    classifier is used. Predictions are written in place to `table.obs`: the
-    classes to `pred_class_column`, and their confidences to
-    `f"{pred_class_column}_confidence"`. How they were made is recorded in
-    `table.uns["classifier_config"][pred_class_column]`. That
-    entry replaces the one of whoever wrote the column before; for the default
-    `pred_class`, that may be the Object Classification widget, which then
-    has no model of its own for these predictions. If `sdata` is backed by
-    zarr, the updated prediction state is written back to disk automatically.
+    classifier is used.
+
+    Predictions are written in place, to columns whose names follow from the
+    annotation column. For a classifier trained on the annotations in `cd8`::
+
+        obs["cd8_pred"]              the predicted class
+        obs["cd8_pred_confidence"]   its probability
+        uns["cd8_pred_colors"]       the color of each class
+        uns["classifier_config"]["cd8_pred"]   how the predictions were made
+
+    The annotations themselves never change, and the table does not need to
+    have any. If it already has a column `cd8_pred` or `cd8_pred_confidence`
+    that no classifier of `cd8` wrote, nothing is written and an error names
+    the column. If `sdata` is backed by zarr, the updated prediction state is
+    written back to disk automatically.
 
     The Object Classification widget is not notified when this function
     changes the SpatialData object it shows. If that object is backed by a
-    zarr store, click Reload in the widget to show the new predictions.
+    zarr store, click Reload in the widget to load the new predictions.
 
     Parameters
     ----------
@@ -128,15 +136,16 @@ def apply_classifier(
         `ClassifierController.export_classifier(...)`.
     table_name
         Name of the target annotation table in `sdata`.
+    annotation_column
+        Annotation column the predictions belong to; the names of the
+        prediction columns follow from it. If omitted, the column the
+        classifier was trained on.
     feature_key
         Key in `table.obsm` for the target feature matrix. If omitted, the
         classifier's source feature key is used.
     prediction_regions
         Optional table regions to classify. If omitted, all regions declared in
         the table metadata are classified.
-    pred_class_column
-        Column in `table.obs` that will receive predicted class labels. The
-        prediction confidences go to `f"{pred_class_column}_confidence"`.
     classifier_path
         Optional artifact path to record in the `classifier_config` entry;
         this does not affect prediction.
@@ -148,9 +157,9 @@ def apply_classifier(
         sdata,
         classifier,
         table_name=table_name,
+        annotation_column=annotation_column,
         feature_key=feature_key,
         prediction_regions=prediction_regions,
-        pred_class_column=pred_class_column,
         classifier_path=classifier_path,
     )
     _write_backed_prediction_state_if_needed(sdata, result)
@@ -162,25 +171,25 @@ def apply_classifier_from_path(
     path: str | Path,
     *,
     table_name: str,
+    annotation_column: str | None = None,
     feature_key: str | None = None,
     prediction_regions: Sequence[str] | None = None,
-    pred_class_column: str = "pred_class",
 ) -> ClassifierApplyResult:
     """Load a classifier artifact from disk and apply it to an existing feature matrix.
 
     This is a convenience wrapper around `load_classifier(...)` and
     `apply_classifier(...)`. The artifact path is passed through as
-    `classifier_path`, so it is recorded in
-    `table.uns["classifier_config"][pred_class_column]`.
+    `classifier_path`, so it is recorded in the `classifier_config` entry of
+    the predictions.
     """
     classifier = load_classifier(path)
     return apply_classifier(
         sdata,
         classifier,
         table_name=table_name,
+        annotation_column=annotation_column,
         feature_key=feature_key,
         prediction_regions=prediction_regions,
-        pred_class_column=pred_class_column,
         classifier_path=path,
     )
 
@@ -191,11 +200,11 @@ def apply_classifier_with_feature_extraction(
     *,
     table_name: str,
     labels_name: str | Sequence[str],
+    annotation_column: str | None = None,
     feature_key: str | None = None,
     coordinate_system: str | Sequence[str] | None = None,
     image_name: str | Sequence[str] | None = None,
     overwrite_feature_key: bool = False,
-    pred_class_column: str = "pred_class",
     classifier_path: str | Path | None = None,
 ) -> ClassifierApplyResult:
     """Compute the classifier feature matrix on a target dataset, then apply it.
@@ -208,6 +217,9 @@ def apply_classifier_with_feature_extraction(
     must exactly match the feature schema stored in `classifier`. For
     intensity-derived features, channel selection is read from the classifier's
     exported `source_channels` metadata.
+
+    The columns the predictions go to are checked before the features are
+    calculated.
 
     If `sdata` is backed by zarr, Harpy persists the feature matrix and feature
     metadata during feature extraction, and `apply_classifier(...)` persists
@@ -226,6 +238,10 @@ def apply_classifier_with_feature_extraction(
     labels_name
         Labels element or elements to use for feature extraction and prediction.
         These labels become the prediction regions after feature extraction.
+    annotation_column
+        Annotation column the predictions belong to; the names of the
+        prediction columns follow from it (`apply_classifier(...)`). If
+        omitted, the column the classifier was trained on.
     feature_key
         Key in `table.obsm` for the computed feature matrix. If omitted, the
         source feature key stored in the classifier is used.
@@ -244,9 +260,6 @@ def apply_classifier_with_feature_extraction(
         values of other labels elements are lost, and a warning names them. If
         `sdata` is backed by zarr, the stored matrix decides, not unsaved
         changes in memory.
-    pred_class_column
-        Column in `table.obs` that will receive predicted class labels. The
-        prediction confidences go to `f"{pred_class_column}_confidence"`.
     classifier_path
         Optional artifact path to record in the `classifier_config` entry;
         this does not affect feature extraction or prediction.
@@ -254,6 +267,9 @@ def apply_classifier_with_feature_extraction(
     The returned `ClassifierApplyResult` summarizes the rows that were written
     and any in-scope rows skipped because of invalid feature values.
     """
+    resolved_annotation_column = resolve_annotation_column_to_predict(
+        sdata, classifier, table_name=table_name, annotation_column=annotation_column
+    )
     target = _build_headless_feature_target(
         sdata,
         classifier,
@@ -269,9 +285,9 @@ def apply_classifier_with_feature_extraction(
         sdata,
         classifier,
         table_name=resolved_target.table_name,
+        annotation_column=resolved_annotation_column,
         feature_key=resolved_target.feature_key,
         prediction_regions=tuple(triplet.labels_name for triplet in resolved_target.triplets),
-        pred_class_column=pred_class_column,
         classifier_path=classifier_path,
     )
 
@@ -282,18 +298,18 @@ def apply_classifier_with_feature_extraction_from_path(
     *,
     table_name: str,
     labels_name: str | Sequence[str],
+    annotation_column: str | None = None,
     feature_key: str | None = None,
     coordinate_system: str | Sequence[str] | None = None,
     image_name: str | Sequence[str] | None = None,
     overwrite_feature_key: bool = False,
-    pred_class_column: str = "pred_class",
 ) -> ClassifierApplyResult:
     """Load a classifier artifact, compute target features, and apply it.
 
     This is a convenience wrapper around `load_classifier(...)` and
     `apply_classifier_with_feature_extraction(...)`. The artifact path is
-    passed through as `classifier_path`, so it is recorded in
-    `table.uns["classifier_config"][pred_class_column]`.
+    passed through as `classifier_path`, so it is recorded in the
+    `classifier_config` entry of the predictions.
 
     Parameters
     ----------
@@ -307,6 +323,10 @@ def apply_classifier_with_feature_extraction_from_path(
     labels_name
         Labels element or elements to use for feature extraction and prediction.
         These labels become the prediction regions after feature extraction.
+    annotation_column
+        Annotation column the predictions belong to; the names of the
+        prediction columns follow from it (`apply_classifier(...)`). If
+        omitted, the column the classifier was trained on.
     feature_key
         Key in `table.obsm` for the computed feature matrix. If omitted, the
         source feature key stored in the classifier is used.
@@ -325,9 +345,6 @@ def apply_classifier_with_feature_extraction_from_path(
         values of other labels elements are lost, and a warning names them. If
         `sdata` is backed by zarr, the stored matrix decides, not unsaved
         changes in memory.
-    pred_class_column
-        Column in `table.obs` that will receive predicted class labels. The
-        prediction confidences go to `f"{pred_class_column}_confidence"`.
 
     The returned `ClassifierApplyResult` summarizes the rows that were written
     and any in-scope rows skipped because of invalid feature values.
@@ -338,11 +355,11 @@ def apply_classifier_with_feature_extraction_from_path(
         classifier,
         table_name=table_name,
         labels_name=labels_name,
+        annotation_column=annotation_column,
         feature_key=feature_key,
         coordinate_system=coordinate_system,
         image_name=image_name,
         overwrite_feature_key=overwrite_feature_key,
-        pred_class_column=pred_class_column,
         classifier_path=path,
     )
 
@@ -530,10 +547,13 @@ def _write_backed_prediction_state_if_needed(sdata: SpatialData, result: Classif
         return
 
     # Any `obs` path writes the whole `obs`, so one covers both prediction
-    # columns. Only the `uns` keys in memory are listed: a missing one would be
+    # columns. It also writes the annotation columns, so their colors go with
+    # them. Only the `uns` keys in memory are listed: a missing one would be
     # deleted from the store.
     table = get_table(sdata, result.table_name)
-    uns_keys = (USER_CLASS_COLORS_KEY, f"{result.pred_class_column}_colors", CLASSIFIER_CONFIG_KEY)
+    annotation_columns = [USER_CLASS_COLUMN, *get_annotation_column_names(sdata, result.table_name)]
+    uns_keys = [CLASSIFIER_CONFIG_KEY, f"{result.pred_class_column}_colors"]
+    uns_keys.extend(f"{column_name}_colors" for column_name in annotation_columns)
     paths = {TableComponentPath("obs", (result.pred_class_column,))}
     paths.update(TableComponentPath("uns", (key,)) for key in uns_keys if key in table.uns)
     persist_table_components(sdata, table_name=result.table_name, paths=frozenset(paths))

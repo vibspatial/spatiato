@@ -6,16 +6,18 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from harpy.io import read_zarr
 from matplotlib.colors import to_rgba
+from sklearn.ensemble import RandomForestClassifier
 from spatialdata import SpatialData
 
 from spatiato.core.class_palette import default_categorical_colors
+from spatiato.core.feature_matrix_metadata import register_feature_matrix_metadata
 from spatiato.core.object_classification.annotation import (
     add_annotation_class,
     create_annotation_column,
@@ -32,7 +34,13 @@ from spatiato.core.object_classification.classifier import (
     validate_classification_columns,
     write_prediction_state,
 )
+from spatiato.core.object_classification.classifier_export import (
+    ClassifierModelSnapshot,
+    build_classifier_export_bundle,
+    write_classifier_export_bundle,
+)
 from spatiato.core.object_classification.columns import CLASSIFIER_CONFIG_KEY
+from spatiato.headless import apply_classifier_from_path
 
 TABLE_NAME = "table"
 
@@ -58,20 +66,20 @@ def _row_classes(sdata: SpatialData, column_name: str) -> list[str | None]:
 def _write_cd8_predictions(
     sdata: SpatialData,
     column_classes: PredictionClasses,
-    predicted_classes: Sequence[str],
+    predictions: Mapping[int, str | None],
 ) -> bool:
-    """Predict the first rows as `predicted_classes`; return whether anything changed."""
+    """Write the class of each row of the scope, `None` for a skipped row; return whether anything changed."""
     table = sdata[TABLE_NAME]
-    positions = np.arange(len(predicted_classes), dtype=np.int64)
+    predicted_rows = {position: name for position, name in predictions.items() if name is not None}
     state_change = write_prediction_state(
         table,
         "cd8_pred",
         column_classes=column_classes,
         predictions=ScopePredictions(
-            prediction_scope_positions=positions,
-            predicted_positions=positions,
-            predicted_classes=np.asarray(predicted_classes, dtype=object),
-            predicted_confidences=np.full(len(positions), 0.9),
+            prediction_scope_positions=np.asarray(list(predictions), dtype=np.int64),
+            predicted_positions=np.asarray(list(predicted_rows), dtype=np.int64),
+            predicted_classes=np.asarray(list(predicted_rows.values()), dtype=object),
+            predicted_confidences=np.full(len(predicted_rows), 0.9),
         ),
     )
     table.uns[CLASSIFIER_CONFIG_KEY] = {"cd8_pred": {"annotation_column": "cd8"}}
@@ -83,8 +91,8 @@ def _train(sdata: SpatialData) -> bool:
     table = sdata[TABLE_NAME]
     column_classes = prediction_classes_from_annotations(table, "cd8")
     classes = column_classes.classes
-    predicted_classes = [str(classes[position % len(classes)]) for position in range(table.n_obs)]
-    return _write_cd8_predictions(sdata, column_classes, predicted_classes)
+    predictions = {position: str(classes[position % len(classes)]) for position in range(table.n_obs)}
+    return _write_cd8_predictions(sdata, column_classes, predictions)
 
 
 def test_classes_and_colors_step_by_step(sdata_blobs: SpatialData) -> None:
@@ -117,6 +125,13 @@ def test_classes_and_colors_step_by_step(sdata_blobs: SpatialData) -> None:
 CLASS_NAMES = ("other", "CD8+", "unsure", "CD14+")
 N_SEQUENCES = 300
 N_STEPS = 10
+# Fewer, because fitting and files take time; longer, to apply a classifier
+# that was trained earlier in the same sequence.
+N_SEQUENCES_WITH_CLASSIFIERS = 30
+N_STEPS_WITH_CLASSIFIERS = 25
+
+# The annotation colors, the class of each row, and the prediction of each row.
+type _State = tuple[dict[str, str], list[str | None], list[str | None]]
 
 
 class _RandomEdits:
@@ -219,15 +234,20 @@ class _RandomEdits:
         self._check(self._state() == (colors, rows, predictions), "more changed than these rows")
 
     def _train(self, classes: list[str]) -> None:
-        predicted_classes = self._random_predictions(classes)
-        self.steps.append(f"train, predicting {len(predicted_classes)} rows")
-        colors, rows, predictions = self._state()
+        new_predictions = self._random_predictions(classes)
+        self.steps.append(f"train, predicting {len(new_predictions)} rows")
+        state_before = self._state()
         column_classes = prediction_classes_from_annotations(self.sdata[TABLE_NAME], "cd8")
-        _write_cd8_predictions(self.sdata, column_classes, predicted_classes)
+        _write_cd8_predictions(self.sdata, column_classes, new_predictions)
+        self._check_trained(state_before, new_predictions)
+
+    def _check_trained(self, state_before: _State, new_predictions: Mapping[int, str | None]) -> None:
+        colors, rows, predictions = state_before
         for position, prediction in enumerate(predictions):
-            if prediction not in classes:
+            if prediction not in colors:
                 predictions[position] = None
-        predictions[: len(predicted_classes)] = predicted_classes
+        for position, prediction in new_predictions.items():
+            predictions[position] = prediction
         self._check(self._state() == (colors, rows, predictions), "the wrong rows or annotations changed")
         prediction_colors = _class_colors(self.sdata, "cd8_pred")
         self._check(
@@ -236,22 +256,34 @@ class _RandomEdits:
         )
 
     def _apply_exported_classifier(self, classes: list[str]) -> None:
-        predicted_classes = self._random_predictions(classes)
-        class_colors = dict(zip(classes, self.rng.sample(default_categorical_colors(6), len(classes)), strict=True))
-        self.steps.append(f"apply a classifier of {class_colors}, predicting {len(predicted_classes)} rows")
-        colors, rows, predictions = self._state()
-        prediction_colors = _class_colors(self.sdata, "cd8_pred")
+        new_predictions = self._random_predictions(classes)
+        class_colors = self._random_colors(classes)
+        self.steps.append(f"apply a classifier of {class_colors}, predicting {len(new_predictions)} rows")
+        state_before = self._state()
+        prediction_colors_before = _class_colors(self.sdata, "cd8_pred")
         column_classes = prediction_classes_from_column_and_classifier(
             self.sdata[TABLE_NAME],
             "cd8_pred",
             classifier_class_colors=class_colors,
             annotation_column="cd8",
         )
-        _write_cd8_predictions(self.sdata, column_classes, predicted_classes)
-        predictions[: len(predicted_classes)] = predicted_classes
+        _write_cd8_predictions(self.sdata, column_classes, new_predictions)
+        self._check_applied(state_before, prediction_colors_before, class_colors, new_predictions)
+
+    def _check_applied(
+        self,
+        state_before: _State,
+        prediction_colors: Mapping[str, str],
+        class_colors: Mapping[str, str],
+        new_predictions: Mapping[int, str | None],
+    ) -> None:
+        """Check a table after a classifier with `class_colors`; `prediction_colors` are those from before."""
+        colors, rows, predictions = state_before
+        for position, prediction in new_predictions.items():
+            predictions[position] = prediction
         self._check(self._state() == (colors, rows, predictions), "the wrong rows or annotations changed")
         new_prediction_colors = _class_colors(self.sdata, "cd8_pred")
-        new_classes = [name for name in classes if name not in prediction_colors]
+        new_classes = [name for name in class_colors if name not in prediction_colors]
         self._check(
             list(new_prediction_colors) == [*prediction_colors, *new_classes],
             "the predictions lost a class",
@@ -279,12 +311,15 @@ class _RandomEdits:
         self._check(len(set(all_colors.values())) == len(all_colors), "two classes have the same color")
         validate_classification_columns(self.sdata, TABLE_NAME, "cd8")
 
-    def _random_predictions(self, classes: list[str]) -> list[str]:
+    def _random_predictions(self, classes: list[str]) -> dict[int, str | None]:
         """Return a class for each row of the scope: every row, or the first half."""
         n_obs = self.sdata[TABLE_NAME].n_obs
-        return self.rng.choices(classes, k=self.rng.choice([n_obs, n_obs // 2]))
+        return dict(enumerate(self.rng.choices(classes, k=self.rng.choice([n_obs, n_obs // 2]))))
 
-    def _state(self) -> tuple[dict[str, str], list[str | None], list[str | None]]:
+    def _random_colors(self, classes: list[str]) -> dict[str, str]:
+        return dict(zip(classes, self.rng.sample(default_categorical_colors(6), len(classes)), strict=True))
+
+    def _state(self) -> _State:
         """Return the annotation colors, the class of each row, and the prediction of each row."""
         return (
             _class_colors(self.sdata, "cd8"),
@@ -302,6 +337,215 @@ def test_random_edits_keep_the_contract(sdata_blobs: SpatialData) -> None:
         edits = _RandomEdits(sdata_blobs, seed)
         for _ in range(N_STEPS):
             edits.step()
+
+
+FEATURE_KEY = "features_1"
+REGIONS = ("blobs_labels", "blobs_labels_2")
+
+
+def _fit(features: np.ndarray, classes: Sequence[str]) -> RandomForestClassifier:
+    return RandomForestClassifier(n_estimators=3, random_state=0, n_jobs=1).fit(features, np.asarray(classes))
+
+
+def _export_classifier(
+    path: Path, estimator: RandomForestClassifier, class_colors: Mapping[str, str], feature_metadata: dict[str, object]
+) -> None:
+    """Export a classifier of `cd8` to a file, as the widget does."""
+    classes = [str(name) for name in estimator.classes_]
+    snapshot = ClassifierModelSnapshot(
+        estimator=estimator,
+        annotation_column="cd8",
+        class_colors={name: class_colors[name] for name in classes},
+        model_provenance={
+            "feature_key": FEATURE_KEY,
+            "model_type": "RandomForestClassifier",
+            "rf_params": {"n_estimators": 3, "random_state": 0, "n_jobs": 1},
+            "training_scope": "all",
+            "training_regions": ["blobs_labels"],
+            "n_features": estimator.n_features_in_,
+            "training_timestamp": "2026-05-05T09:00:00+00:00",
+            "n_training_labels": 10,
+            "class_labels_seen": classes,
+        },
+        feature_metadata=feature_metadata,
+        feature_key=FEATURE_KEY,
+    )
+    write_classifier_export_bundle(path, build_classifier_export_bundle(snapshot))
+
+
+class _RandomEditsWithClassifiers(_RandomEdits):
+    """The same edits and checks, with real classifiers instead of made-up predictions.
+
+    - Train: fit a classifier on the annotated rows, predict one region or
+      all, and export the classifier to a file.
+    - Apply: read a file and apply it to one region or all. The file is one
+      that was exported earlier in the sequence, whose classes may have been
+      renamed or removed since, or one from another sample.
+
+    The expected predictions come from the classifier itself.
+    """
+
+    def __init__(self, sdata: SpatialData, seed: int, export_dir: Path) -> None:
+        self.export_dir = export_dir
+        # The classifiers trained in this sequence, with their files and colors.
+        self.exports: list[tuple[Path, RandomForestClassifier, dict[str, str]]] = []
+        self.n_trained = 0
+        self.n_applied_own = 0
+        super().__init__(sdata, seed)
+
+    def _train(self, classes: list[str]) -> None:
+        # As a user does: first annotate some rows of the classes without any.
+        for name in classes:
+            if name not in _row_classes(self.sdata, "cd8"):
+                self._annotate(name)
+        table = self.sdata[TABLE_NAME]
+        annotated_rows: dict[int, str] = {}
+        for position, name in enumerate(_row_classes(self.sdata, "cd8")):
+            if name is not None and np.isfinite(table.obsm[FEATURE_KEY][position]).all():
+                annotated_rows[position] = name
+        if len(set(annotated_rows.values())) < 2:
+            # The column has one class, and a classifier needs two.
+            return
+
+        estimator = _fit(table.obsm[FEATURE_KEY][list(annotated_rows)], list(annotated_rows.values()))
+        regions = self._random_regions()
+        self.steps.append(f"train on {annotated_rows}, predicting {regions}")
+        new_predictions = self._expected_predictions(estimator, regions)
+        state_before = self._state()
+        column_classes = prediction_classes_from_annotations(table, "cd8")
+        _write_cd8_predictions(self.sdata, column_classes, new_predictions)
+        self._check_trained(state_before, new_predictions)
+        self.exports.append(self._export(estimator, state_before[0]))
+        self.n_trained += 1
+
+    def _apply_exported_classifier(self, classes: list[str]) -> None:
+        if self.n_trained > 0 and self.rng.random() < 0.7:
+            path, estimator, class_colors = self.rng.choice(self.exports)
+            self.n_applied_own += 1
+        else:
+            features = np.random.default_rng(self.rng.randrange(1000)).normal(size=(20, 2))
+            path, estimator, class_colors = self._export(_fit(features, classes * 10), self._random_colors(classes))
+        regions = self._random_regions()
+        self.steps.append(f"apply {path.name}, a classifier of {class_colors}, to {regions}")
+        new_predictions = self._expected_predictions(estimator, regions)
+        state_before = self._state()
+        prediction_colors_before = _class_colors(self.sdata, "cd8_pred")
+        apply_classifier_from_path(self.sdata, path, table_name=TABLE_NAME, prediction_regions=regions)
+        self._check_applied(state_before, prediction_colors_before, class_colors, new_predictions)
+
+    def _export(
+        self, estimator: RandomForestClassifier, class_colors: Mapping[str, str]
+    ) -> tuple[Path, RandomForestClassifier, dict[str, str]]:
+        """Export to a new file; return it with the classifier, and the color of each class it learned."""
+        path = self.export_dir / f"{self.steps[0]}, step {len(self.steps)}.joblib"
+        feature_metadata = self.sdata[TABLE_NAME].uns["feature_matrices"][FEATURE_KEY]
+        _export_classifier(path, estimator, class_colors, feature_metadata)
+        return path, estimator, {str(name): class_colors[str(name)] for name in estimator.classes_}
+
+    def _expected_predictions(self, estimator: RandomForestClassifier, regions: Sequence[str]) -> dict[int, str | None]:
+        """Ask the classifier for the class of each row of the regions, `None` for a row with a NaN feature."""
+        table = self.sdata[TABLE_NAME]
+        predictions: dict[int, str | None] = {}
+        for position in np.flatnonzero(table.obs["region"].isin(regions)):
+            features = table.obsm[FEATURE_KEY][[position]]
+            predictions[int(position)] = str(estimator.predict(features)[0]) if np.isfinite(features).all() else None
+        return predictions
+
+    def _random_regions(self) -> tuple[str, ...]:
+        return self.rng.choice([REGIONS, REGIONS[:1], REGIONS[1:]])
+
+
+def _use_table_with_two_regions(sdata: SpatialData, features: np.ndarray) -> None:
+    """Give the tests the table of both regions, with these features."""
+    sdata.tables[TABLE_NAME] = sdata.tables.pop("table_multi")
+    sdata[TABLE_NAME].obsm[FEATURE_KEY] = features
+    register_feature_matrix_metadata(sdata[TABLE_NAME], FEATURE_KEY, feature_columns=("a", "b"), overwrite=True)
+
+
+def test_random_edits_with_classifiers_keep_the_contract(sdata_blobs_multi_region: SpatialData, tmp_path: Path) -> None:
+    """The random edits, with real training, export files and `headless.apply_classifier_from_path(...)`."""
+    n_obs = sdata_blobs_multi_region["table_multi"].n_obs
+    features = np.random.default_rng(0).normal(size=(n_obs, 2))
+    # One row of each region cannot be predicted.
+    features[[3, n_obs - 3], 0] = np.nan
+    _use_table_with_two_regions(sdata_blobs_multi_region, features)
+
+    n_trained = 0
+    n_applied_own = 0
+    for seed in range(N_SEQUENCES_WITH_CLASSIFIERS):
+        edits = _RandomEditsWithClassifiers(sdata_blobs_multi_region, seed, tmp_path)
+        for _ in range(N_STEPS_WITH_CLASSIFIERS):
+            edits.step()
+        n_trained += edits.n_trained
+        n_applied_own += edits.n_applied_own
+
+    # The sequences do reach the steps this test is for.
+    assert n_trained > N_SEQUENCES_WITH_CLASSIFIERS // 2
+    assert n_applied_own > N_SEQUENCES_WITH_CLASSIFIERS // 2
+
+
+def test_train_export_and_apply_to_another_sample(
+    sdata_blobs: SpatialData, sdata_blobs_multi_region: SpatialData, tmp_path: Path
+) -> None:
+    """Follow the color example of docs/development/annotation_columns.md, from training to applying."""
+    yellow, cyan, magenta = default_categorical_colors(3)
+    blue, red = "#0000ff", "#ff0000"
+
+    # The first sample: train on three classes, and export.
+    table = sdata_blobs[TABLE_NAME]
+    class_of_row = [("CD8+", "CD14+", "NK")[position % 3] for position in range(table.n_obs)]
+    table.obsm[FEATURE_KEY] = np.asarray([[position % 3, 0.0] for position in range(table.n_obs)])
+    register_feature_matrix_metadata(table, FEATURE_KEY, feature_columns=("a", "b"), overwrite=True)
+    create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
+    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "CD14+")
+    add_annotation_class(sdata_blobs, TABLE_NAME, "cd8", "NK")
+    table.uns["cd8_colors"] = [blue, red, yellow]
+    for name in ("CD8+", "CD14+", "NK"):
+        rows = pd.Series([row_class == name for row_class in class_of_row], index=table.obs.index)
+        set_annotation_class_for_rows(sdata_blobs, TABLE_NAME, "cd8", rows, name)
+    estimator = _fit(table.obsm[FEATURE_KEY], _row_classes(sdata_blobs, "cd8"))
+    column_classes = prediction_classes_from_annotations(table, "cd8")
+    class_colors = {str(name): color for name, color in zip(column_classes.classes, column_classes.colors, strict=True)}
+    path = tmp_path / "cd8.joblib"
+    _export_classifier(path, estimator, class_colors, table.uns["feature_matrices"][FEATURE_KEY])
+
+    # The second sample: "CD8+" is annotated, and "unsure" is only in the predictions.
+    other_table = sdata_blobs_multi_region["table_multi"]
+    features = np.asarray([[position % 3, 0.0] for position in range(other_table.n_obs)])
+    features[4] = np.nan
+    _use_table_with_two_regions(sdata_blobs_multi_region, features)
+    create_annotation_column(sdata_blobs_multi_region, TABLE_NAME, "cd8", "CD8+")
+    add_annotation_class(sdata_blobs_multi_region, TABLE_NAME, "cd8", "other")
+    add_annotation_class(sdata_blobs_multi_region, TABLE_NAME, "cd8", "unsure")
+    remove_annotation_class(sdata_blobs_multi_region, TABLE_NAME, "cd8", "other")
+    _train(sdata_blobs_multi_region)
+    remove_annotation_class(sdata_blobs_multi_region, TABLE_NAME, "cd8", "unsure")
+    predictions_before = _row_classes(sdata_blobs_multi_region, "cd8_pred")
+    assert _class_colors(sdata_blobs_multi_region, "cd8_pred") == {"CD8+": yellow, "unsure": magenta}
+
+    apply_classifier_from_path(
+        sdata_blobs_multi_region, path, table_name=TABLE_NAME, prediction_regions=["blobs_labels"]
+    )
+
+    # Row 4 cannot be predicted, and the rows of the other region keep their predictions.
+    in_first_region = sdata_blobs_multi_region[TABLE_NAME].obs["region"] == "blobs_labels"
+    expected_predictions: list[str | None] = []
+    for position, applies in enumerate(in_first_region):
+        if not applies:
+            expected_predictions.append(predictions_before[position])
+        elif position == 4:
+            expected_predictions.append(None)
+        else:
+            expected_predictions.append(("CD8+", "CD14+", "NK")[position % 3])
+    assert _row_classes(sdata_blobs_multi_region, "cd8_pred") == expected_predictions
+    assert list(_class_colors(sdata_blobs_multi_region, "cd8_pred").items()) == [
+        ("CD8+", yellow),
+        ("unsure", magenta),
+        ("CD14+", red),
+        ("NK", cyan),
+    ]
+    assert _class_colors(sdata_blobs_multi_region, "cd8") == {"CD8+": yellow}
+    validate_classification_columns(sdata_blobs_multi_region, TABLE_NAME, "cd8")
 
 
 def test_classes_colors_and_predictions_survive_a_write_and_a_read(sdata_blobs: SpatialData, tmp_path: Path) -> None:

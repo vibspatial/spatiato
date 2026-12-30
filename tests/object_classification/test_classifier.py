@@ -872,7 +872,7 @@ def _trained_config(
 
 
 def _headless_entry(*, pred_class_column: str, prediction_regions: list[str]) -> dict[str, object]:
-    """Return a `uns["classifier_config"]` entry as headless `apply_classifier(...)` writes it."""
+    """Return an entry as headless `apply_classifier(...)` wrote it when the caller named the prediction column."""
     entry = _trained_config(
         prediction_scope="all",
         prediction_regions=prediction_regions,
@@ -945,6 +945,26 @@ def test_classifier_controller_trains_on_labeled_rows_and_predicts_active_object
     assert controller.status_kind == "success"
     assert table_state_changes == ["changed"]
     assert prediction_state_changes == ["changed"]
+
+
+def test_classifier_controller_training_replaces_the_old_prediction_colors(qtbot, sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    _set_user_classes(sdata_blobs, {1: 1, 2: 1, 24: 2, 25: 2})
+    table = sdata_blobs["table"]
+    table.uns[USER_CLASS_COLORS_KEY] = ["#123456", "#abcdef"]
+    # Predictions of the same classes, in other colors.
+    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 1, dtype=np.int64), categories=[1, 2])
+    table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    table.uns[PRED_CLASS_COLORS_KEY] = ["#111111", "#222222"]
+
+    controller = ClassifierController(debounce_interval_ms=0)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1")
+    controller.retrain_now()
+    qtbot.waitUntil(lambda: controller.can_export_classifier, timeout=5000)
+
+    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [1, 2]
+    assert table.uns[PRED_CLASS_COLORS_KEY] == ["#123456", "#abcdef"]
 
 
 def test_classifier_controller_exports_trained_classifier_bundle(

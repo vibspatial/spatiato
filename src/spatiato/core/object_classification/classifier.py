@@ -92,7 +92,14 @@ def validate_classification_columns(sdata: SpatialData, table_name: str, annotat
         invalid (`validate_prediction_columns(...)`).
     """
     read_annotation_classes(sdata, table_name, annotation_column)
-    table = get_table(sdata, table_name)
+    _validate_own_prediction_columns(get_table(sdata, table_name), table_name, annotation_column)
+
+
+def _validate_own_prediction_columns(table: AnnData, table_name: str, annotation_column: str) -> None:
+    """Raise when the prediction columns exist and are not the annotation column's own, or are invalid.
+
+    The table does not need to have the annotation column itself.
+    """
     pred_class_column = prediction_column(annotation_column)
     pred_confidence_column = prediction_confidence_column(pred_class_column)
     if pred_class_column not in table.obs and pred_confidence_column not in table.obs:
@@ -293,7 +300,7 @@ def build_classifier_config_entry(
     *,
     source: ClassifierConfigSource,
     pred_class_column: str,
-    annotation_column: str | None,
+    annotation_column: str,
     feature_key: str,
     prediction_regions: Sequence[str],
     prediction_timestamp: str,
@@ -307,8 +314,8 @@ def build_classifier_config_entry(
     `uns["classifier_config"]` maps each prediction class column to one
     entry: who last wrote that column, and how. The Object Classification
     widget writes the `pred_class` entry, and `apply_classifier(...)` the
-    entry of its `pred_class_column`. Whoever writes a column replaces its
-    entry (`store_classifier_config_entry(...)`), so no writer removes
+    entry of `prediction_column(annotation_column)`. Whoever writes a column
+    replaces its entry (`store_classifier_config_entry(...)`), so no writer removes
     another's entry. The prediction counts are not stored: the class column
     within `prediction_regions` holds them. The entry also records the
     confidence column, `prediction_confidence_column(pred_class_column)`, so
@@ -321,9 +328,9 @@ def build_classifier_config_entry(
     pred_class_column
         The column of predicted classes, and the entry's key.
     annotation_column
-        The annotation column the classifier learned from, which tells
-        whose prediction column `pred_class_column` is; `None` for
-        `apply_classifier(...)`, which does not take one.
+        The annotation column whose prediction column `pred_class_column` is.
+        The table does not need to have it: a classifier can be applied to a
+        table without annotations.
     feature_key
         The `obsm` key of the matrix the predictions were computed from.
     prediction_regions
@@ -377,25 +384,87 @@ def get_classifier_config_entry(table: AnnData, pred_class_column: str) -> Mappi
     return entry if isinstance(entry, Mapping) else None
 
 
+def resolve_annotation_column_to_predict(
+    sdata: SpatialData,
+    bundle: ClassifierExportBundle,
+    *,
+    table_name: str,
+    annotation_column: str | None,
+) -> str:
+    """Return the annotation column whose prediction columns an exported classifier writes.
+
+    It is `annotation_column`, or the bundle's when that is `None`. The table
+    does not need to have the column: a new sample has no annotations yet.
+    What the table does have is checked here, before anything is read,
+    calculated or written:
+
+    - the annotation column must be one that can be annotated, with class
+      names;
+    - the prediction columns must be this annotation column's own, not columns
+      of the user's.
+
+    The widget still annotates `user_class` with integers, so a classifier
+    with integer classes applies to that column only.
+
+    Raises
+    ------
+    ValueError
+        If the name is invalid, if the column cannot be an annotation column,
+        or if the classifier has integer classes and the column is not
+        `user_class`.
+    ObjectClassificationStateError
+        If the prediction columns are not this annotation column's, or are
+        invalid.
+    """
+    column_name = normalize_spatialdata_dataframe_column_name(
+        bundle.annotation_column if annotation_column is None else annotation_column,
+        "annotation_column",
+    )
+    table = get_table(sdata, table_name)
+    if get_classifier_config_entry(table, column_name) is not None:
+        raise ValueError(
+            f"`{column_name}` is a prediction column of table `{table_name}`, not an annotation column. "
+            "Name the annotation column; the prediction column is derived from it."
+        )
+
+    class_labels = bundle.class_labels_seen
+    if all(isinstance(label, str) for label in class_labels):
+        if column_name in table.obs:
+            read_annotation_classes(sdata, table_name, column_name)
+    elif column_name != USER_CLASS_COLUMN:
+        raise ValueError(
+            f"The classifier has integer classes, {list(class_labels)}, but the classes of an annotation column "
+            f"are names. It can only be applied to `{USER_CLASS_COLUMN}`, not to `{column_name}`."
+        )
+    elif column_name in table.obs:
+        _validate_categorical_class_column(table.obs[column_name], column_name=column_name)
+    _validate_own_prediction_columns(table, table_name, column_name)
+    return column_name
+
+
 def apply_classifier(
     sdata: SpatialData,
     bundle: ClassifierExportBundle,
     *,
     table_name: str,
+    annotation_column: str | None = None,
     feature_key: str | None = None,
     prediction_regions: Sequence[str] | None = None,
-    pred_class_column: str = PRED_CLASS_COLUMN,
     classifier_path: str | Path | None = None,
 ) -> ClassifierApplyResult:
     """Apply an exported classifier bundle to an existing compatible feature matrix.
 
-    The confidences go to `prediction_confidence_column(pred_class_column)`.
+    The predictions go to the prediction columns of `annotation_column`, by
+    default the bundle's (`resolve_annotation_column_to_predict(...)`).
     """
     resolved_table_name = _normalize_nonempty_str(table_name, "table_name")
     resolved_feature_key = (
         bundle.feature_key if feature_key is None else _normalize_nonempty_str(feature_key, "feature_key")
     )
-    resolved_pred_class_column = normalize_spatialdata_dataframe_column_name(pred_class_column, "pred_class_column")
+    resolved_annotation_column = resolve_annotation_column_to_predict(
+        sdata, bundle, table_name=resolved_table_name, annotation_column=annotation_column
+    )
+    pred_class_column = prediction_column(resolved_annotation_column)
 
     table = get_table(sdata, resolved_table_name)
     metadata = get_table_metadata(sdata, resolved_table_name)
@@ -429,12 +498,12 @@ def apply_classifier(
         table_name=resolved_table_name,
         feature_key=resolved_feature_key,
         prediction_regions=resolved_prediction_regions,
-        pred_class_column=resolved_pred_class_column,
+        pred_class_column=pred_class_column,
         column_classes=prediction_classes_from_column_and_classifier(
             table,
-            resolved_pred_class_column,
+            pred_class_column,
             classifier_class_colors=bundle.class_colors,
-            annotation_column=USER_CLASS_COLUMN,
+            annotation_column=resolved_annotation_column,
         ),
         predictions=ScopePredictions(
             prediction_scope_positions=prediction_scope_positions,
@@ -448,7 +517,7 @@ def apply_classifier(
         build_classifier_config_entry(
             source="apply_classifier",
             pred_class_column=result.pred_class_column,
-            annotation_column=None,
+            annotation_column=resolved_annotation_column,
             feature_key=result.feature_key,
             prediction_regions=result.prediction_regions,
             prediction_timestamp=result.applied_at,

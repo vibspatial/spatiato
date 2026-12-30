@@ -1426,8 +1426,8 @@ class ClassifierController:
             return
 
         # Only the widget's own entry counts: a table whose `pred_class` column
-        # another writer, such as headless `apply_classifier(...)`, wrote last
-        # is as if nothing was trained here.
+        # another writer wrote last, such as an earlier version of headless
+        # `apply_classifier(...)`, is as if nothing was trained here.
         entry = get_classifier_config_entry(table, PRED_CLASS_COLUMN)
         if entry is None or entry.get("source") != "widget":
             self._is_dirty = True

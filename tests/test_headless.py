@@ -17,11 +17,8 @@ from spatiato.core.feature_matrix_metadata import (
     HARPY_ADD_FEATURE_MATRIX_SOURCE_KIND,
     register_feature_matrix_metadata,
 )
-from spatiato.core.object_classification.classifier import (
-    CLASSIFIER_CONFIG_KEY,
-    PRED_CLASS_COLUMN,
-    PRED_CONFIDENCE_COLUMN,
-)
+from spatiato.core.object_classification.annotation import add_annotation_class, create_annotation_column
+from spatiato.core.object_classification.classifier import CLASSIFIER_CONFIG_KEY, ObjectClassificationStateError
 from spatiato.core.object_classification.classifier_export import (
     CLASSIFIER_EXPORT_SCHEMA_VERSION,
     ClassifierExportBundle,
@@ -76,7 +73,7 @@ def _make_classifier_bundle(
 ) -> ClassifierExportBundle:
     table = sdata[table_name]
     feature_matrix = np.asarray(table.obsm[feature_key], dtype=np.float64)
-    train_labels = np.where(feature_matrix[:, 0] > 0.5, 2, 1).astype(np.int64)
+    train_labels = np.where(feature_matrix[:, 0] > 0.5, "other", "CD8+")
     classifier = RandomForestClassifier(n_estimators=25, random_state=0, n_jobs=1)
     classifier.fit(feature_matrix, train_labels)
     model_provenance = {
@@ -88,7 +85,7 @@ def _make_classifier_bundle(
         "n_features": int(feature_matrix.shape[1]),
         "training_timestamp": "2026-05-05T09:00:00+00:00",
         "n_training_labels": int(table.n_obs),
-        "class_labels_seen": [1, 2],
+        "class_labels_seen": ["CD8+", "other"],
     }
     return ClassifierExportBundle(
         schema_version=CLASSIFIER_EXPORT_SCHEMA_VERSION,
@@ -97,7 +94,7 @@ def _make_classifier_bundle(
         sklearn_version=None,
         estimator=classifier,
         annotation_column="cd8",
-        class_colors={1: "#111111", 2: "#222222"},
+        class_colors={"CD8+": "#111111", "other": "#222222"},
         model_provenance=model_provenance,
         source_feature_metadata=dict(table.uns[_FEATURE_MATRICES_KEY][feature_key]),
     )
@@ -113,9 +110,31 @@ def _make_custom_obsm_classifier_bundle(sdata: SpatialData) -> ClassifierExportB
     return _make_classifier_bundle(sdata)
 
 
+def _with_integer_classes(bundle: ClassifierExportBundle, sdata: SpatialData) -> ClassifierExportBundle:
+    """Return the bundle as the widget exports it: trained on the integers in `user_class`."""
+    feature_matrix = np.asarray(sdata["table"].obsm["features_1"], dtype=np.float64)
+    classifier = RandomForestClassifier(n_estimators=25, random_state=0, n_jobs=1)
+    classifier.fit(feature_matrix, np.where(feature_matrix[:, 0] > 0.5, 2, 1))
+    return replace(
+        bundle,
+        estimator=classifier,
+        annotation_column="user_class",
+        class_colors={1: "#111111", 2: "#222222"},
+        model_provenance={**bundle.model_provenance, "class_labels_seen": [1, 2]},
+    )
+
+
+def _set_earlier_predictions(sdata: SpatialData, *, table_name: str) -> None:
+    """Predict every row as "unsure", as an earlier classifier of `cd8` did."""
+    table = sdata[table_name]
+    table.obs["cd8_pred"] = pd.Categorical(["unsure"] * table.n_obs, categories=["unsure"])
+    table.obs["cd8_pred_confidence"] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    table.uns[CLASSIFIER_CONFIG_KEY] = {"cd8_pred": {"annotation_column": "cd8"}}
+
+
 def _make_area_classifier_bundle() -> ClassifierExportBundle:
     classifier = RandomForestClassifier(n_estimators=10, random_state=0, n_jobs=1)
-    classifier.fit(np.array([[0.0], [100.0]], dtype=np.float64), np.array([1, 2], dtype=np.int64))
+    classifier.fit(np.array([[0.0], [100.0]], dtype=np.float64), np.array(["CD8+", "other"]))
     return ClassifierExportBundle(
         schema_version=CLASSIFIER_EXPORT_SCHEMA_VERSION,
         created_at="2026-05-05T09:05:00+00:00",
@@ -123,7 +142,7 @@ def _make_area_classifier_bundle() -> ClassifierExportBundle:
         sklearn_version=None,
         estimator=classifier,
         annotation_column="cd8",
-        class_colors={1: "#111111", 2: "#222222"},
+        class_colors={"CD8+": "#111111", "other": "#222222"},
         model_provenance={
             "feature_key": "area_features",
             "model_type": "RandomForestClassifier",
@@ -133,7 +152,7 @@ def _make_area_classifier_bundle() -> ClassifierExportBundle:
             "n_features": 1,
             "training_timestamp": "2026-05-05T09:00:00+00:00",
             "n_training_labels": 2,
-            "class_labels_seen": [1, 2],
+            "class_labels_seen": ["CD8+", "other"],
         },
         source_feature_metadata={
             "feature_columns": ["area"],
@@ -183,21 +202,21 @@ def test_apply_classifier_from_path_writes_predictions_and_config_entry(
     feature_matrix = np.asarray(table.obsm["features_1"], dtype=np.float64)
     expected_classes = bundle.estimator.predict(feature_matrix)
     expected_confidences = bundle.estimator.predict_proba(feature_matrix).max(axis=1)
-    assert set(table.uns[CLASSIFIER_CONFIG_KEY]) == {PRED_CLASS_COLUMN}
-    entry = table.uns[CLASSIFIER_CONFIG_KEY][PRED_CLASS_COLUMN]
+    assert set(table.uns[CLASSIFIER_CONFIG_KEY]) == {"cd8_pred"}
+    entry = table.uns[CLASSIFIER_CONFIG_KEY]["cd8_pred"]
 
     assert result.table_name == "table"
     assert result.feature_key == "features_1"
     assert result.prediction_regions == ("blobs_labels",)
     assert result.n_predicted_rows == table.n_obs
     assert result.n_skipped_feature_invalid_rows == 0
-    assert table.obs[PRED_CLASS_COLUMN].astype("string").astype(int).to_numpy().tolist() == expected_classes.tolist()
-    assert np.allclose(table.obs[PRED_CONFIDENCE_COLUMN].to_numpy(dtype=np.float64), expected_confidences)
+    assert table.obs["cd8_pred"].tolist() == expected_classes.tolist()
+    assert np.allclose(table.obs["cd8_pred_confidence"].to_numpy(dtype=np.float64), expected_confidences)
     assert entry == {
         "source": "apply_classifier",
-        "pred_class_column": PRED_CLASS_COLUMN,
-        "pred_confidence_column": PRED_CONFIDENCE_COLUMN,
-        "annotation_column": None,
+        "pred_class_column": "cd8_pred",
+        "pred_confidence_column": "cd8_pred_confidence",
+        "annotation_column": "cd8",
         "feature_key": "features_1",
         "prediction_regions": ["blobs_labels"],
         "prediction_timestamp": result.applied_at,
@@ -218,38 +237,112 @@ def test_write_classifier_export_bundle_rejects_missing_source_kind(tmp_path: Pa
         write_classifier_export_bundle(tmp_path / "missing-source-kind.spatiato-classifier.joblib", invalid_bundle)
 
 
-def test_apply_classifier_can_write_custom_prediction_columns(sdata_blobs: SpatialData) -> None:
+def test_apply_classifier_writes_to_the_prediction_columns_of_the_given_annotation_column(
+    sdata_blobs: SpatialData,
+) -> None:
     _set_deterministic_features(sdata_blobs)
     _set_feature_metadata(sdata_blobs)
     classifier = _make_classifier_bundle(sdata_blobs)
     table = sdata_blobs["table"]
-    # The widget's predictions and entry, which this apply leaves alone.
-    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 7, dtype=np.int64), categories=[7])
-    table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.66), index=table.obs.index, dtype="float64")
-    widget_entry = {"source": "widget", "pred_class_column": PRED_CLASS_COLUMN}
-    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: widget_entry}
+    # The predictions of the classifier's own column, which this apply leaves alone.
+    _set_earlier_predictions(sdata_blobs, table_name="table")
+    cd8_entry = dict(table.uns[CLASSIFIER_CONFIG_KEY]["cd8_pred"])
 
     result = headless.apply_classifier(
         sdata_blobs,
         classifier=classifier,
         table_name="table",
-        pred_class_column="headless_class",
+        annotation_column="cd8_second_try",
     )
 
-    # The confidences go to the class column's own confidence column.
-    assert result.pred_class_column == "headless_class"
-    assert result.pred_confidence_column == "headless_class_confidence"
-    assert "headless_class" in table.obs
-    assert "headless_class_confidence" in table.obs
-    entry = table.uns[CLASSIFIER_CONFIG_KEY]["headless_class"]
+    assert result.pred_class_column == "cd8_second_try_pred"
+    assert result.pred_confidence_column == "cd8_second_try_pred_confidence"
+    assert list(table.obs["cd8_second_try_pred"].cat.categories) == ["CD8+", "other"]
+    assert "cd8_second_try_pred_confidence" in table.obs
+    entry = table.uns[CLASSIFIER_CONFIG_KEY]["cd8_second_try_pred"]
     assert entry["classifier_path"] is None
-    assert entry["pred_class_column"] == "headless_class"
-    assert entry["pred_confidence_column"] == "headless_class_confidence"
-    # The default columns and their entry are untouched, and no `pred_confidence` appears.
-    assert table.obs[PRED_CLASS_COLUMN].eq(7).all()
-    assert table.obs[PRED_CONFIDENCE_COLUMN].eq(0.66).all()
-    assert "pred_confidence" not in table.obs
-    assert table.uns[CLASSIFIER_CONFIG_KEY][PRED_CLASS_COLUMN] == widget_entry
+    assert entry["annotation_column"] == "cd8_second_try"
+    assert entry["pred_class_column"] == "cd8_second_try_pred"
+    assert entry["pred_confidence_column"] == "cd8_second_try_pred_confidence"
+    # No annotation column appears, and the other predictions are untouched.
+    assert "cd8_second_try" not in table.obs
+    assert table.obs["cd8_pred"].eq("unsure").all()
+    assert table.obs["cd8_pred_confidence"].eq(0.55).all()
+    assert table.uns[CLASSIFIER_CONFIG_KEY]["cd8_pred"] == cd8_entry
+
+
+def test_apply_classifier_with_integer_classes_writes_the_predictions_of_user_class(
+    sdata_blobs: SpatialData,
+) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    classifier = _with_integer_classes(_make_classifier_bundle(sdata_blobs), sdata_blobs)
+    table = sdata_blobs["table"]
+    table.obs["user_class"] = pd.Categorical([pd.NA] * table.n_obs, categories=[2])
+    table.uns["user_class_colors"] = ["#aaaaaa"]
+
+    result = headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table")
+
+    assert result.pred_class_column == "user_class_pred"
+    assert list(table.obs["user_class_pred"].cat.categories) == [1, 2]
+    assert table.uns["user_class_pred_colors"] == ["#111111", "#aaaaaa"]
+
+
+def test_apply_classifier_rejects_integer_classes_for_a_named_column(sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    classifier = _with_integer_classes(_make_classifier_bundle(sdata_blobs), sdata_blobs)
+
+    with pytest.raises(ValueError, match="only be applied to `user_class`, not to `cd8`"):
+        headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table", annotation_column="cd8")
+
+    assert "cd8_pred" not in sdata_blobs["table"].obs
+
+
+def test_apply_classifier_rejects_a_column_that_cannot_be_an_annotation_column(sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    classifier = _make_classifier_bundle(sdata_blobs)
+    table = sdata_blobs["table"]
+    # Integer classes, as the widget writes them.
+    table.obs["user_class"] = pd.Categorical([1] * table.n_obs, categories=[1])
+    _set_earlier_predictions(sdata_blobs, table_name="table")
+    columns_before = table.obs.copy()
+
+    with pytest.raises(ValueError, match="user_class"):
+        headless.apply_classifier(
+            sdata_blobs, classifier=classifier, table_name="table", annotation_column="user_class"
+        )
+    with pytest.raises(ValueError, match="`cd8_pred` is a prediction column"):
+        headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table", annotation_column="cd8_pred")
+
+    pd.testing.assert_frame_equal(table.obs, columns_before)
+
+
+@pytest.mark.parametrize("column_name", ["cd8_pred", "cd8_pred_confidence"])
+def test_apply_classifier_does_not_overwrite_a_column_of_the_user(sdata_blobs: SpatialData, column_name: str) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    table = sdata_blobs["table"]
+    table.obs[column_name] = "mine"
+    columns_before = table.obs.copy()
+
+    with pytest.raises(ObjectClassificationStateError, match=column_name):
+        headless.apply_classifier(sdata_blobs, classifier=_make_classifier_bundle(sdata_blobs), table_name="table")
+    # The columns are checked before the features are calculated.
+    with pytest.raises(ObjectClassificationStateError, match=column_name):
+        headless.apply_classifier_with_feature_extraction(
+            sdata_blobs,
+            classifier=_make_area_classifier_bundle(),
+            table_name="table",
+            labels_name="blobs_labels",
+            feature_key="computed_area",
+            coordinate_system="global",
+        )
+
+    pd.testing.assert_frame_equal(table.obs, columns_before)
+    assert "computed_area" not in table.obsm
+    assert CLASSIFIER_CONFIG_KEY not in table.uns
 
 
 def test_apply_classifier_gives_the_classifiers_colors_to_classes_that_are_new_to_the_table(
@@ -262,50 +355,61 @@ def test_apply_classifier_gives_the_classifiers_colors_to_classes_that_are_new_t
 
     headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table")
 
-    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [1, 2]
-    assert table.uns["pred_class_colors"] == ["#111111", "#222222"]
+    assert list(table.obs["cd8_pred"].cat.categories) == ["CD8+", "other"]
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#222222"]
 
     # The table has these classes now, so other colors do not replace theirs.
-    other_colors = replace(classifier, class_colors={1: "#333333", 2: "#444444"})
+    other_colors = replace(classifier, class_colors={"CD8+": "#333333", "other": "#444444"})
     headless.apply_classifier(sdata_blobs, classifier=other_colors, table_name="table")
 
-    assert table.uns["pred_class_colors"] == ["#111111", "#222222"]
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#222222"]
 
 
-def test_apply_classifier_replaces_the_entry_of_its_pred_class_column_and_keeps_other_entries(
+def test_apply_classifier_uses_the_colors_of_the_annotations_before_its_own(sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    classifier = _make_classifier_bundle(sdata_blobs)
+    table = sdata_blobs["table"]
+    # The annotations have "other", in another color than the classifier.
+    table.obs["cd8"] = pd.Categorical([pd.NA] * table.n_obs, categories=["other"])
+    table.uns["cd8_colors"] = ["#aaaaaa"]
+
+    headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table")
+
+    assert list(table.obs["cd8_pred"].cat.categories) == ["CD8+", "other"]
+    assert table.uns["cd8_pred_colors"] == ["#111111", "#aaaaaa"]
+
+
+def test_apply_classifier_replaces_the_entry_of_its_prediction_column_and_keeps_other_entries(
     sdata_blobs: SpatialData,
 ) -> None:
-    """Writing `pred_class` replaces the widget's `classifier_config["pred_class"]` entry.
-
-    The entry of another column stays.
-    """
     _set_deterministic_features(sdata_blobs)
     _set_feature_metadata(sdata_blobs)
     classifier = _make_classifier_bundle(sdata_blobs)
     other_entry = {"source": "apply_classifier", "pred_class_column": "other_class"}
     sdata_blobs["table"].uns[CLASSIFIER_CONFIG_KEY] = {
-        PRED_CLASS_COLUMN: {"source": "widget", "pred_class_column": PRED_CLASS_COLUMN},
+        "cd8_pred": {"source": "widget", "annotation_column": "cd8"},
         "other_class": other_entry,
     }
 
     headless.apply_classifier(sdata_blobs, classifier=classifier, table_name="table")
 
     config = sdata_blobs["table"].uns[CLASSIFIER_CONFIG_KEY]
-    assert config[PRED_CLASS_COLUMN]["source"] == "apply_classifier"
+    assert config["cd8_pred"]["source"] == "apply_classifier"
     assert config["other_class"] == other_entry
 
 
-def test_apply_classifier_rejects_spatialdata_invalid_prediction_column_names(sdata_blobs: SpatialData) -> None:
+def test_apply_classifier_rejects_spatialdata_invalid_annotation_column_names(sdata_blobs: SpatialData) -> None:
     _set_deterministic_features(sdata_blobs)
     _set_feature_metadata(sdata_blobs)
     classifier = _make_classifier_bundle(sdata_blobs)
 
-    with pytest.raises(ValueError, match="pred_class_column must be a valid SpatialData dataframe column name"):
+    with pytest.raises(ValueError, match="annotation_column must be a valid SpatialData dataframe column name"):
         headless.apply_classifier(
             sdata_blobs,
             classifier=classifier,
             table_name="table",
-            pred_class_column="headless class",
+            annotation_column="headless class",
         )
 
     with pytest.raises(ValueError, match="Name cannot be '_index'"):
@@ -313,7 +417,7 @@ def test_apply_classifier_rejects_spatialdata_invalid_prediction_column_names(sd
             sdata_blobs,
             classifier=classifier,
             table_name="table",
-            pred_class_column="_index",
+            annotation_column="_index",
         )
 
 
@@ -423,8 +527,8 @@ def test_apply_classifier_with_feature_extraction_uses_classifier_source_channel
     )
 
     assert result.feature_key == "computed_features"
-    assert PRED_CLASS_COLUMN in sdata_blobs["table"].obs
-    assert PRED_CONFIDENCE_COLUMN in sdata_blobs["table"].obs
+    assert "cd8_pred" in sdata_blobs["table"].obs
+    assert "cd8_pred_confidence" in sdata_blobs["table"].obs
     metadata = sdata_blobs["table"].uns[_FEATURE_MATRICES_KEY]["computed_features"]
     assert list(metadata["feature_columns"]) == ["mean__1", "mean__0"]
     assert list(metadata["source_channels"]) == ["1", "0"]
@@ -455,7 +559,7 @@ def test_apply_classifier_accepts_custom_obsm_bundle_with_existing_compatible_ma
 
     assert result.feature_key == "features_1"
     assert result.n_predicted_rows == sdata_blobs["table"].n_obs
-    assert PRED_CLASS_COLUMN in sdata_blobs["table"].obs
+    assert "cd8_pred" in sdata_blobs["table"].obs
 
 
 def test_apply_classifier_with_feature_extraction_rejects_missing_source_channels(sdata_blobs: SpatialData) -> None:
@@ -564,16 +668,16 @@ def test_apply_classifier_with_feature_extraction_writes_predictions(sdata_blobs
         labels_name="blobs_labels",
         feature_key="computed_area",
         coordinate_system="global",
-        pred_class_column="with_features_class",
+        annotation_column="with_features",
     )
 
     table = sdata_blobs["table"]
     assert result.feature_key == "computed_area"
-    assert result.pred_class_column == "with_features_class"
+    assert result.pred_class_column == "with_features_pred"
     assert "computed_area" in table.obsm
-    assert "with_features_class" in table.obs
-    assert "with_features_class_confidence" in table.obs
-    assert table.uns[CLASSIFIER_CONFIG_KEY]["with_features_class"]["feature_key"] == "computed_area"
+    assert "with_features_pred" in table.obs
+    assert "with_features_pred_confidence" in table.obs
+    assert table.uns[CLASSIFIER_CONFIG_KEY]["with_features_pred"]["feature_key"] == "computed_area"
 
 
 def test_apply_classifier_with_feature_extraction_rejects_incompatible_feature_columns(
@@ -592,7 +696,7 @@ def test_apply_classifier_with_feature_extraction_rejects_incompatible_feature_c
             coordinate_system="global",
         )
 
-    assert PRED_CLASS_COLUMN not in sdata_blobs["table"].obs
+    assert "cd8_pred" not in sdata_blobs["table"].obs
     assert CLASSIFIER_CONFIG_KEY not in sdata_blobs["table"].uns
 
 
@@ -621,40 +725,37 @@ def test_apply_classifier_from_path_persists_backed_prediction_state(
     bundle = _make_classifier_bundle(backed_sdata_blobs)
     classifier_path = tmp_path / "classifier.spatiato-classifier.joblib"
     write_classifier_export_bundle(classifier_path, bundle)
+    # Not saved yet; the write of `obs` takes the annotations with it.
+    create_annotation_column(backed_sdata_blobs, "table", "cd8", "other")
+    add_annotation_class(backed_sdata_blobs, "table", "cd8", "unsure")
 
-    result = headless.apply_classifier_from_path(
-        backed_sdata_blobs,
-        classifier_path,
-        table_name="table",
-        pred_class_column="headless_class",
-    )
+    result = headless.apply_classifier_from_path(backed_sdata_blobs, classifier_path, table_name="table")
 
     table = backed_sdata_blobs["table"]
     reread = read_zarr(backed_sdata_blobs.path)
     disk_table = reread["table"]
-    entry = disk_table.uns[CLASSIFIER_CONFIG_KEY]["headless_class"]
+    entry = disk_table.uns[CLASSIFIER_CONFIG_KEY]["cd8_pred"]
 
     assert result.table_name == "table"
-    assert "headless_class" in disk_table.obs
-    assert "headless_class_confidence" in disk_table.obs
-    assert "headless_class_colors" in disk_table.uns
-    assert (
-        disk_table.obs["headless_class"].astype("string").tolist()
-        == table.obs["headless_class"].astype("string").tolist()
-    )
+    assert "cd8_pred" in disk_table.obs
+    assert "cd8_pred_confidence" in disk_table.obs
+    assert list(disk_table.uns["cd8_pred_colors"]) == list(table.uns["cd8_pred_colors"])
+    assert list(disk_table.obs["cd8"].cat.categories) == ["other", "unsure"]
+    assert list(disk_table.uns["cd8_colors"]) == list(table.uns["cd8_colors"])
+    assert disk_table.obs["cd8_pred"].tolist() == table.obs["cd8_pred"].tolist()
     assert np.allclose(
-        disk_table.obs["headless_class_confidence"].to_numpy(dtype=np.float64),
-        table.obs["headless_class_confidence"].to_numpy(dtype=np.float64),
+        disk_table.obs["cd8_pred_confidence"].to_numpy(dtype=np.float64),
+        table.obs["cd8_pred_confidence"].to_numpy(dtype=np.float64),
     )
     # The whole entry round-trips through the store, including its `None` fields.
     assert entry["source"] == "apply_classifier"
     assert entry["classifier_path"] == str(classifier_path)
     assert entry["feature_key"] == "features_1"
-    assert entry["pred_class_column"] == "headless_class"
-    assert entry["pred_confidence_column"] == "headless_class_confidence"
+    assert entry["pred_class_column"] == "cd8_pred"
+    assert entry["pred_confidence_column"] == "cd8_pred_confidence"
     assert entry["prediction_scope"] is None
     assert entry["reason"] is None
-    assert entry["model_provenance"]["class_labels_seen"].tolist() == [1, 2]
+    assert entry["model_provenance"]["class_labels_seen"].tolist() == ["CD8+", "other"]
 
 
 def test_apply_classifier_with_feature_extraction_from_path_persists_backed_feature_and_prediction_state(
@@ -670,7 +771,7 @@ def test_apply_classifier_with_feature_extraction_from_path_persists_backed_feat
         classifier_path,
         table_name="table",
         labels_name="blobs_labels",
-        pred_class_column="with_features_class",
+        annotation_column="with_features",
     )
 
     reread = read_zarr(backed_sdata_blobs.path)
@@ -682,9 +783,9 @@ def test_apply_classifier_with_feature_extraction_from_path_persists_backed_feat
     assert list(disk_table.uns[_FEATURE_MATRICES_KEY]["area_features"]["feature_columns"]) == list(
         bundle.feature_columns
     )
-    assert "with_features_class" in disk_table.obs
-    assert "with_features_class_confidence" in disk_table.obs
-    entry = disk_table.uns[CLASSIFIER_CONFIG_KEY]["with_features_class"]
+    assert "with_features_pred" in disk_table.obs
+    assert "with_features_pred_confidence" in disk_table.obs
+    entry = disk_table.uns[CLASSIFIER_CONFIG_KEY]["with_features_pred"]
     assert entry["classifier_path"] == str(classifier_path)
     assert entry["feature_key"] == "area_features"
 
@@ -802,8 +903,7 @@ def test_apply_classifier_selected_region_leaves_other_regions_unchanged(
     _set_feature_metadata(sdata_blobs_multi_region, table_name="table_multi")
     bundle = _make_classifier_bundle(sdata_blobs_multi_region, table_name="table_multi")
     table = sdata_blobs_multi_region["table_multi"]
-    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[9])
-    table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    _set_earlier_predictions(sdata_blobs_multi_region, table_name="table_multi")
 
     result = headless.apply_classifier(
         sdata_blobs_multi_region,
@@ -818,10 +918,10 @@ def test_apply_classifier_selected_region_leaves_other_regions_unchanged(
 
     assert result.prediction_regions == ("blobs_labels",)
     assert result.n_predicted_rows == int(selected_rows.sum())
-    assert table.obs.loc[selected_rows, PRED_CLASS_COLUMN].astype("string").ne("9").all()
-    assert table.obs.loc[selected_rows, PRED_CONFIDENCE_COLUMN].between(0.0, 1.0).all()
-    assert table.obs.loc[hidden_rows, PRED_CLASS_COLUMN].astype("string").eq("9").all()
-    assert table.obs.loc[hidden_rows, PRED_CONFIDENCE_COLUMN].eq(0.55).all()
+    assert table.obs.loc[selected_rows, "cd8_pred"].isin(["CD8+", "other"]).all()
+    assert table.obs.loc[selected_rows, "cd8_pred_confidence"].between(0.0, 1.0).all()
+    assert table.obs.loc[hidden_rows, "cd8_pred"].eq("unsure").all()
+    assert table.obs.loc[hidden_rows, "cd8_pred_confidence"].eq(0.55).all()
 
 
 def test_apply_classifier_clears_invalid_rows_in_prediction_scope(
@@ -832,8 +932,7 @@ def test_apply_classifier_clears_invalid_rows_in_prediction_scope(
     bundle = _make_classifier_bundle(sdata_blobs_multi_region, table_name="table_multi")
     _set_invalid_feature_rows_for_region(sdata_blobs_multi_region, region_name="blobs_labels_2")
     table = sdata_blobs_multi_region["table_multi"]
-    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 9, dtype=np.int64), categories=[9])
-    table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.55), index=table.obs.index, dtype="float64")
+    _set_earlier_predictions(sdata_blobs_multi_region, table_name="table_multi")
 
     result = headless.apply_classifier(sdata_blobs_multi_region, bundle, table_name="table_multi")
 
@@ -844,10 +943,10 @@ def test_apply_classifier_clears_invalid_rows_in_prediction_scope(
     assert result.prediction_regions == ("blobs_labels", "blobs_labels_2")
     assert result.n_predicted_rows == int(valid_rows.sum())
     assert result.n_skipped_feature_invalid_rows == int(invalid_rows.sum())
-    assert table.obs.loc[valid_rows, PRED_CLASS_COLUMN].notna().all()
-    assert table.obs.loc[valid_rows, PRED_CONFIDENCE_COLUMN].between(0.0, 1.0).all()
-    assert table.obs.loc[invalid_rows, PRED_CLASS_COLUMN].isna().all()
-    assert table.obs.loc[invalid_rows, PRED_CONFIDENCE_COLUMN].isna().all()
+    assert table.obs.loc[valid_rows, "cd8_pred"].notna().all()
+    assert table.obs.loc[valid_rows, "cd8_pred_confidence"].between(0.0, 1.0).all()
+    assert table.obs.loc[invalid_rows, "cd8_pred"].isna().all()
+    assert table.obs.loc[invalid_rows, "cd8_pred_confidence"].isna().all()
 
 
 def test_apply_classifier_predicts_the_same_from_a_lazy_matrix(sdata_blobs_multi_region: SpatialData) -> None:
@@ -858,14 +957,14 @@ def test_apply_classifier_predicts_the_same_from_a_lazy_matrix(sdata_blobs_multi
     values = np.asarray(table.obsm["features_1"], dtype=np.float64)
 
     headless.apply_classifier(sdata_blobs_multi_region, bundle, table_name="table_multi")
-    in_memory_classes = table.obs[PRED_CLASS_COLUMN].astype("string").tolist()
-    in_memory_confidences = table.obs[PRED_CONFIDENCE_COLUMN].to_numpy(dtype=np.float64)
+    in_memory_classes = table.obs["cd8_pred"].astype("string").tolist()
+    in_memory_confidences = table.obs["cd8_pred_confidence"].to_numpy(dtype=np.float64)
 
     table.obsm["features_1"] = da.from_array(values, chunks=(7, -1))
     headless.apply_classifier(sdata_blobs_multi_region, bundle, table_name="table_multi")
 
-    assert table.obs[PRED_CLASS_COLUMN].astype("string").tolist() == in_memory_classes
-    np.testing.assert_array_equal(table.obs[PRED_CONFIDENCE_COLUMN].to_numpy(dtype=np.float64), in_memory_confidences)
+    assert table.obs["cd8_pred"].astype("string").tolist() == in_memory_classes
+    np.testing.assert_array_equal(table.obs["cd8_pred_confidence"].to_numpy(dtype=np.float64), in_memory_confidences)
 
 
 def _fail_for_the_second_region(block: np.ndarray, block_info: dict | None = None) -> np.ndarray:
@@ -898,7 +997,7 @@ def test_apply_classifier_reads_only_the_prediction_rows(sdata_blobs_multi_regio
     )
 
     assert result.n_predicted_rows == n_first_region
-    assert table.obs[PRED_CLASS_COLUMN].iloc[:n_first_region].notna().all()
+    assert table.obs["cd8_pred"].iloc[:n_first_region].notna().all()
 
 
 def test_headless_module_avoids_direct_interactive_classifier_imports() -> None:
