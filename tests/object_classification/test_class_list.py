@@ -132,6 +132,22 @@ def test_class_list_shows_new_colors_and_counts_in_the_same_rows(qtbot) -> None:
     assert rows[0].count_label.text() == "1,235"
 
 
+def test_class_list_shows_the_given_count_tooltip_or_else_the_number_of_objects(qtbot) -> None:
+    page = _page(qtbot)
+    labels = [row.count_label for row in page.class_list.rows]
+
+    for label, objects in zip(labels, ("1,234 objects", "1 object", "0 objects"), strict=True):
+        assert f">{objects}<" in label.toolTip()
+
+    given = AnnotationClass("CD8+", "#1f77b4", 1234, count_tooltip="1,234 objects in the whole table, 12 in cells")
+    page.class_list.set_classes((given, *_CLASSES[1:]))
+    assert ">1,234 objects in the whole table, 12 in cells<" in labels[0].toolTip()
+
+    # The same row goes back to the number of objects.
+    page.class_list.set_classes(_CLASSES)
+    assert ">1,234 objects<" in labels[0].toolTip()
+
+
 def test_class_list_without_a_column_or_without_classes_says_so(qtbot) -> None:
     page = _page(qtbot, None)
     class_list = page.class_list
