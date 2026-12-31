@@ -17,7 +17,6 @@ from qtpy.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -31,20 +30,30 @@ from spatiato._app_state import (
     TableStateChangedEvent,
     get_or_create_app_state,
 )
+from spatiato.core.class_palette import resolve_table_categorical_palette
 from spatiato.core.feature_matrix_metadata import (
     FeatureMatrixMetadataState,
     inspect_feature_matrix_metadata,
     register_feature_matrix_metadata,
 )
 from spatiato.core.object_classification.annotation import (
-    USER_CLASS_COLORS_KEY,
-    USER_CLASS_COLUMN,
+    AddClass,
+    AnnotationStateChange,
+    ClassEdit,
+    RemoveClass,
+    RenameClass,
+    count_annotation_classes,
+    create_annotation_column,
+    edit_annotation_classes,
+    get_annotation_column_names,
+    get_number_class_column_names,
 )
 from spatiato.core.object_classification.classifier import (
-    ObjectClassificationStateError,
-    validate_object_classification_table_state,
+    validate_classification_columns,
+    validate_own_prediction_columns,
 )
 from spatiato.core.object_classification.classifier_export import DEFAULT_CLASSIFIER_EXPORT_SUFFIX
+from spatiato.core.object_classification.columns import prediction_column, prediction_confidence_column
 from spatiato.core.persistence import TableComponentPath
 from spatiato.core.spatialdata import (
     SpatialDataLabelsOption,
@@ -57,10 +66,11 @@ from spatiato.core.spatialdata import (
     get_table_obsm_keys,
     validate_table_binding,
 )
+from spatiato.core.validation import normalize_spatialdata_dataframe_column_name
 from spatiato.viewer.labels_styling import apply_neutral_labels_style
 from spatiato.widgets.common.icons import create_header_logo
-from spatiato.widgets.common.inputs import CompactComboBox, SearchableChoiceInput
-from spatiato.widgets.common.labels import create_form_label
+from spatiato.widgets.common.inputs import CompactComboBox, CompactLineEdit, SearchableChoiceInput
+from spatiato.widgets.common.labels import _ElidedLabel, align_form_label_widths, create_form_label
 from spatiato.widgets.common.root_style import apply_scroll_content_surface, apply_widget_root_style
 from spatiato.widgets.common.scroll_area import reserve_scroll_bar_space
 from spatiato.widgets.common.status_card import StatusCardKind, set_status_card
@@ -68,12 +78,13 @@ from spatiato.widgets.common.stylesheets import ACTION_BUTTON_STYLESHEET as _ACT
 from spatiato.widgets.common.stylesheets import CHECKBOX_STYLESHEET as _CHECKBOX_STYLESHEET
 from spatiato.widgets.common.stylesheets import MAIN_ACTION_BUTTON_STYLESHEET, build_input_control_stylesheet
 from spatiato.widgets.common.text import format_tooltip
-from spatiato.widgets.common.theme import WIDGET_BORDER_COLOR, WIDGET_PANEL_COLOR
 from spatiato.widgets.common.theme import WIDGET_MIN_WIDTH as _WIDGET_MIN_WIDTH
+from spatiato.widgets.common.theme import WIDGET_TEXT_COLOR, WIDGET_TEXT_MUTED_COLOR
 from spatiato.widgets.object_classification.annotation_controller import (
     AnnotationController,
-    UserClassAnnotationChange,
+    ObjectAnnotationChange,
 )
+from spatiato.widgets.object_classification.class_list import AnnotationClass, AnnotationClassList
 from spatiato.widgets.object_classification.controller import (
     DEFAULT_PREDICTION_SCOPE,
     DEFAULT_TRAINING_SCOPE,
@@ -84,6 +95,8 @@ from spatiato.widgets.object_classification.controller import (
 from spatiato.widgets.object_classification.feature_matrix_registration import (
     _build_feature_matrix_registration_button_state,
 )
+from spatiato.widgets.object_classification.number_keys import ClassNumberKeys
+from spatiato.widgets.object_classification.remove_class_dialog import confirm_remove_class
 from spatiato.widgets.object_classification.status_card import (
     _LabelsLayerPreparationResult,
     _ObjectClassificationStatusCardSpec,
@@ -95,7 +108,6 @@ from spatiato.widgets.object_classification.status_card import (
 from spatiato.widgets.object_classification.viewer_styling import (
     COLOR_BY_ANNOTATIONS,
     COLOR_BY_CONFIDENCE,
-    COLOR_BY_OPTIONS,
     COLOR_BY_PREDICTIONS,
     ClassStateError,
     ColorBy,
@@ -109,34 +121,56 @@ if TYPE_CHECKING:
     from spatialdata import SpatialData
 
 
-_APPLY_CLASS_SHORTCUT = "A"
-_REMOVE_CLASS_SHORTCUT = "R"
-_INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QSpinBox")
+_ASSIGN_CLASS_SHORTCUT = "A"
+_CLEAR_CLASS_SHORTCUT = "R"
+# A choice next to column names. SpatialData allows no spaces in a column name,
+# so no column it can save has this one.
+_CREATE_COLUMN_CHOICE = "Create column..."
+_ANNOTATIONS_PLACEHOLDER = "Choose or create a column"
+_NO_TABLE_PLACEHOLDER = "Choose a table first"
+_COLOR_BY_TEXTS: dict[ColorBy, str] = {
+    COLOR_BY_ANNOTATIONS: "Annotations",
+    COLOR_BY_PREDICTIONS: "Predictions",
+    COLOR_BY_CONFIDENCE: "Confidence",
+}
+_INPUT_CONTROL_STYLESHEET = build_input_control_stylesheet("QComboBox, QLineEdit")
 _TABLE_WIDE_TRAINING_SCOPE_LABEL = "All eligible annotated rows in table"
 _TABLE_WIDE_PREDICTION_SCOPE_LABEL = "All eligible rows in table"
 _SELECTED_SEGMENTATION_TRAINING_SCOPE_LABEL = "Selected labels element only"
-_CLASS_EDITOR_STYLESHEET = (
-    f"QWidget#class_editor {{background-color: {WIDGET_PANEL_COLOR}; "
-    f"border: 1px solid {WIDGET_BORDER_COLOR}; border-radius: 10px;}}"
-)
 
 
 class ObjectClassificationWidget(QWidget):
-    """
-    Widget for object classification.
+    """Annotate the objects of a labels element with named classes, and train a classifier on them.
 
-    The widget is migrating toward the shared Spatiato app-state architecture.
-    It already receives the loaded `SpatialData` object through
-    `self._app_state.sdata` / `sdata_changed`, and now resolves live labels
-    layers through the shared `ViewerAdapter` plus layer bindings.
+    The user chooses a coordinate system, a labels element, a table that
+    annotates it, and an annotation column of that table. The table comes from
+    the `SpatialData` object of the shared app state, and the labels layer from
+    the shared `ViewerAdapter`.
 
-    In the current transition state, the widget exposes:
+    **The annotation column** is the user's choice: the widget never chooses
+    one itself, because any categorical column with names, such as `leiden`,
+    can be one, and a stray click would edit it. The user's choice stays when
+    another table is chosen that has the column too::
 
-    - coordinate systems from the shared loaded `SpatialData`
-    - segmentation masks filtered by the selected coordinate system
-    - annotating tables for the selected segmentation
-    - feature matrix keys from `table.obsm`
-    - the currently picked segmentation instance id from the active `Labels` layer
+        column chosen    the user chooses a table      column chosen then
+        -                with only "cd8"               -
+        cd8              with "cd8" and "leiden"       cd8
+        cd8              without "cd8"                 -
+
+    The widget trains one model at a time, for the chosen column. Another
+    column drops the model, without calling anything stale.
+
+    **What an edit does to the model**::
+
+        an object gets or loses a class        stale
+        a class that objects have is removed   stale
+        a class is renamed                     stale: the model has the old name
+        a class is added                       stays: no object has it yet
+        a class that no object has is removed  stays
+
+    Object Classification and Spatial Query edit the same columns, so an edit
+    in Spatial Query is followed here too. The rules for the columns
+    themselves are in `docs/development/annotation_columns.md`.
     """
 
     def __init__(self, napari_viewer: napari.Viewer | None = None) -> None:
@@ -187,8 +221,16 @@ class ObjectClassificationWidget(QWidget):
         self._table_names: list[str] = []
         self._selected_table_name: str | None = None
         self._table_binding_error: str | None = None
-        # The one column this widget annotates, with integer classes.
-        self._annotation_column = USER_CLASS_COLUMN
+        self._annotation_column_names: list[str] = []
+        # Categorical columns that are not offered because their classes are numbers.
+        self._left_out_column_names: list[str] = []
+        # The column the user chose. It is kept while no table is chosen, for the
+        # next table; `_usable_annotation_column` is the one to work with.
+        self._selected_annotation_column: str | None = None
+        self._is_creating_annotation_column = False
+        self._annotation_column_error: str | None = None
+        # The choice whose classes the class list shows.
+        self._listed_annotation_choice: str | None = None
         self._feature_matrix_keys: list[str] = []
         self._selected_feature_key: str | None = None
         self._selected_training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE
@@ -239,6 +281,23 @@ class ObjectClassificationWidget(QWidget):
         self.table_input.setObjectName("annotation_table_input")
         self.table_input.value_changed.connect(self._on_table_changed)
 
+        self.annotation_column_input = SearchableChoiceInput(
+            placeholder_text=_NO_TABLE_PLACEHOLDER,
+            description="The table column with the class of each object.",
+        )
+        self.annotation_column_input.setObjectName("annotation_column_input")
+        self.annotation_column_input.value_changed.connect(self._on_annotation_column_changed)
+
+        self.new_column_name_label = self._create_form_label("New column name")
+        self.new_column_name_input = CompactLineEdit()
+        self.new_column_name_input.setObjectName("new_annotation_column_name_input")
+        self.new_column_name_input.setPlaceholderText("For example cell_type")
+        self.new_column_name_input.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
+        self._set_tooltip(
+            self.new_column_name_input,
+            "The column is added to the table with its first class.",
+        )
+
         self.feature_matrix_input = SearchableChoiceInput()
         self.feature_matrix_input.setObjectName("feature_matrix_input")
         self.feature_matrix_input.value_changed.connect(self._on_feature_matrix_changed)
@@ -280,23 +339,28 @@ class ObjectClassificationWidget(QWidget):
 
         self.color_by_combo = CompactComboBox()
         self.color_by_combo.setObjectName("color_by_combo")
-        for color_by in COLOR_BY_OPTIONS:
-            self.color_by_combo.addItem(color_by_column(color_by, self._annotation_column), color_by)
+        for color_by, text in _COLOR_BY_TEXTS.items():
+            self.color_by_combo.addItem(text, color_by)
         self.color_by_combo.setCurrentIndex(self.color_by_combo.findData(COLOR_BY_ANNOTATIONS))
         self.color_by_combo.currentIndexChanged.connect(self._on_color_by_changed)
         self.color_by_combo.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
 
-        self.class_spinbox = QSpinBox()
-        self.class_spinbox.setObjectName("user_class_spinbox")
-        self.class_spinbox.setRange(1, 999)
-        self.class_spinbox.setValue(1)
-        self.class_spinbox.setStyleSheet(_INPUT_CONTROL_STYLESHEET)
-        self.class_editor = QWidget()
-        self.class_editor.setObjectName("class_editor")
-        self.class_editor.setStyleSheet(_CLASS_EDITOR_STYLESHEET)
-        class_editor_layout = QVBoxLayout(self.class_editor)
-        class_editor_layout.setContentsMargins(8, 8, 8, 8)
-        class_editor_layout.setSpacing(8)
+        self.class_list = AnnotationClassList()
+        self.class_list.setObjectName("annotation_class_list")
+        self.class_list.add_requested.connect(self._on_class_add_requested)
+        self.class_list.rename_requested.connect(self._on_class_rename_requested)
+        self.class_list.remove_requested.connect(self._on_class_remove_requested)
+        self.class_list.active_class_changed.connect(self._on_active_class_changed)
+        self.number_keys = ClassNumberKeys(self, self.class_list.activate_number)
+        # As for the classifier controller above: the callback must not need the
+        # widget, which Qt is tearing down.
+        self.destroyed.connect(self.number_keys.release_layer)
+
+        self.picked_object_label = self._create_form_label("Picked object")
+        self.picked_object_value = _ElidedLabel("")
+        self.picked_object_value.setObjectName("picked_object_value")
+        self.picked_object_value.setIndent(0)
+
         self.class_action_row = QWidget()
         self.class_action_row.setObjectName("class_action_row")
         class_action_layout = QHBoxLayout(self.class_action_row)
@@ -340,27 +404,25 @@ class ObjectClassificationWidget(QWidget):
         self.selection_status.setObjectName("selection_status")
         self.selection_status.setWordWrap(True)
 
-        self.apply_class_button = QPushButton("Add (A)")
+        self.apply_class_button = QPushButton(f"Assign ({_ASSIGN_CLASS_SHORTCUT})")
         self.apply_class_button.setObjectName("apply_class_button")
         self.apply_class_button.clicked.connect(self._apply_current_class)
         self.apply_class_button.setEnabled(False)
-        self.apply_class_button.setAccessibleName("Add")
+        self.apply_class_button.setAccessibleName("Assign")
         self.apply_class_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_class_button.setMinimumHeight(28)
         self.apply_class_button.setStyleSheet(_ACTION_BUTTON_STYLESHEET)
 
-        self.clear_class_button = QPushButton("Remove (R)")
+        self.clear_class_button = QPushButton(f"Clear ({_CLEAR_CLASS_SHORTCUT})")
         self.clear_class_button.setObjectName("clear_class_button")
         self.clear_class_button.clicked.connect(self._clear_current_class)
         self.clear_class_button.setEnabled(False)
-        self.clear_class_button.setAccessibleName("Remove")
+        self.clear_class_button.setAccessibleName("Clear")
         self.clear_class_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_class_button.setMinimumHeight(28)
         self.clear_class_button.setStyleSheet(_ACTION_BUTTON_STYLESHEET)
-        class_editor_layout.addWidget(self.class_spinbox)
         class_action_layout.addWidget(self.apply_class_button, 1)
         class_action_layout.addWidget(self.clear_class_button, 1)
-        class_editor_layout.addWidget(self.class_action_row)
         retrain_action_layout.addWidget(self.retrain_button, 1)
         retrain_action_layout.addWidget(self.export_classifier_button, 1)
         self._annotation_shortcuts = self._create_annotation_shortcuts()
@@ -383,12 +445,19 @@ class ObjectClassificationWidget(QWidget):
         selector_layout.addRow(self._create_form_label("Coordinate system"), self.coordinate_system_input)
         selector_layout.addRow(self._create_form_label("Labels element"), self.segmentation_input)
         selector_layout.addRow(self._create_form_label("Table"), self.table_input)
+        selector_layout.addRow(self._create_form_label("Annotations"), self.annotation_column_input)
+        selector_layout.addRow(self.new_column_name_label, self.new_column_name_input)
+        selector_layout.addRow(self._create_form_label("Color by"), self.color_by_combo)
+        selector_layout.addRow(self._create_form_label("Classes"), self.class_list.add_field)
+        selector_layout.addRow(self.class_list)
+        selector_layout.addRow(self.picked_object_label, self.picked_object_value)
+        selector_layout.addRow(self.class_action_row)
         selector_layout.addRow(self._create_form_label("Feature matrix"), self.feature_matrix_input)
         selector_layout.addRow(self._create_form_label("Feature metadata"), self.feature_matrix_registration_row)
         selector_layout.addRow(self._create_form_label("Training scope"), self.training_scope_combo)
         selector_layout.addRow(self._create_form_label("Prediction scope"), self.prediction_scope_combo)
-        selector_layout.addRow(self._create_form_label("Color by"), self.color_by_combo)
-        selector_layout.addRow(self._create_form_label("User class"), self.class_editor)
+        # Rows come and go, and the fields must not move with them.
+        align_form_label_widths(self, [selector_layout])
 
         content_layout.addWidget(title)
         content_layout.addLayout(selector_layout)
@@ -428,15 +497,15 @@ class ObjectClassificationWidget(QWidget):
         return self._app_state
 
     def _create_annotation_shortcuts(self) -> list[QShortcut]:
-        apply_shortcut = QShortcut(QKeySequence(_APPLY_CLASS_SHORTCUT), self)
+        apply_shortcut = QShortcut(QKeySequence(_ASSIGN_CLASS_SHORTCUT), self)
         apply_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         apply_shortcut.activated.connect(self._trigger_apply_class_shortcut)
 
-        remove_shortcut = QShortcut(QKeySequence(_REMOVE_CLASS_SHORTCUT), self)
-        remove_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-        remove_shortcut.activated.connect(self._trigger_clear_class_shortcut)
+        clear_shortcut = QShortcut(QKeySequence(_CLEAR_CLASS_SHORTCUT), self)
+        clear_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        clear_shortcut.activated.connect(self._trigger_clear_class_shortcut)
 
-        return [apply_shortcut, remove_shortcut]
+        return [apply_shortcut, clear_shortcut]
 
     def _create_form_label(self, text: str) -> QLabel:
         return create_form_label(text)
@@ -463,6 +532,23 @@ class ObjectClassificationWidget(QWidget):
     def selected_table_name(self) -> str | None:
         """Return the currently selected annotation table name."""
         return self._selected_table_name
+
+    @property
+    def selected_annotation_column(self) -> str | None:
+        """Return the annotation column the user chose, or `None`, also while a new column has no class yet."""
+        return self._selected_annotation_column
+
+    @property
+    def _usable_table_name(self) -> str | None:
+        """Return the selected table, or `None` without one that can annotate the labels element."""
+        return None if self._table_binding_error is not None else self.selected_table_name
+
+    @property
+    def _usable_annotation_column(self) -> str | None:
+        """Return the chosen annotation column, or `None` without one that the usable table has, and that is valid."""
+        if self._usable_table_name is None or self._annotation_column_error is not None:
+            return None
+        return self._selected_annotation_column
 
     @property
     def selected_feature_key(self) -> str | None:
@@ -511,6 +597,8 @@ class ObjectClassificationWidget(QWidget):
         self._bind_current_selection(classifier_dirty_reason="the labels element selection changed")
 
     def _on_sdata_changed(self, sdata: SpatialData | None) -> None:
+        # The user chose the column of the previous SpatialData.
+        self._forget_annotation_column()
         self.refresh_from_sdata(sdata)
 
     def _on_app_state_coordinate_system_changed(self, event: CoordinateSystemChangedEvent) -> None:
@@ -555,10 +643,11 @@ class ObjectClassificationWidget(QWidget):
         if not feature_keys:
             return
 
-        previous_effective_table_name = None if self._table_binding_error is not None else self.selected_table_name
+        previous_effective_table_name = self._usable_table_name
         previous_table_name = self.selected_table_name
         previous_table_names = tuple(self._table_names)
         previous_feature_key = self.selected_feature_key
+        previous_annotation_column = self.selected_annotation_column
         self.persistence_controls.clear_feedback()
         # Prefer the event table only when the widget had no table context yet;
         # otherwise a newly created table must not steal an existing selection.
@@ -573,6 +662,9 @@ class ObjectClassificationWidget(QWidget):
             return
         if self.selected_feature_key != previous_feature_key:
             self._bind_current_selection(classifier_dirty_reason="the feature matrix changed")
+            return
+        if self.selected_annotation_column != previous_annotation_column:
+            self._bind_current_selection()
             return
 
         if (
@@ -605,46 +697,35 @@ class ObjectClassificationWidget(QWidget):
         """Rebind Object Classification from one successfully restored table."""
         if event.table_name != self.selected_table_name:
             return
+        self._refresh_annotation_columns()
         self._refresh_feature_matrix_keys()
         self._bind_current_selection()
         self._classifier_controller.reset_after_reload()
 
     def _consume_spatial_query_annotation(self, event: TableStateChangedEvent) -> None:
-        """Refresh Object Classification after an external user-class annotation."""
+        """Follow an annotation made in Spatial Query, which edits the same columns.
+
+        Any edit there can add a column to choose from. Only an edit of the
+        chosen column changes the labels and what the classifier learns from.
+        """
         if event.table_name != self.selected_table_name:
             return
-        if TableComponentPath("obs", (USER_CLASS_COLUMN,)) not in event.paths:
+        # Refreshing drops the chosen column when it can no longer be one.
+        column_name = self.selected_annotation_column
+        self._refresh_annotation_columns()
+        edited_chosen_column = column_name is not None and TableComponentPath("obs", (column_name,)) in event.paths
+        if not edited_chosen_column:
+            # The labels and the model do not depend on the edit; only the
+            # choices can have changed.
+            self._update_selection_status()
             return
 
-        # We run self._bind_current_selection() because:
-        #
-        # Spatial Query has already mutated the live AnnData table
-        #     → table.obs["user_class"] changed
-        #     → table.uns["user_class_colors"] may also have changed
-        #         ↓
-        # TableStateChangedEvent is published
-        #     → says which components changed
-        #     → does not carry the changed instance IDs
-        #         ↓
-        # Object Classification receives the event
-        #     → re-read and validate the current live table
-        #     → refresh its controls from that table
-        #     → rebuild complete Labels styling from that table
+        # The event says which components changed, not which objects. So read
+        # and validate the table again, and color all labels again.
         self._bind_current_selection()
-        if self._table_binding_error is not None:
-            # Rebinding rejected the changed table, detached it from the
-            # controllers, cancelled classifier work captured from its former
-            # valid state, and applied the existing neutral invalid-table UI.
+        if self._usable_annotation_column is None:
             return
-
-        # External user-class changes invalidate classifier inputs just like
-        # annotations made in this widget. mark_dirty() also rejects pending or
-        # active work captured before this event; Auto-train owns the single
-        # optional replacement request.
-        with self._defer_classifier_control_updates():
-            self._classifier_controller.mark_dirty(reason="the annotations changed")
-            if self._auto_train_enabled:
-                self._classifier_controller.schedule_retrain()
+        self._mark_model_stale("the annotations changed")
         self._update_selection_status()
 
     def _refresh_label_options(self) -> None:
@@ -678,6 +759,8 @@ class ObjectClassificationWidget(QWidget):
         self._table_names = []
         self._selected_table_name = None
         self._table_binding_error = None
+        self._forget_annotation_column()
+        self._refresh_annotation_columns()
         self._feature_matrix_keys = []
         self._selected_feature_key = None
 
@@ -877,12 +960,56 @@ class ObjectClassificationWidget(QWidget):
         self.table_input.set_choices(self._table_names, value=next_table_name)
         self.table_input.setEnabled(bool(self._table_names))
         self._selected_table_name = next_table_name
+        self._refresh_annotation_columns()
         self._refresh_feature_matrix_keys()
 
     def _on_table_changed(self, table_name: str) -> None:
         self._selected_table_name = table_name
+        self._refresh_annotation_columns()
         self._refresh_feature_matrix_keys()
         self._bind_current_selection(classifier_dirty_reason="the annotation table changed")
+
+    def _refresh_annotation_columns(self) -> None:
+        """Read the columns to choose from, and drop the chosen one when the table does not have it.
+
+        Without a table, the chosen column is kept: the next table can have it.
+        """
+        if self.selected_spatialdata is None or self.selected_table_name is None:
+            self._annotation_column_names = []
+            self._left_out_column_names = []
+            self.annotation_column_input.setPlaceholderText(_NO_TABLE_PLACEHOLDER)
+            self.annotation_column_input.set_choices((), value=None)
+            self.annotation_column_input.setEnabled(False)
+            return
+
+        self._annotation_column_names = [
+            column_name
+            for column_name in get_annotation_column_names(self.selected_spatialdata, self.selected_table_name)
+            if column_name != _CREATE_COLUMN_CHOICE
+        ]
+        self._left_out_column_names = get_number_class_column_names(self.selected_spatialdata, self.selected_table_name)
+        if self._selected_annotation_column not in self._annotation_column_names:
+            self._selected_annotation_column = None
+
+        self.annotation_column_input.setPlaceholderText(_ANNOTATIONS_PLACEHOLDER)
+        self.annotation_column_input.set_choices(
+            [*self._annotation_column_names, _CREATE_COLUMN_CHOICE],
+            value=_CREATE_COLUMN_CHOICE if self._is_creating_annotation_column else self._selected_annotation_column,
+        )
+
+    def _forget_annotation_column(self) -> None:
+        """Choose no annotation column, and drop a new one that has no class yet."""
+        self._selected_annotation_column = None
+        self._is_creating_annotation_column = False
+        self.new_column_name_input.clear()
+
+    def _on_annotation_column_changed(self, choice: str) -> None:
+        self._is_creating_annotation_column = choice == _CREATE_COLUMN_CHOICE
+        self._selected_annotation_column = None if self._is_creating_annotation_column else choice
+        self.new_column_name_input.clear()
+        self._bind_current_selection()
+        if self._is_creating_annotation_column:
+            self.new_column_name_input.setFocus()
 
     def _refresh_feature_matrix_keys(self) -> None:
         previous_feature_key = self.selected_feature_key
@@ -905,18 +1032,7 @@ class ObjectClassificationWidget(QWidget):
 
     def _on_feature_matrix_changed(self, feature_key: str) -> None:
         self._selected_feature_key = feature_key
-        effective_table_name = None if self._table_binding_error is not None else self.selected_table_name
-        classifier_context_changed = self._classifier_controller.bind(
-            self.selected_spatialdata,
-            self.selected_segmentation_name,
-            effective_table_name,
-            self.selected_feature_key,
-            training_scope=self.selected_training_scope,
-            prediction_scope=self.selected_prediction_scope,
-            annotation_column=self._annotation_column,
-        )
-        if classifier_context_changed and effective_table_name is not None:
-            self._classifier_controller.mark_dirty(reason="the feature matrix changed")
+        self._bind_classifier(dirty_reason="the feature matrix changed")
         self._refresh_layer_styling()
         self._update_selection_status()
 
@@ -958,12 +1074,7 @@ class ObjectClassificationWidget(QWidget):
         self._selected_prediction_scope = DEFAULT_PREDICTION_SCOPE
 
     def _validate_selected_table_binding(self) -> str | None:
-        """Return why the selected table cannot be bound, without mutating it.
-
-        Object Classification state is inspected after the structural
-        labels/table relationship and before any controller adopts the table.
-        Both failures therefore use the same all-or-nothing binding boundary.
-        """
+        """Return why the selected table cannot annotate the labels element, or `None` when it can."""
         if (
             self.selected_spatialdata is None
             or self.selected_segmentation_name is None
@@ -976,21 +1087,68 @@ class ObjectClassificationWidget(QWidget):
         except ValueError as error:
             return str(error)
 
-        table = get_table(self.selected_spatialdata, self.selected_table_name)
+        return None
+
+    def _validate_selected_annotation_column(self) -> str | None:
+        """Return why the chosen annotation column cannot be used, or `None` when it can, or without one."""
+        if (
+            self.selected_spatialdata is None
+            or self._usable_table_name is None
+            or self._selected_annotation_column is None
+        ):
+            return None
+
         try:
-            validate_object_classification_table_state(table, self.selected_table_name)
-        except ObjectClassificationStateError as error:
+            validate_classification_columns(
+                self.selected_spatialdata,
+                self._usable_table_name,
+                self._selected_annotation_column,
+            )
+        except ValueError as error:
             return str(error)
 
         return None
+
+    def _bind_classifier(self, *, dirty_reason: str | None) -> None:
+        """Bind the classifier to the current selection, and mark its model stale when that changed.
+
+        `dirty_reason` says what the user changed, for the status card. With
+        `None`, the model is not marked stale here. The model belongs to the
+        annotation column, so another column never makes it stale::
+
+            bound until now     selected now        is the model stale?
+            cd8, features_1     cd8, features_2     yes
+            cd8, features_1     cd8, features_1     no, nothing changed
+            cd8                 cd14                no, cd14 has no model yet
+            no column           cd8                 no, cd8 has no model yet
+        """
+        annotation_column = self._usable_annotation_column
+        previous_annotation_column = self._classifier_controller.annotation_column
+        context_changed = self._classifier_controller.bind(
+            self.selected_spatialdata,
+            self.selected_segmentation_name,
+            self._usable_table_name,
+            self.selected_feature_key,
+            training_scope=self.selected_training_scope,
+            prediction_scope=self.selected_prediction_scope,
+            annotation_column=annotation_column,
+        )
+        if (
+            dirty_reason is not None
+            and context_changed
+            and annotation_column is not None
+            and annotation_column == previous_annotation_column
+        ):
+            self._classifier_controller.mark_dirty(reason=dirty_reason)
 
     def _bind_current_selection(self, *, classifier_dirty_reason: str | None = None) -> None:
         """Rebind every controller to the current widget selection.
 
         This is the central handoff point from widget-level selection state to
-        the controllers. Whenever the selected segmentation, table, or feature
-        matrix context changes, we call this helper so each controller updates
-        which in-memory ``SpatialData`` object and table it should operate on.
+        the controllers. Whenever the selected segmentation, table, annotation
+        column, or feature matrix changes, we call this helper so each
+        controller updates which in-memory ``SpatialData`` object, table and
+        column it should operate on.
 
         Importantly, the controllers do not own independent copies of
         ``SpatialData`` or ``AnnData``. They receive references to the current
@@ -998,63 +1156,43 @@ class ObjectClassificationWidget(QWidget):
         state. Rebinding here therefore "refreshes" controller state by
         updating those references, not by materializing new table objects.
 
-        Before rebinding, the selected table is validated against the selected
-        labels layer and its existing Object Classification columns are
-        inspected read-only. If either contract is invalid, the table is
-        intentionally downgraded to an ``effective_table_name`` of ``None`` for
-        every table-dependent controller. The selected Labels layer remains
-        bound and receives neutral styling, while the status card explains why
-        the selected table was rejected.
+        Binding only reads the table. It also:
 
-        The method also:
+        - checks that the selected table can annotate the selected labels
+          element, and that the chosen annotation column is valid, with its
+          predictions
+        - marks the model stale when the selection changed in a way that
+          invalidates it (`classifier_dirty_reason`)
+        - lists the classes, colors the labels and refreshes the status cards
 
-        - validates whether the selected table can annotate the selected labels layer
-          and contains valid Object Classification state
-        - propagates that effective binding to annotation, classifier, styling,
-          and persistence controllers
-        - adopts existing class and prediction state read-only; missing
-          ``user_class`` and prediction columns remain absent until an
-          effective annotation or classifier write creates them
-        - marks classifier outputs dirty when the classifier selection context
-          changed in a way that invalidates them
-        - re-applies layer styling and refreshes the user-facing status cards
+        What happens when something is wrong::
 
-        Coloring the labels only reads the table. The annotations and the
-        predictions each have their own stored colors, such as
-        ``uns["user_class_colors"]``. What happens when something is wrong::
-
-            the stored colors are missing,    each class is shown in a default color;
-            or do not fit the classes         the table keeps what it has
-            the column itself is invalid,     the table is refused, the status card
-            such as not categorical           says why, and the labels are neutral
+            the table cannot annotate     no controller gets the table; the labels
+            the labels element            are neutral, and the status card says why
+            the annotation column, or     no controller gets the column; the table
+            its predictions, are invalid  can still be written and reloaded
+            the stored colors are missing each class is shown in a default color;
+            or do not fit the classes     the table keeps what it has
         """
         self._table_binding_error = self._validate_selected_table_binding()
-        effective_table_name = None if self._table_binding_error is not None else self.selected_table_name
+        self._annotation_column_error = self._validate_selected_annotation_column()
 
         self._annotation_controller.bind(
             self.selected_spatialdata,
             self.selected_segmentation_name,
-            effective_table_name,
+            self._usable_table_name,
             self.selected_coordinate_system,
+            annotation_column=self._usable_annotation_column,
         )
-        classifier_context_changed = self._classifier_controller.bind(
-            self.selected_spatialdata,
-            self.selected_segmentation_name,
-            effective_table_name,
-            self.selected_feature_key,
-            training_scope=self.selected_training_scope,
-            prediction_scope=self.selected_prediction_scope,
-            annotation_column=self._annotation_column,
-        )
-        if classifier_dirty_reason is not None and classifier_context_changed and effective_table_name is not None:
-            self._classifier_controller.mark_dirty(reason=classifier_dirty_reason)
+        self._bind_classifier(dirty_reason=classifier_dirty_reason)
         self._viewer_styling_controller.bind(
             self.selected_spatialdata,
             self.selected_segmentation_name,
-            effective_table_name,
+            self._usable_table_name,
             self.selected_coordinate_system,
-            annotation_column=self._annotation_column,
+            annotation_column=self._usable_annotation_column,
         )
+        self._refresh_class_list()
         self.persistence_controls.bind(
             self.selected_spatialdata,
             self.selected_table_name,
@@ -1190,41 +1328,234 @@ class ObjectClassificationWidget(QWidget):
             labels_layer_preparation_result=self._labels_layer_preparation_result,
             selected_table_name=self.selected_table_name,
             table_binding_error=self._table_binding_error,
+            annotation_column_error=self._annotation_column_error,
+            selected_annotation_column=self.selected_annotation_column,
+            is_creating_annotation_column=self._is_creating_annotation_column,
+            left_out_column_names=self._left_out_column_names,
+            has_classes=bool(self.class_list.class_names),
             missing_table_row_message=self._annotation_controller.missing_table_row_message,
             selected_instance_id=self.selected_instance_id,
             instance_key_name=self._selected_instance_key_name(),
-            current_user_class=self._annotation_controller.current_user_class,
+            current_class=self._annotation_controller.current_class,
         )
         self._apply_status_card_spec(self.selection_status, spec)
 
+    def _refresh_class_list(self) -> None:
+        """List the classes of the chosen column as the table has them now, and take or give back the number keys."""
+        column_name = self._usable_annotation_column
+        is_creating = self._is_creating_annotation_column and self._usable_table_name is not None
+        listed_choice = _CREATE_COLUMN_CHOICE if is_creating else column_name
+        classes: list[AnnotationClass] | None = None
+        if is_creating:
+            classes = []
+        elif column_name is not None:
+            classes = self._read_listed_classes(column_name)
+
+        self.class_list.set_classes(classes, new_column=listed_choice != self._listed_annotation_choice)
+        self._listed_annotation_choice = listed_choice
+        # Without its rows and its header, the list would still take a space of the form.
+        self.class_list.setVisible(classes is not None)
+
+        labels_layer = self._annotation_controller.labels_layer
+        if classes and labels_layer is not None:
+            self.number_keys.enable(labels_layer)
+        else:
+            self.number_keys.disable()
+
+    def _read_listed_classes(self, column_name: str) -> list[AnnotationClass]:
+        sdata = self.selected_spatialdata
+        table_name = self._usable_table_name
+        assert sdata is not None and table_name is not None
+        # Whole-table counts, since removing a class clears it in the whole table.
+        # When the table has more regions, the tooltip also counts the selected one.
+        counts = count_annotation_classes(sdata, table_name, column_name)
+        labels_name = self.selected_segmentation_name
+        tooltips: dict[str, str] = {}
+        if labels_name is not None and len(self._table_regions()) > 1:
+            region_counts = count_annotation_classes(sdata, table_name, column_name, region=labels_name)
+            for class_name, count in counts.items():
+                objects = "1 object" if count == 1 else f"{count:,} objects"
+                tooltips[class_name] = f"{objects} in the whole table, {region_counts[class_name]:,} in {labels_name}"
+        _, colors = resolve_table_categorical_palette(
+            table=get_table(sdata, table_name),
+            column_name=column_name,
+            categories=list(counts),
+        )
+        return [
+            AnnotationClass(name=class_name, color=color, count=count, count_tooltip=tooltips.get(class_name))
+            for (class_name, count), color in zip(counts.items(), colors, strict=True)
+        ]
+
     def _update_annotation_controls(self) -> None:
-        has_table = self.selected_table_name is not None and self._table_binding_error is None
-        current_user_class = self._annotation_controller.current_user_class
-        can_apply = self._annotation_controller.can_annotate
-        can_clear = can_apply and current_user_class is not None
+        self.annotation_column_input.setEnabled(self._usable_table_name is not None)
+        is_creating = self._is_creating_annotation_column and self._usable_table_name is not None
+        self.new_column_name_label.setVisible(is_creating)
+        self.new_column_name_input.setVisible(is_creating)
 
-        self.class_spinbox.setEnabled(has_table)
-        self.apply_class_button.setEnabled(can_apply)
+        active_class = self.class_list.active_class
+        has_classes = active_class is not None
+        self.picked_object_label.setVisible(has_classes)
+        self.picked_object_value.setVisible(has_classes)
+        self.class_action_row.setVisible(has_classes)
+        self._update_picked_object()
+
+        can_assign = has_classes and self._annotation_controller.can_annotate
+        can_clear = can_assign and self._annotation_controller.current_class is not None
+        self.apply_class_button.setEnabled(can_assign)
         self.clear_class_button.setEnabled(can_clear)
-
         self._set_tooltip(
             self.apply_class_button,
             self._annotation_action_tooltip(
-                enabled=can_apply,
-                ready_message="Assign the selected user class to the picked object.",
-                unavailable_message="Pick an annotated object in the viewer before applying a class.",
-                shortcut_hint=_APPLY_CLASS_SHORTCUT,
+                enabled=can_assign,
+                ready_message=f'Give the picked object the class "{active_class}".',
+                unavailable_message="Click an object of the table in the viewer before giving it a class.",
+                shortcut_hint=_ASSIGN_CLASS_SHORTCUT,
             ),
         )
         self._set_tooltip(
             self.clear_class_button,
             self._annotation_action_tooltip(
                 enabled=can_clear,
-                ready_message="Clear the current user class for the picked object.",
-                unavailable_message="Pick a labeled object before clearing its user class.",
-                shortcut_hint=_REMOVE_CLASS_SHORTCUT,
+                ready_message="Clear the class of the picked object.",
+                unavailable_message="Click an object that has a class before clearing it.",
+                shortcut_hint=_CLEAR_CLASS_SHORTCUT,
             ),
         )
+
+    def _update_picked_object(self) -> None:
+        """Show the picked object and its class, such as "12 · CD8+"."""
+        instance_id = self.selected_instance_id
+        current_class = self._annotation_controller.current_class
+        color = WIDGET_TEXT_COLOR
+        if instance_id is None:
+            text = "Click an object in the viewer"
+            color = WIDGET_TEXT_MUTED_COLOR
+        elif self._annotation_controller.missing_table_row_message is not None:
+            text = f"{instance_id} · not in the table"
+        elif current_class is None:
+            text = f"{instance_id} · no class"
+        else:
+            text = f"{instance_id} · {current_class}"
+        self.picked_object_value.setStyleSheet(f"color: {color};")
+        self.picked_object_value.set_full_text(text)
+
+    def _on_active_class_changed(self, class_name: str) -> None:
+        del class_name
+        self._update_annotation_controls()
+
+    def _on_class_add_requested(self, class_name: str) -> None:
+        if self._is_creating_annotation_column:
+            self._create_annotation_column(class_name)
+            return
+        # No object has the class yet, so what the model learned still holds.
+        self._edit_classes(AddClass(class_name), stale_reason=None)
+
+    def _on_class_rename_requested(self, class_name: str, new_class_name: str) -> None:
+        self._edit_classes(RenameClass(class_name, new_class_name), stale_reason="a class was renamed")
+
+    def _on_class_remove_requested(self, class_name: str) -> None:
+        sdata = self.selected_spatialdata
+        table_name = self._usable_table_name
+        column_name = self._usable_annotation_column
+        if sdata is None or table_name is None or column_name is None:
+            return
+        try:
+            self._validate_before_annotating()
+            # Without the class, the edit below refuses and says why.
+            count = count_annotation_classes(sdata, table_name, column_name).get(class_name, 0)
+        except ValueError as error:
+            self._set_annotation_feedback(str(error), kind="error")
+            return
+        has_more_regions = len(self._table_regions()) > 1
+        if count > 0 and not confirm_remove_class(class_name, count, self, has_more_regions=has_more_regions):
+            return
+        self._edit_classes(
+            RemoveClass(class_name),
+            stale_reason="a class was removed" if count > 0 else None,
+        )
+
+    def _create_annotation_column(self, first_class: str) -> None:
+        """Add the new column to the table with its first class, and choose it."""
+        sdata = self.selected_spatialdata
+        table_name = self._usable_table_name
+        if sdata is None or table_name is None:
+            return
+        try:
+            column_name = normalize_spatialdata_dataframe_column_name(
+                self.new_column_name_input.text(), "New column name"
+            )
+            # The table can have predictions for this column already, or a column of
+            # the user's own that a classifier would have to write over.
+            validate_own_prediction_columns(get_table(sdata, table_name), table_name, column_name)
+            state_change = create_annotation_column(sdata, table_name, column_name, first_class)
+        except ValueError as error:
+            self._set_annotation_feedback(str(error), kind="error")
+            return
+
+        self._is_creating_annotation_column = False
+        self._selected_annotation_column = column_name
+        self.new_column_name_input.clear()
+        self._record_table_mutation(
+            _annotation_change_paths(column_name, state_change),
+            regions=self._table_regions(),
+            # The Viewer now has a column more to color by.
+            change_kind="created",
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+        )
+        self._refresh_annotation_columns()
+        self._bind_current_selection()
+
+    def _edit_classes(self, edit: ClassEdit, *, stale_reason: str | None) -> None:
+        """Change the classes of the chosen column, and show the result.
+
+        When the edit is not possible, the feedback card says why and nothing
+        changes. With `stale_reason`, the edit makes the model stale.
+        """
+        sdata = self.selected_spatialdata
+        table_name = self._usable_table_name
+        column_name = self._usable_annotation_column
+        if sdata is None or table_name is None or column_name is None:
+            return
+        try:
+            validate_classification_columns(sdata, table_name, column_name)
+            state_change = edit_annotation_classes(sdata, table_name, column_name, edit)
+        except ValueError as error:
+            self._set_annotation_feedback(str(error), kind="error")
+            return
+        if not state_change.changed:
+            return
+
+        self._record_table_mutation(
+            _annotation_change_paths(column_name, state_change),
+            # The classes are those of the whole table.
+            regions=self._table_regions(),
+            change_kind="updated",
+            source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
+        )
+        self._set_annotation_feedback("")
+        self._refresh_class_list()
+        self._refresh_layer_styling()
+        if stale_reason is not None:
+            self._mark_model_stale(stale_reason)
+        self._update_selection_status()
+
+    def _mark_model_stale(self, reason: str) -> None:
+        """Mark the model stale, and train again when "Auto-train" is on.
+
+        The caller calls `_update_selection_status()` afterwards. Both calls
+        below report a new classifier status. The feedback card follows at
+        once, but the other classifier controls, which are slow to refresh,
+        wait for the caller.
+        """
+        with self._defer_classifier_control_updates():
+            self._classifier_controller.mark_dirty(reason=reason)
+            if self._auto_train_enabled:
+                self._classifier_controller.schedule_retrain()
+
+    def _table_regions(self) -> tuple[str, ...]:
+        """Return all the labels elements the selected table annotates."""
+        metadata = self.selected_table_metadata
+        return () if metadata is None else metadata.regions
 
     def _annotation_action_tooltip(
         self,
@@ -1250,9 +1581,12 @@ class ObjectClassificationWidget(QWidget):
         self._clear_current_class()
 
     def _apply_current_class(self) -> None:
-        class_id = self.class_spinbox.value()
+        class_name = self.class_list.active_class
+        if class_name is None:
+            return
         try:
-            warning_message = self._annotation_controller.apply_class(class_id)
+            self._validate_before_annotating()
+            warning_message = self._annotation_controller.apply_class(class_name)
         except ValueError as error:
             self._set_annotation_feedback(str(error), kind="error")
             return
@@ -1263,13 +1597,21 @@ class ObjectClassificationWidget(QWidget):
             return
 
         self._set_annotation_feedback(
-            f"Assigned class {class_id} to {self._selected_instance_key_name()} {self.selected_instance_id}.",
+            f'Assigned class "{class_name}" to {self._selected_instance_key_name()} {self.selected_instance_id}.',
             kind="success",
         )
         self._update_selection_status()
 
+    def _validate_before_annotating(self) -> None:
+        """Raise when the chosen column or its predictions became invalid since the widget bound them."""
+        column_name = self._usable_annotation_column
+        if self.selected_spatialdata is None or self._usable_table_name is None or column_name is None:
+            return
+        validate_classification_columns(self.selected_spatialdata, self._usable_table_name, column_name)
+
     def _clear_current_class(self) -> None:
         try:
+            self._validate_before_annotating()
             warning_message = self._annotation_controller.clear_current_class()
         except ValueError as error:
             self._set_annotation_feedback(str(error), kind="error")
@@ -1281,7 +1623,7 @@ class ObjectClassificationWidget(QWidget):
             return
 
         self._set_annotation_feedback(
-            f"Cleared the user class for {self._selected_instance_key_name()} {self.selected_instance_id}.",
+            f"Cleared the class of {self._selected_instance_key_name()} {self.selected_instance_id}.",
             kind="success",
         )
         self._update_selection_status()
@@ -1327,9 +1669,8 @@ class ObjectClassificationWidget(QWidget):
         is_visible = (
             self.selected_spatialdata is not None
             and self.selected_segmentation_name is not None
-            and self.selected_table_name is not None
+            and self._usable_annotation_column is not None
             and self.selected_feature_key is not None
-            and self._table_binding_error is None
         )
         spec = build_object_classification_classifier_feedback_card_spec(
             is_visible=is_visible,
@@ -1346,20 +1687,16 @@ class ObjectClassificationWidget(QWidget):
         return "label value"
 
     def _update_color_by_controls(self) -> None:
-        has_table = self.selected_table_name is not None and self._table_binding_error is None
-        self.color_by_combo.setEnabled(has_table)
-        column = color_by_column(self.selected_color_by, self._annotation_column)
-
-        if not has_table:
-            tooltip = (
-                self._table_binding_error
-                if self._table_binding_error is not None
-                else "Choose an annotation table before changing the labels-layer coloring mode."
-            )
-        elif self.selected_color_by == COLOR_BY_CONFIDENCE:
-            tooltip = f'Color the labels layer by continuous "{column}" values.'
+        annotation_column = self._usable_annotation_column
+        self.color_by_combo.setEnabled(annotation_column is not None)
+        if self._table_binding_error is not None:
+            tooltip = self._table_binding_error
+        elif self._annotation_column_error is not None:
+            tooltip = self._annotation_column_error
+        elif annotation_column is None:
+            tooltip = "Choose an annotation column before coloring the labels by it."
         else:
-            tooltip = f'Color the labels layer by "{column}".'
+            tooltip = f'Color the labels by "{color_by_column(self.selected_color_by, annotation_column)}".'
 
         self._set_tooltip(self.color_by_combo, tooltip)
 
@@ -1427,6 +1764,10 @@ class ObjectClassificationWidget(QWidget):
             tooltip = "Choose a labels element and annotation table to enable classifier training."
         elif self._table_binding_error is not None:
             tooltip = self._table_binding_error
+        elif self._annotation_column_error is not None:
+            tooltip = self._annotation_column_error
+        elif self._usable_annotation_column is None:
+            tooltip = "Choose an annotation column before training the classifier."
         elif self.selected_feature_key is None:
             tooltip = "Choose a feature matrix before training the classifier."
         elif self._classifier_controller.is_training:
@@ -1471,26 +1812,19 @@ class ObjectClassificationWidget(QWidget):
         self._update_selection_status_card()
         self._update_annotation_controls()
 
-    def _on_annotation_changed(self, change: UserClassAnnotationChange) -> None:
-        changed_paths: set[TableComponentPath] = set()
-        if change.state_change.user_class_changed:
-            changed_paths.add(TableComponentPath("obs", (USER_CLASS_COLUMN,)))
-        if change.state_change.palette_changed:
-            changed_paths.add(TableComponentPath("uns", (USER_CLASS_COLORS_KEY,)))
+    def _on_annotation_changed(self, change: ObjectAnnotationChange) -> None:
+        column_name = self._usable_annotation_column
+        assert column_name is not None
         self._record_table_mutation(
-            frozenset(changed_paths),
+            _annotation_change_paths(column_name, change.state_change),
             regions=() if self.selected_segmentation_name is None else (self.selected_segmentation_name,),
-            change_kind=("updated" if change.user_class_was_available_as_color_source else "created"),
+            # The column exists already, so the Viewer has no new column to color by.
+            change_kind="updated",
             source=OBJECT_CLASSIFICATION_ANNOTATION_SOURCE,
         )
-        self._refresh_after_user_class_annotation(change)
-        # `mark_dirty(...)` and auto-train scheduling emit classifier status
-        # callbacks. Let feedback update immediately, but avoid multiple
-        # `_update_classifier_controls()` calls until `_update_selection_status()`.
-        with self._defer_classifier_control_updates():
-            self._classifier_controller.mark_dirty(reason="the annotations changed")
-            if self._auto_train_enabled:
-                self._classifier_controller.schedule_retrain()
+        self._refresh_class_list()
+        self._refresh_annotated_object(change)
+        self._mark_model_stale("the annotations changed")
         self._update_selection_status()
 
     def _on_classifier_table_state_changed(self, change: ClassifierTableStateChange) -> None:
@@ -1561,9 +1895,13 @@ class ObjectClassificationWidget(QWidget):
         self._update_classifier_controls()
 
     def _default_classifier_export_path(self) -> Path:
-        table_name = self.selected_table_name or "classifier"
-        feature_key = self.selected_feature_key or "features"
-        stem = f"{_sanitize_export_stem(table_name)}_{_sanitize_export_stem(feature_key)}"
+        # A table can have a classifier per annotation column.
+        names = (
+            self.selected_table_name or "classifier",
+            self.selected_annotation_column or "annotations",
+            self.selected_feature_key or "features",
+        )
+        stem = "_".join(_sanitize_export_stem(name) for name in names)
         return Path.cwd() / f"{stem}{DEFAULT_CLASSIFIER_EXPORT_SUFFIX}"
 
     def _normalize_classifier_export_path(self, path: Path) -> Path:
@@ -1601,22 +1939,20 @@ class ObjectClassificationWidget(QWidget):
         self._layer_styling_error = None
         self._update_warning_status_card()
 
-    def _refresh_after_user_class_annotation(self, change: UserClassAnnotationChange) -> None:
+    def _refresh_annotated_object(self, change: ObjectAnnotationChange) -> None:
         """Refresh labels after one annotation, preferring row-scoped updates.
 
         To keep annotation responsive, try the narrowest safe viewer update
         before falling back to a full layer refresh:
 
-        - `user_class` coloring: update the edited label color and feature row
-        - prediction coloring: update only the edited `user_class` feature row
+        - colored by annotations: update the color and the feature row of the object
+        - colored by predictions or confidence: update only its feature row
         - other modes or unsafe layer state: perform a full refresh
         """
         color_by = self._viewer_styling_controller.color_by
         if color_by == COLOR_BY_ANNOTATIONS:
             try:
-                row_scoped_refresh_applied = self._viewer_styling_controller.refresh_user_class_colormap_and_feature(
-                    change
-                )
+                row_scoped_refresh_applied = self._viewer_styling_controller.refresh_annotated_object(change)
             except ClassStateError as error:
                 self._layer_styling_error = str(error)
                 self._update_warning_status_card()
@@ -1628,20 +1964,20 @@ class ObjectClassificationWidget(QWidget):
             # Full refresh recovery for stale/missing feature state where the
             # edited label cannot be matched reliably for a row-scoped update.
             logger.warning(
-                "Row-scoped user-class annotation refresh was unavailable for instance "
+                "Row-scoped annotation refresh was unavailable for instance "
                 f"`{change.instance_id}`; falling back to full labels-layer styling refresh."
             )
             self._refresh_layer_styling()
             return
 
         if color_by in (COLOR_BY_PREDICTIONS, COLOR_BY_CONFIDENCE):
-            # Prediction color modes do not color by `user_class`; keep the
-            # edited `user_class` value current in layer features only.
-            feature_refresh_applied = self._viewer_styling_controller.refresh_user_class_feature_only(change)
+            # An annotation does not change these colors, only the object's
+            # class in the layer features.
+            feature_refresh_applied = self._viewer_styling_controller.refresh_annotated_object_features(change)
             if feature_refresh_applied:
                 return
             logger.warning(
-                "Row-scoped user-class feature refresh was unavailable for instance "
+                "Row-scoped annotation feature refresh was unavailable for instance "
                 f"`{change.instance_id}`; falling back to full labels-layer styling refresh."
             )
             self._refresh_layer_styling()
@@ -1685,6 +2021,23 @@ class ObjectClassificationWidget(QWidget):
             )
         )
         self.persistence_controls.clear_feedback()
+
+
+def _annotation_change_paths(column_name: str, change: AnnotationStateChange) -> frozenset[TableComponentPath]:
+    """Return the parts of the table that an edit of an annotation column changed."""
+    pred_class_column = prediction_column(column_name)
+    paths: set[TableComponentPath] = set()
+    if change.annotation_changed:
+        paths.add(TableComponentPath("obs", (column_name,)))
+    if change.palette_changed:
+        paths.add(TableComponentPath("uns", (f"{column_name}_colors",)))
+    if change.prediction_changed:
+        paths.add(TableComponentPath("obs", (pred_class_column,)))
+    if change.prediction_confidence_changed:
+        paths.add(TableComponentPath("obs", (prediction_confidence_column(pred_class_column),)))
+    if change.prediction_palette_changed:
+        paths.add(TableComponentPath("uns", (f"{pred_class_column}_colors",)))
+    return frozenset(paths)
 
 
 def _sanitize_export_stem(value: str) -> str:

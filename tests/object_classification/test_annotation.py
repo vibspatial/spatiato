@@ -12,12 +12,18 @@ from spatiato.core.class_palette import GODSNOT_102, default_categorical_colors
 from spatiato.core.object_classification.annotation import (
     USER_CLASS_COLORS_KEY,
     USER_CLASS_COLUMN,
+    AddClass,
     AnnotationStateChange,
+    ClassEdit,
+    RemoveClass,
+    RenameClass,
     UserClassStateChange,
     add_annotation_class,
     count_annotation_classes,
     create_annotation_column,
+    edit_annotation_classes,
     get_annotation_column_names,
+    get_number_class_column_names,
     read_annotation_classes,
     remove_annotation_class,
     rename_annotation_class,
@@ -264,6 +270,19 @@ def test_get_annotation_column_names_lists_columns_with_class_names(sdata_blobs:
     assert get_annotation_column_names(sdata_blobs, TABLE_NAME) == ["cd8", "no_classes_yet"]
 
 
+def test_get_number_class_column_names_lists_columns_whose_classes_are_all_numbers(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+", "other"], values_at={0: "CD8+"})
+    _put_column(sdata_blobs, "no_classes_yet", pd.Index([], dtype="int64"))
+    _put_column(sdata_blobs, USER_CLASS_COLUMN, [1, 2], values_at={0: 1})
+    _put_column(sdata_blobs, "is_tumor", [False, True])
+    _put_column(sdata_blobs, "user_class_pred", [1, 2], values_at={0: 1})
+    table = sdata_blobs[TABLE_NAME]
+    table.uns[CLASSIFIER_CONFIG_KEY] = {"user_class_pred": {"pred_class_column": "user_class_pred"}}
+    table.obs["score"] = np.linspace(0.0, 1.0, table.n_obs)
+
+    assert get_number_class_column_names(sdata_blobs, TABLE_NAME) == [USER_CLASS_COLUMN]
+
+
 @pytest.mark.parametrize(
     ("column_name", "reason"),
     [
@@ -297,6 +316,17 @@ def test_read_and_count_annotation_classes_follow_the_category_order(sdata_blobs
     assert count_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == {"other": 1, "CD8+": 2, "unsure": 0}
 
 
+def test_count_annotation_classes_of_one_region(sdata_blobs_multi_region: SpatialData) -> None:
+    table = sdata_blobs_multi_region["table_multi"]
+    in_region = (table.obs["region"] == "blobs_labels").to_numpy()
+    classes = np.where(in_region, "CD8+", "other")
+    table.obs["cd8"] = pd.Categorical(classes, categories=["other", "CD8+", "unsure"])
+
+    counts = count_annotation_classes(sdata_blobs_multi_region, "table_multi", "cd8", region="blobs_labels")
+
+    assert counts == {"other": 0, "CD8+": int(in_region.sum()), "unsure": 0}
+
+
 def test_create_annotation_column_writes_one_class_and_no_annotation(sdata_blobs: SpatialData) -> None:
     state_change = create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", "CD8+")
 
@@ -313,6 +343,14 @@ def test_create_annotation_column_refuses_an_existing_column(sdata_blobs: Spatia
 
     with pytest.raises(ValueError, match=f"already has a column `{column_name}`"):
         create_annotation_column(sdata_blobs, TABLE_NAME, column_name, "CD8+")
+
+
+def test_create_annotation_column_refuses_a_name_that_differs_only_in_letter_case(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(ValueError, match="already has a column `cd8`.*upper and lower case"):
+        create_annotation_column(sdata_blobs, TABLE_NAME, "CD8", "CD8+")
+    assert "CD8" not in sdata_blobs[TABLE_NAME].obs
 
 
 def test_create_annotation_column_refuses_the_name_of_a_prediction_column(sdata_blobs: SpatialData) -> None:
@@ -347,6 +385,70 @@ def test_create_annotation_column_refuses_empty_or_padded_names(
 def test_create_annotation_column_refuses_a_class_that_is_not_a_string(sdata_blobs: SpatialData) -> None:
     with pytest.raises(TypeError, match="A class name must be a string"):
         create_annotation_column(sdata_blobs, TABLE_NAME, "cd8", 1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("edit", "classes", "annotated", "palette_changed"),
+    [
+        (AddClass("NK"), ["CD8+", "other", "NK"], {0: "CD8+", 1: "other"}, True),
+        (RenameClass("other", "negative"), ["CD8+", "negative"], {0: "CD8+", 1: "negative"}, False),
+        (RemoveClass("other"), ["CD8+"], {0: "CD8+"}, True),
+    ],
+)
+def test_edit_annotation_classes_makes_each_edit(
+    sdata_blobs: SpatialData,
+    edit: ClassEdit,
+    classes: list[str],
+    annotated: dict[int, str],
+    palette_changed: bool,
+) -> None:
+    _put_column(
+        sdata_blobs,
+        "cd8",
+        ["CD8+", "other"],
+        values_at={0: "CD8+", 1: "other"},
+        colors=["#111111", "#222222"],
+    )
+
+    state_change = edit_annotation_classes(sdata_blobs, TABLE_NAME, "cd8", edit)
+
+    assert state_change == AnnotationStateChange(annotation_changed=True, palette_changed=palette_changed)
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == classes
+    assert _annotated(sdata_blobs, "cd8") == annotated
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (AddClass("other"), 'already has a class "other"'),
+        (RenameClass("CD8+", "other"), 'already has a class "other"'),
+        (RemoveClass("NK"), 'has no class "NK"'),
+    ],
+)
+def test_edit_annotation_classes_leaves_the_table_as_it_was_when_it_refuses(
+    sdata_blobs: SpatialData, edit: ClassEdit, message: str
+) -> None:
+    _put_column(
+        sdata_blobs,
+        "cd8",
+        ["CD8+", "other"],
+        values_at={0: "CD8+", 1: "other"},
+        colors=["#111111", "#222222"],
+    )
+
+    with pytest.raises(ValueError, match=message):
+        edit_annotation_classes(sdata_blobs, TABLE_NAME, "cd8", edit)
+
+    assert read_annotation_classes(sdata_blobs, TABLE_NAME, "cd8") == ["CD8+", "other"]
+    assert _annotated(sdata_blobs, "cd8") == {0: "CD8+", 1: "other"}
+    assert _colors(sdata_blobs, "cd8") == ["#111111", "#222222"]
+
+
+def test_edit_annotation_classes_refuses_anything_but_an_edit(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"])
+
+    with pytest.raises(TypeError, match="Unsupported edit"):
+        edit_annotation_classes(sdata_blobs, TABLE_NAME, "cd8", "NK")  # type: ignore[arg-type]
 
 
 def test_add_annotation_class_appends_a_class_and_a_color(sdata_blobs: SpatialData) -> None:

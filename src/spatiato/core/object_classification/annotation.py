@@ -302,6 +302,31 @@ def get_annotation_column_names(sdata: SpatialData, table_name: str) -> list[str
     return column_names
 
 
+def get_number_class_column_names(sdata: SpatialData, table_name: str) -> list[str]:
+    """Return the categorical columns whose classes are all numbers, in table order.
+
+    They are not annotation columns (`get_annotation_column_names(...)`), but
+    look like one, such as the integer `user_class` of earlier versions. A
+    widget names them, so that the user knows why it does not offer them.
+    """
+    table = get_table(sdata, table_name)
+    metadata = get_table_metadata(sdata, table_name)
+    column_names: list[str] = []
+    for column_name in table.obs.columns:
+        if not isinstance(column_name, str) or column_name in (metadata.region_key, metadata.instance_key):
+            continue
+        if is_prediction_column(table, column_name):
+            continue
+        dtype = table.obs[column_name].dtype
+        if not isinstance(dtype, pd.CategoricalDtype) or len(dtype.categories) == 0:
+            continue
+        # pandas counts true and false as numbers too.
+        classes_dtype = dtype.categories.dtype
+        if pd.api.types.is_numeric_dtype(classes_dtype) and not pd.api.types.is_bool_dtype(classes_dtype):
+            column_names.append(column_name)
+    return column_names
+
+
 def read_annotation_classes(sdata: SpatialData, table_name: str, column_name: str) -> list[str]:
     """Return the classes of an annotation column, in category order.
 
@@ -315,12 +340,18 @@ def read_annotation_classes(sdata: SpatialData, table_name: str, column_name: st
     return classes
 
 
-def count_annotation_classes(sdata: SpatialData, table_name: str, column_name: str) -> dict[str, int]:
+def count_annotation_classes(
+    sdata: SpatialData, table_name: str, column_name: str, *, region: str | None = None
+) -> dict[str, int]:
     """Return how many rows have each class of an annotation column.
 
-    The classes are in category order, and a class that no row has counts 0.
+    Counts the rows of the whole table, or with `region` only the rows of that
+    element. The classes are in category order, and a class that no row has
+    counts 0.
     """
-    _, values, classes = _read_annotation_column(sdata, table_name, column_name)
+    table, values, classes = _read_annotation_column(sdata, table_name, column_name)
+    if region is not None:
+        values = values[table.obs[get_table_metadata(sdata, table_name).region_key] == region]
     counts = values.value_counts(sort=False, dropna=True)
     return {class_name: int(counts[class_name]) for class_name in classes}
 
@@ -348,15 +379,22 @@ def create_annotation_column(
     Raises
     ------
     ValueError
-        If the table already has the column, if the name belongs to a
-        prediction column, or if a name is empty or starts or ends with
-        whitespace.
+        If the table already has the column, or one whose name differs only in
+        upper and lower case, which SpatialData cannot save; if the name
+        belongs to a prediction column; or if a name is empty or starts or
+        ends with whitespace.
     """
     _validate_new_name(column_name, kind="column")
     _validate_new_name(first_class, kind="class")
     table = get_table(sdata, table_name)
     if column_name in table.obs.columns:
         raise ValueError(f"Table `{table_name}` already has a column `{column_name}`.")
+    for existing_name in table.obs.columns:
+        if str(existing_name).lower() == column_name.lower():
+            raise ValueError(
+                f"Table `{table_name}` already has a column `{existing_name}`. SpatialData cannot save two columns "
+                "whose names differ only in upper and lower case."
+            )
     if is_prediction_column(table, column_name):
         raise ValueError(
             f"Column name `{column_name}` belongs to a prediction column of table `{table_name}`, "
@@ -371,6 +409,71 @@ def create_annotation_column(
     color = new_class_color(table, column_name, first_class, [])
     _store_annotation_column(table, column_name, values, [color])
     return AnnotationStateChange(annotation_changed=True, palette_changed=True)
+
+
+@dataclass(frozen=True)
+class AddClass:
+    """Add a class to an annotation column (`add_annotation_class(...)`)."""
+
+    class_name: str
+
+
+@dataclass(frozen=True)
+class RenameClass:
+    """Rename a class of an annotation column (`rename_annotation_class(...)`)."""
+
+    class_name: str
+    new_class_name: str
+
+
+@dataclass(frozen=True)
+class RemoveClass:
+    """Remove a class from an annotation column (`remove_annotation_class(...)`)."""
+
+    class_name: str
+
+
+ClassEdit = AddClass | RenameClass | RemoveClass
+
+
+def edit_annotation_classes(
+    sdata: SpatialData,
+    table_name: str,
+    column_name: str,
+    edit: ClassEdit,
+) -> AnnotationStateChange:
+    """Change the list of classes of an annotation column with one edit.
+
+    The edits, for a column with the classes CD8+ and other::
+
+        edit                               classes after
+        AddClass("NK")                     CD8+, other, NK
+        RenameClass("other", "negative")   CD8+, negative
+        RemoveClass("other")               CD8+
+
+    Every edit keeps to the same contract:
+
+    - It changes the table in memory, and returns which parts changed. The
+      caller publishes those.
+    - An edit that is not possible, such as adding a class the column already
+      has, raises `ValueError` with the reason for the user. The table then
+      stays as it was.
+    - Whether the user has to confirm is up to the caller. Removing a class
+      also clears it on the rows that have it (`count_annotation_classes(...)`).
+
+    Not among the edits are creating the column with its first class
+    (`create_annotation_column(...)`), and giving rows a class
+    (`set_annotation_class_for_rows(...)`), which leaves the list as it is.
+    """
+    match edit:
+        case AddClass(class_name):
+            return add_annotation_class(sdata, table_name, column_name, class_name)
+        case RenameClass(class_name, new_class_name):
+            return rename_annotation_class(sdata, table_name, column_name, class_name, new_class_name)
+        case RemoveClass(class_name):
+            return remove_annotation_class(sdata, table_name, column_name, class_name)
+        case _:
+            raise TypeError(f"Unsupported edit of the classes: {edit!r}.")
 
 
 def add_annotation_class(

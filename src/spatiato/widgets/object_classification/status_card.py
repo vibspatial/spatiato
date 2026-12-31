@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -73,10 +74,15 @@ def build_object_classification_selection_status_card_spec(
     labels_layer_preparation_result: _LabelsLayerPreparationResult,
     selected_table_name: str | None,
     table_binding_error: str | None,
+    annotation_column_error: str | None,
+    selected_annotation_column: str | None,
+    is_creating_annotation_column: bool,
+    left_out_column_names: Sequence[str],
+    has_classes: bool,
     missing_table_row_message: str | None,
     selected_instance_id: int | None,
     instance_key_name: str,
-    current_user_class: int | None,
+    current_class: str | None,
 ) -> _ObjectClassificationStatusCardSpec:
     layer_preparation_lines = _labels_layer_preparation_lines(labels_layer_preparation_result)
 
@@ -143,6 +149,33 @@ def build_object_classification_selection_status_card_spec(
             kind="error",
         )
 
+    if annotation_column_error is not None:
+        return _ObjectClassificationStatusCardSpec(
+            title="Annotations Invalid",
+            lines=(annotation_column_error,),
+            kind="error",
+        )
+
+    if is_creating_annotation_column:
+        return _ObjectClassificationStatusCardSpec(
+            title="Add Classes",
+            lines=("Name the new column, then add the classes to annotate, at least two.",),
+            kind="info",
+        )
+
+    if selected_annotation_column is None:
+        lines = ["Choose the column to annotate, or create one."]
+        if left_out_column_names:
+            lines.append(_format_left_out_columns(left_out_column_names))
+        return _ObjectClassificationStatusCardSpec(title="Choose a Column", lines=tuple(lines), kind="info")
+
+    if not has_classes:
+        return _ObjectClassificationStatusCardSpec(
+            title="Add Classes",
+            lines=("Add the classes to annotate, at least two.",),
+            kind="info",
+        )
+
     if selected_instance_id is None:
         return _ObjectClassificationStatusCardSpec(
             title="Selection",
@@ -164,7 +197,7 @@ def build_object_classification_selection_status_card_spec(
             kind="warning",
         )
 
-    current_class_label = "unlabeled" if current_user_class is None else str(current_user_class)
+    current_class_label = "none" if current_class is None else f'"{current_class}"'
     return _ObjectClassificationStatusCardSpec(
         title="Selection Ready",
         lines=(
@@ -244,6 +277,16 @@ def build_object_classification_classifier_feedback_card_spec(
         lines=(message.removeprefix("Classifier: ").strip(),),
         kind=kind,
     )
+
+
+def _format_left_out_columns(column_names: Sequence[str]) -> str:
+    """Say which columns are not offered because their classes are numbers."""
+    quoted_names = [f'"{column_name}"' for column_name in column_names]
+    if len(quoted_names) == 1:
+        names = quoted_names[0]
+    else:
+        names = f"{', '.join(quoted_names[:-1])} and {quoted_names[-1]}"
+    return f"Left out: {names}, whose classes are numbers."
 
 
 def _labels_layer_preparation_lines(result: _LabelsLayerPreparationResult) -> tuple[str, ...]:

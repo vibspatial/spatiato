@@ -11,6 +11,7 @@ import pytest
 import zarr
 from _choice_input import choose
 from _napari_fakes import ActiveLayerSelection, EventEmitter
+from harpy.io import read_zarr as read_harpy_zarr
 from harpy.table._metadata import _FEATURE_MATRICES_KEY
 from matplotlib.colors import to_rgba
 from napari.layers import Image, Labels
@@ -36,18 +37,13 @@ from spatiato._app_state import (
 from spatiato.core.class_palette import (
     DEFAULT_NEUTRAL_COLOR,
     default_categorical_colors,
-    default_class_colors,
 )
 from spatiato.core.feature_matrix_metadata import (
     CUSTOM_OBSM_SOURCE_KIND,
     HARPY_ADD_FEATURE_MATRIX_SOURCE_KIND,
     register_feature_matrix_metadata,
 )
-from spatiato.core.object_classification.annotation import (
-    USER_CLASS_COLORS_KEY,
-    USER_CLASS_COLUMN,
-    UserClassStateChange,
-)
+from spatiato.core.object_classification.annotation import AnnotationStateChange
 from spatiato.core.object_classification.classifier_export import (
     DEFAULT_CLASSIFIER_EXPORT_SUFFIX,
     read_classifier_export_bundle,
@@ -68,10 +64,41 @@ from spatiato.widgets.object_classification.widget import (
 from spatiato.widgets.spatial_query.widget import SpatialQuery
 from spatiato.widgets.viewer.widget import ViewerWidget
 
-# The prediction columns of `user_class`.
-PRED_CLASS_COLUMN = "user_class_pred"
-PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
-PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
+# The annotation column of the test tables, and its prediction columns.
+COLUMN = "cell_type"
+COLORS_KEY = "cell_type_colors"
+PRED_CLASS_COLUMN = "cell_type_pred"
+PRED_CONFIDENCE_COLUMN = "cell_type_pred_confidence"
+PRED_CLASS_COLORS_KEY = "cell_type_pred_colors"
+CLASSES = ["CD8+", "other"]
+
+
+def _annotate(table: ad.AnnData, classes_by_instance: dict[int, str], *, classes: list[str] | None = None) -> None:
+    """Give the table the annotation column, with these objects annotated."""
+    classes = CLASSES if classes is None else classes
+    instance_ids = table.obs[table.uns[TableModel.ATTRS_KEY][TableModel.INSTANCE_KEY]]
+    table.obs[COLUMN] = pd.Categorical(instance_ids.map(classes_by_instance).to_numpy(), categories=classes)
+    table.uns[COLORS_KEY] = default_categorical_colors(len(classes))
+
+
+def _annotate_two_classes(table: ad.AnnData) -> None:
+    """Annotate two objects of each class, enough to train on."""
+    _annotate(table, {1: "CD8+", 2: "CD8+", 24: "other", 25: "other"})
+
+
+@pytest.fixture
+def sdata_blobs(sdata_blobs: SpatialData) -> SpatialData:
+    """The shared test object, whose table has an annotation column with two classes and no annotated object."""
+    _annotate(sdata_blobs["table"], {})
+    return sdata_blobs
+
+
+@pytest.fixture
+def backed_sdata_blobs(sdata_blobs: SpatialData, tmp_path: Path) -> SpatialData:
+    """`sdata_blobs`, stored in a temporary zarr directory and opened as Spatiato does."""
+    path = tmp_path / "blobs.zarr"
+    sdata_blobs.write(path)
+    return read_harpy_zarr(path)
 
 
 def _feature_table_event(
@@ -106,7 +133,7 @@ def _spatial_query_annotation_event(
     return TableStateChangedEvent(
         sdata=sdata,
         table_name=table_name,
-        paths=(frozenset({TableComponentPath("obs", (USER_CLASS_COLUMN,))}) if paths is None else paths),
+        paths=(frozenset({TableComponentPath("obs", (COLUMN,))}) if paths is None else paths),
         regions=("blobs_labels",),
         change_kind="updated",
         source=source,
@@ -182,8 +209,22 @@ def make_viewer_with_shared_sdata(sdata: SpatialData, layers: list[Labels] | Non
     return viewer
 
 
-def select_segmentation(widget: ObjectClassificationWidget, index: int = 0) -> None:
+def select_segmentation(
+    widget: ObjectClassificationWidget,
+    index: int = 0,
+    *,
+    annotation_column: str | None = COLUMN,
+) -> None:
+    """Choose a labels element, and then the annotation column if its table has it, as the user has to."""
     choose(widget.segmentation_input, widget.segmentation_input.choices()[index])
+    if annotation_column in widget.annotation_column_input.choices():
+        choose(widget.annotation_column_input, annotation_column)
+
+
+def _assign_class(widget: ObjectClassificationWidget, class_name: str) -> None:
+    """Make a class of the column active, with a click on its row, and give it to the picked object."""
+    widget.class_list.row_for(class_name).clicked.emit()
+    widget.apply_class_button.click()
 
 
 def _tooltip_text(widget: object) -> str:
@@ -469,9 +510,9 @@ def test_widget_populates_segmentation_dropdown_from_spatialdata(qtbot, sdata_bl
     assert len(widget.feature_matrix_input.choices()) == 0
     assert widget.color_by_combo.count() == 3
     assert [widget.color_by_combo.itemText(index) for index in range(widget.color_by_combo.count())] == [
-        "user_class",
-        "user_class_pred",
-        "user_class_pred_confidence",
+        "Annotations",
+        "Predictions",
+        "Confidence",
     ]
     assert widget.selected_segmentation_name is None
     assert widget.selected_spatialdata is sdata_blobs
@@ -827,13 +868,14 @@ def test_widget_surfaces_invalid_table_binding_for_duplicate_instance_ids(qtbot,
     assert "Table Binding Invalid" in widget.selection_status.text()
     assert "contains duplicate values within that region" in widget.selection_status.text()
     assert not widget.color_by_combo.isEnabled()
-    assert not widget.class_spinbox.isEnabled()
+    assert not widget.annotation_column_input.isEnabled()
+    assert not widget.class_list.add_field.isEnabled()
     assert not widget.retrain_button.isEnabled()
     assert not widget.persistence_controls.write_button.isEnabled()
     assert not widget.persistence_controls.reload_button.isEnabled()
 
 
-def test_widget_rejects_a_table_whose_prediction_column_is_the_users_own(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_rejects_a_column_whose_prediction_column_is_the_users_own(qtbot, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
     table.obs[PRED_CLASS_COLUMN] = pd.Categorical(["mine"] * table.n_obs)
     previous_obs = table.obs.copy(deep=True)
@@ -843,23 +885,28 @@ def test_widget_rejects_a_table_whose_prediction_column_is_the_users_own(qtbot, 
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    assert "Table Binding Invalid" in widget.selection_status.text()
-    assert "no classifier of `user_class` wrote" in widget._table_binding_error
-    assert widget._classifier_controller._selected_table_name is None
+    assert "Annotations Invalid" in widget.selection_status.text()
+    assert "no classifier of `cell_type` wrote" in widget._annotation_column_error
+    assert widget._classifier_controller.annotation_column is None
+    assert widget.class_list.class_names == ()
     assert not widget.apply_class_button.isEnabled()
+    assert not widget.color_by_combo.isEnabled()
     assert not widget.retrain_button.isEnabled()
+    # Only the column is refused: another one can be chosen, and the table written.
+    assert widget._table_binding_error is None
+    assert widget.annotation_column_input.isEnabled()
+    assert widget.feature_matrix_input.isEnabled()
     pd.testing.assert_frame_equal(table.obs, previous_obs)
 
 
-def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_neutrally(
+def test_widget_rejects_an_invalid_table_without_mutation_and_styles_labels_neutrally(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
     table = sdata_blobs["table"]
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        np.zeros(table.n_obs, dtype=np.int64),
-        categories=[0],
-    )
+    first_index, second_index = table.obs.index[:2]
+    second_instance_id = table.obs.loc[second_index, "instance_id"]
+    table.obs.loc[second_index, "instance_id"] = table.obs.loc[first_index, "instance_id"]
     previous_obs = table.obs.copy(deep=True)
     previous_uns = table.uns.copy()
     layer = make_blobs_labels_layer(sdata_blobs)
@@ -872,9 +919,7 @@ def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_ne
 
     assert widget.selected_table_name == "table"
     assert "Table Binding Invalid" in widget.selection_status.text()
-    assert "Object Classification state is invalid" in widget.selection_status.text()
-    assert "user_class" in widget.selection_status.text()
-    assert "positive integer categories" in widget.selection_status.text()
+    assert "contains duplicate values within that region" in widget.selection_status.text()
     assert widget._annotation_controller._selected_table_name is None
     assert widget._classifier_controller._selected_table_name is None
     assert widget._viewer_styling_controller._selected_table_name is None
@@ -882,7 +927,8 @@ def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_ne
     assert isinstance(layer.colormap, DirectLabelColormap)
     np.testing.assert_allclose(layer.colormap.map(0), np.zeros(4, dtype=np.float32))
     np.testing.assert_allclose(layer.colormap.map(5), np.asarray(to_rgba(DEFAULT_NEUTRAL_COLOR), dtype=np.float32))
-    assert not widget.class_spinbox.isEnabled()
+    assert not widget.annotation_column_input.isEnabled()
+    assert not widget.class_list.add_field.isEnabled()
     assert not widget.apply_class_button.isEnabled()
     assert not widget.clear_class_button.isEnabled()
     assert not widget.feature_matrix_input.isEnabled()
@@ -898,11 +944,9 @@ def test_widget_rejects_invalid_user_class_without_mutation_and_styles_labels_ne
     assert table.uns == previous_uns
     assert not app_state.is_table_dirty(sdata_blobs, "table")
 
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [1, *([pd.NA] * (table.n_obs - 1))],
-        categories=[1],
-    )
+    table.obs.loc[second_index, "instance_id"] = second_instance_id
     widget._bind_current_selection()
+    choose(widget.annotation_column_input, COLUMN)
 
     assert widget._table_binding_error is None
     assert widget._annotation_controller._selected_table_name == "table"
@@ -973,7 +1017,8 @@ def test_widget_warns_when_loaded_segmentation_has_no_annotation_table(qtbot, sd
     assert widget.selected_table_name is None
     assert viewer.layers.selection.active is multiscale_layer
     assert "This labels layer is loaded, but no annotation table is linked to it." in widget.selection_status.text()
-    assert not widget.class_spinbox.isEnabled()
+    assert not widget.annotation_column_input.isEnabled()
+    assert not widget.class_list.add_field.isEnabled()
     assert not widget.apply_class_button.isEnabled()
     assert isinstance(multiscale_layer.colormap, CompactLabelColormap)
     np.testing.assert_allclose(multiscale_layer.colormap.map(0), np.zeros(4, dtype=np.float32))
@@ -1012,6 +1057,7 @@ def test_widget_updates_selected_feature_key_when_feature_matrix_changes(qtbot, 
     choose(widget.feature_matrix_input, "features_2")
 
     assert widget.selected_feature_key == "features_2"
+    # The column stays the same, so its model is stale.
     assert bind_calls == [("selected_segmentation_only", classifier_module.DEFAULT_PREDICTION_SCOPE)]
     assert "feature matrix changed" in widget.classifier_feedback.text()
 
@@ -1035,17 +1081,13 @@ def test_widget_feature_matrix_registration_button_enables_for_unregistered_matr
     assert widget.warning_status.isHidden()
 
 
-def test_widget_preserves_valid_custom_user_class_palette_during_binding_and_styling(
+def test_widget_preserves_valid_custom_palette_during_binding_and_styling(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [1 if int(instance_id) == 1 else pd.NA for instance_id in instance_ids],
-        categories=[1],
-    )
-    table.uns[USER_CLASS_COLORS_KEY] = ["#123456"]
+    _annotate(table, {1: "CD8+"}, classes=["CD8+"])
+    table.uns[COLORS_KEY] = ["#123456"]
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -1053,7 +1095,8 @@ def test_widget_preserves_valid_custom_user_class_palette_during_binding_and_sty
     qtbot.addWidget(widget)
     select_segmentation(widget)
 
-    assert table.uns[USER_CLASS_COLORS_KEY] == ["#123456"]
+    assert table.uns[COLORS_KEY] == ["#123456"]
+    assert widget.class_list.row_for("CD8+").color == "#123456"
     assert widget.warning_status.isHidden()
     np.testing.assert_allclose(layer.colormap.map(1), np.asarray(to_rgba("#123456"), dtype=np.float32))
 
@@ -1063,14 +1106,8 @@ def test_widget_disables_retrain_button_for_unregistered_feature_matrix_metadata
     sdata_blobs: SpatialData,
 ) -> None:
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     table.uns.pop(_FEATURE_MATRICES_KEY, None)
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -1087,8 +1124,7 @@ def test_widget_disables_retrain_button_for_unregistered_feature_matrix_metadata
 
     widget.auto_train_checkbox.setChecked(True)
     layer.selected_label = 5
-    widget.class_spinbox.setValue(2)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert widget._classifier_controller.is_training is False
     assert CLASSIFIER_CONFIG_KEY not in table.uns
@@ -1101,14 +1137,8 @@ def test_widget_register_feature_matrix_button_registers_metadata_and_recovers_t
     backed_sdata_blobs: SpatialData,
 ) -> None:
     table = backed_sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     table.uns.pop(_FEATURE_MATRICES_KEY, None)
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -1415,12 +1445,7 @@ def test_widget_shows_classifier_preparation_hidden_write_notice_for_table_wide_
 ) -> None:
     table = sdata_blobs_multi_region["table_multi"]
     _set_feature_metadata(sdata_blobs_multi_region, table_name="table_multi")
-    region_values = table.obs["region"].astype("string")
-    instance_values = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    class_values = np.full(table.n_obs, pd.NA, dtype=object)
-    class_values[(region_values == "blobs_labels").to_numpy() & np.isin(instance_values, [1, 2])] = 1
-    class_values[(region_values == "blobs_labels").to_numpy() & np.isin(instance_values, [24, 25])] = 2
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(class_values, categories=[1, 2])
+    _annotate_two_classes(table)
     layer = make_blobs_labels_layer(sdata_blobs_multi_region)
     viewer = DummyViewer(layers=[layer])
 
@@ -1429,6 +1454,7 @@ def test_widget_shows_classifier_preparation_hidden_write_notice_for_table_wide_
     select_segmentation(widget)
     assert "table_multi" in widget.table_input.choices()
     choose(widget.table_input, "table_multi")
+    choose(widget.annotation_column_input, COLUMN)
 
     widget.prediction_scope_combo.setCurrentIndex(widget.prediction_scope_combo.findData("all"))
 
@@ -1462,14 +1488,8 @@ def test_widget_omits_hidden_write_line_for_effectively_selected_prediction_scop
 def test_widget_shows_eligible_classifier_preparation_summary(qtbot, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
     _set_feature_metadata(sdata_blobs)
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -1489,11 +1509,7 @@ def test_widget_shows_eligible_classifier_preparation_summary(qtbot, sdata_blobs
 
 def test_widget_disables_retrain_button_when_preparation_is_not_trainable(qtbot, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [1 if int(instance_id) in {1, 2} else pd.NA for instance_id in instance_ids],
-        categories=[1],
-    )
+    _annotate(table, {1: "CD8+", 2: "CD8+"})
     _set_feature_metadata(sdata_blobs)
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -1550,30 +1566,23 @@ def test_widget_refreshes_feature_matrix_selector_when_first_key_is_written(qtbo
 def test_widget_invalidates_classifier_when_selected_feature_matrix_is_overwritten(
     qtbot, sdata_blobs: SpatialData
 ) -> None:
+    table = sdata_blobs["table"]
+    _annotate_two_classes(table)
+    _set_feature_metadata(sdata_blobs)
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
     app_state = get_or_create_app_state(viewer)
     widget = ObjectClassificationWidget(viewer)
     qtbot.addWidget(widget)
     select_segmentation(widget)
-    table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
-    _set_feature_metadata(sdata_blobs)
     worker = _DeferredWorker(
         classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-23T09:00:00+00:00",
             predicted_positions=np.array([0, 1], dtype=np.int64),
-            predicted_classes=np.array([1, 2], dtype=np.int64),
+            predicted_classes=np.array(["CD8+", "other"], dtype=object),
             predicted_confidences=np.array([0.9, 0.8], dtype=np.float64),
             n_training_labels=2,
-            class_labels_seen=(1, 2),
+            class_labels_seen=("CD8+", "other"),
         )
     )
 
@@ -1670,7 +1679,7 @@ def test_widget_ignores_feature_matrix_writes_for_other_sdata(
 
 
 @pytest.mark.parametrize("auto_train_enabled", [False, True])
-def test_widget_consumes_spatial_query_user_class_event_without_republishing(
+def test_widget_consumes_spatial_query_annotation_event_without_republishing(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -1684,11 +1693,8 @@ def test_widget_consumes_spatial_query_user_class_event_without_republishing(
     select_segmentation(widget)
 
     table = sdata_blobs.tables["table"]
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [1, 2, *([pd.NA] * (table.n_obs - 2))],
-        categories=[1, 2],
-    )
-    table.uns.pop(USER_CLASS_COLORS_KEY, None)
+    _annotate(table, {1: "CD8+", 24: "NK"}, classes=["CD8+", "other", "NK"])
+    table.uns.pop(COLORS_KEY, None)
 
     mark_dirty_reasons: list[str | None] = []
     schedule_calls: list[str] = []
@@ -1718,7 +1724,10 @@ def test_widget_consumes_spatial_query_user_class_event_without_republishing(
     assert full_styling_calls == ["refresh"]
     assert mark_dirty_reasons == ["the annotations changed"]
     assert schedule_calls == (["schedule"] if auto_train_enabled else [])
-    assert USER_CLASS_COLORS_KEY not in table.uns
+    # A class added in Spatial Query is in the list too.
+    assert widget.class_list.class_names == ("CD8+", "other", "NK")
+    assert [row.count_label.text() for row in widget.class_list.rows] == ["1", "0", "1"]
+    assert COLORS_KEY not in table.uns
     assert emitted_events == [event]
     assert app_state.is_table_dirty(sdata_blobs, "table")
 
@@ -1751,7 +1760,7 @@ def test_widget_ignores_unrelated_spatial_query_annotation_events(
 
     event_sdata = sdata_blobs_multi_region if event_kind == "other_sdata" else sdata_blobs
     table_name = "other_table" if event_kind == "other_table" else "table"
-    paths = frozenset({TableComponentPath("uns", (USER_CLASS_COLORS_KEY,))}) if event_kind == "other_path" else None
+    paths = frozenset({TableComponentPath("uns", (COLORS_KEY,))}) if event_kind == "other_path" else None
     widget._on_table_state_changed(
         _spatial_query_annotation_event(
             event_sdata,
@@ -1764,7 +1773,7 @@ def test_widget_ignores_unrelated_spatial_query_annotation_events(
     assert rebind_calls == []
 
 
-def test_widget_rejects_invalid_spatial_query_user_class_state_without_retraining(
+def test_widget_drops_a_column_that_became_invalid_without_retraining(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -1777,10 +1786,7 @@ def test_widget_rejects_invalid_spatial_query_user_class_state_without_retrainin
     select_segmentation(widget)
 
     table = sdata_blobs.tables["table"]
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        np.zeros(table.n_obs, dtype=np.int64),
-        categories=[0],
-    )
+    table.obs[COLUMN] = pd.Categorical([1] * table.n_obs)
     mark_dirty_reasons: list[str | None] = []
     schedule_calls: list[str] = []
     monkeypatch.setattr(
@@ -1797,13 +1803,14 @@ def test_widget_rejects_invalid_spatial_query_user_class_state_without_retrainin
 
     app_state.record_table_mutation(_spatial_query_annotation_event(sdata_blobs))
 
-    assert widget._table_binding_error is not None
+    assert widget.selected_annotation_column is None
+    assert COLUMN not in widget.annotation_column_input.choices()
     assert widget._annotation_controller.labels_layer is layer
-    assert widget._classifier_controller._selected_table_name is None
-    assert isinstance(layer.colormap, DirectLabelColormap)
+    assert widget._classifier_controller.annotation_column is None
     np.testing.assert_allclose(layer.colormap.map(0), np.zeros(4, dtype=np.float32))
     np.testing.assert_allclose(layer.colormap.map(5), np.asarray(to_rgba(DEFAULT_NEUTRAL_COLOR), dtype=np.float32))
-    assert "Table Binding Invalid" in widget.selection_status.text()
+    assert "Choose a Column" in widget.selection_status.text()
+    assert 'Left out: "cell_type", whose classes are numbers.' in unescape(widget.selection_status.text())
     assert mark_dirty_reasons == []
     assert schedule_calls == []
 
@@ -2026,14 +2033,16 @@ def test_widget_auto_selects_new_feature_matrix_table_when_no_table_was_availabl
     assert widget.selected_table_name == "new_table"
     assert widget.selected_feature_key == "features_new"
     assert widget.persistence_controls.controller.has_unsynced_table_changes is True
-    assert mark_dirty_reasons == ["the annotation table changed"]
+    # The new table has annotations, but the user has not chosen them yet.
+    assert widget.selected_annotation_column is None
+    assert mark_dirty_reasons == []
 
 
 def test_widget_does_not_report_a_model_for_a_table_created_by_feature_extraction(
     qtbot,
     sdata_blobs: SpatialData,
 ) -> None:
-    """A table that Feature Extraction creates has no model yet, so the classifier is stale, not up to date."""
+    """A table that Feature Extraction creates has no model yet, so the classifier is neither stale nor up to date."""
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
     app_state = get_or_create_app_state(viewer)
@@ -2059,10 +2068,8 @@ def test_widget_does_not_report_a_model_for_a_table_created_by_feature_extractio
     )
 
     assert widget.selected_table_name == "new_table"
-    assert widget._classifier_controller.is_dirty is True
-    assert widget._classifier_controller.status_message == (
-        "Classifier: model is stale because the annotation table changed"
-    )
+    assert widget._classifier_controller.is_dirty is False
+    assert widget._classifier_controller.status_message == "Classifier: choose an annotation column."
 
 
 def test_widget_updates_color_by_mode_when_selection_changes(qtbot, sdata_blobs: SpatialData) -> None:
@@ -2089,8 +2096,9 @@ def test_widget_tracks_picked_instance_id_from_labels_layer(qtbot, sdata_blobs: 
 
     assert widget.selected_instance_id == 5
     assert widget.apply_class_button.isEnabled()
+    assert widget.picked_object_value.full_text() == "5 · no class"
     assert "Current instance_id: 5." in widget.selection_status.text()
-    assert "Current class: unlabeled." in widget.selection_status.text()
+    assert "Current class: none." in widget.selection_status.text()
 
 
 def test_widget_accepts_first_pick_when_instance_id_is_one(qtbot, sdata_blobs: SpatialData) -> None:
@@ -2138,14 +2146,13 @@ def test_widget_picks_multiscale_labels_layers_without_napari_pick_mode(qtbot, s
     assert widget.selected_instance_id == 5
     assert widget.apply_class_button.isEnabled()
 
-    widget.class_spinbox.setValue(7)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
 
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [7]
-    assert "Assigned class 7" in widget.annotation_feedback.text()
+    assert table.obs.loc[mask, COLUMN].tolist() == ["other"]
+    assert 'Assigned class "other"' in unescape(widget.annotation_feedback.text())
 
 
 def test_widget_auto_loads_selected_segmentation_when_it_is_not_yet_loaded(qtbot, sdata_blobs: SpatialData) -> None:
@@ -2244,7 +2251,7 @@ def test_widget_handles_tables_without_obsm_entries(qtbot, sdata_blobs: SpatialD
     assert 'does not contain any feature matrices in ".obsm"' in widget.warning_status.text()
 
 
-def test_widget_applies_user_class_to_picked_instance(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_assigns_the_active_class_to_the_picked_object(qtbot, sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2255,63 +2262,31 @@ def test_widget_applies_user_class_to_picked_instance(qtbot, sdata_blobs: Spatia
     widget.app_state.table_state_changed.connect(emitted_events.append)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
 
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
 
-    assert USER_CLASS_COLUMN in table.obs
-    assert isinstance(table.obs[USER_CLASS_COLUMN].dtype, pd.CategoricalDtype)
-    assert list(table.obs[USER_CLASS_COLUMN].cat.categories) == [3]
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [3]
-    assert pd.isna(table.obs.loc[table.obs["instance_id"] == 6, USER_CLASS_COLUMN].iloc[0])
-    assert table.uns[USER_CLASS_COLORS_KEY] == default_categorical_colors(1)
+    assert isinstance(table.obs[COLUMN].dtype, pd.CategoricalDtype)
+    assert list(table.obs[COLUMN].cat.categories) == CLASSES
+    assert table.obs.loc[mask, COLUMN].tolist() == ["CD8+"]
+    assert pd.isna(table.obs.loc[table.obs["instance_id"] == 6, COLUMN].iloc[0])
+    assert table.uns[COLORS_KEY] == default_categorical_colors(2)
     assert "adata" not in layer.metadata
-    assert "Current class: 3." in widget.selection_status.text()
-    assert "Assigned class 3" in widget.annotation_feedback.text()
+    assert widget.picked_object_value.full_text() == "5 · CD8+"
+    assert widget.class_list.row_for("CD8+").count_label.text() == "1"
+    assert 'Current class: "CD8+".' in unescape(widget.selection_status.text())
+    assert 'Assigned class "CD8+"' in unescape(widget.annotation_feedback.text())
     assert len(emitted_events) == 1
     event = emitted_events[0]
     assert isinstance(event, TableStateChangedEvent)
-    assert event.paths == frozenset(
-        {
-            TableComponentPath("obs", (USER_CLASS_COLUMN,)),
-            TableComponentPath("uns", (USER_CLASS_COLORS_KEY,)),
-        }
-    )
+    # The class was there already, with its color.
+    assert event.paths == frozenset({TableComponentPath("obs", (COLUMN,))})
     assert event.regions == ("blobs_labels",)
-    assert event.change_kind == "created"
-
-
-def test_widget_emits_updated_table_event_when_user_class_is_already_color_source(
-    qtbot,
-    sdata_blobs: SpatialData,
-) -> None:
-    table = sdata_blobs["table"]
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=[])
-    layer = make_blobs_labels_layer(sdata_blobs)
-    viewer = DummyViewer(layers=[layer])
-
-    widget = ObjectClassificationWidget(viewer)
-    qtbot.addWidget(widget)
-    select_segmentation(widget)
-    emitted_events: list[object] = []
-    widget.app_state.table_state_changed.connect(emitted_events.append)
-
-    layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
-
-    mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
-
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [3]
-    assert len(emitted_events) == 1
-    event = emitted_events[0]
-    assert isinstance(event, TableStateChangedEvent)
     assert event.change_kind == "updated"
 
 
-def test_widget_apply_shortcut_applies_user_class_to_picked_instance(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_assign_shortcut_assigns_the_active_class_to_the_picked_object(qtbot, sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2320,8 +2295,9 @@ def test_widget_apply_shortcut_applies_user_class_to_picked_instance(qtbot, sdat
     select_segmentation(widget)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
+    widget.class_list.activate_number(2)
 
+    assert 'Give the picked object the class "other".' in _tooltip_text(widget.apply_class_button)
     assert "Shortcut: A." in widget.apply_class_button.toolTip()
     assert widget._annotation_shortcuts[0].key().toString() == "A"
 
@@ -2330,8 +2306,8 @@ def test_widget_apply_shortcut_applies_user_class_to_picked_instance(qtbot, sdat
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
 
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [4]
-    assert "Assigned class 4" in widget.annotation_feedback.text()
+    assert table.obs.loc[mask, COLUMN].tolist() == ["other"]
+    assert 'Assigned class "other"' in unescape(widget.annotation_feedback.text())
 
 
 def test_widget_uses_table_instance_key_name_in_status_and_annotation_feedback(qtbot, sdata_blobs: SpatialData) -> None:
@@ -2345,14 +2321,13 @@ def test_widget_uses_table_instance_key_name_in_status_and_annotation_feedback(q
     select_segmentation(widget)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
 
     assert "Current cell_id: 5." in widget.selection_status.text()
-    assert "Assigned class 3 to cell_id 5." in widget.annotation_feedback.text()
+    assert 'Assigned class "CD8+" to cell_id 5.' in unescape(widget.annotation_feedback.text())
 
 
-def test_widget_can_clear_user_class_for_picked_instance(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_can_clear_the_class_of_the_picked_object(qtbot, sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2361,22 +2336,21 @@ def test_widget_can_clear_user_class_for_picked_instance(qtbot, sdata_blobs: Spa
     select_segmentation(widget)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(2)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
     widget.clear_class_button.click()
 
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
 
-    assert isinstance(table.obs[USER_CLASS_COLUMN].dtype, pd.CategoricalDtype)
-    assert list(table.obs[USER_CLASS_COLUMN].cat.categories) == [2]
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].isna().all()
-    assert table.uns[USER_CLASS_COLORS_KEY] == default_categorical_colors(1)
-    assert "Current class: unlabeled." in widget.selection_status.text()
-    assert "Cleared the user class" in widget.annotation_feedback.text()
+    assert isinstance(table.obs[COLUMN].dtype, pd.CategoricalDtype)
+    assert list(table.obs[COLUMN].cat.categories) == CLASSES
+    assert table.obs.loc[mask, COLUMN].isna().all()
+    assert table.uns[COLORS_KEY] == default_categorical_colors(2)
+    assert "Current class: none." in widget.selection_status.text()
+    assert "Cleared the class of instance_id 5." in widget.annotation_feedback.text()
 
 
-def test_widget_clear_shortcut_clears_user_class_for_picked_instance(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_clear_shortcut_clears_the_class_of_the_picked_object(qtbot, sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2385,8 +2359,7 @@ def test_widget_clear_shortcut_clears_user_class_for_picked_instance(qtbot, sdat
     select_segmentation(widget)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(2)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert "Shortcut: R." in widget.clear_class_button.toolTip()
     assert widget._annotation_shortcuts[1].key().toString() == "R"
@@ -2396,8 +2369,8 @@ def test_widget_clear_shortcut_clears_user_class_for_picked_instance(qtbot, sdat
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
 
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].isna().all()
-    assert "Cleared the user class" in widget.annotation_feedback.text()
+    assert table.obs.loc[mask, COLUMN].isna().all()
+    assert "Cleared the class of instance_id 5." in widget.annotation_feedback.text()
 
 
 def test_widget_warns_when_selected_label_is_missing_from_annotation_table(
@@ -2407,6 +2380,8 @@ def test_widget_warns_when_selected_label_is_missing_from_annotation_table(
     table = sdata_blobs["table"]
     keep_mask = ~((table.obs["region"] == "blobs_labels") & (table.obs["cell_id"] == 5))
     table._inplace_subset_obs(keep_mask.to_numpy())
+    # AnnData drops the classes no object has when it takes a subset.
+    _annotate(table, {})
 
     warnings: list[str] = []
 
@@ -2430,16 +2405,16 @@ def test_widget_warns_when_selected_label_is_missing_from_annotation_table(
 
     assert not widget.apply_class_button.isEnabled()
     assert "Selected cell_id 5 is not present in annotation table" in widget.selection_status.text()
-    assert "cannot receive a user class" in widget.selection_status.text()
+    assert "cannot get a class" in widget.selection_status.text()
     assert "It is not shown in the viewer." in widget.selection_status.text()
+    assert widget.picked_object_value.full_text() == "5 · not in the table"
 
-    widget.class_spinbox.setValue(3)
     widget._apply_current_class()
 
     assert "Selected cell_id 5 is not present in annotation table" in widget.annotation_feedback.text()
     assert "It is not shown in the viewer." in widget.annotation_feedback.text()
     assert STATUS_CARD_PALETTE["warning"]["text"] in widget.annotation_feedback.styleSheet()
-    assert USER_CLASS_COLUMN not in table.obs
+    assert table.obs[COLUMN].isna().all()
     assert warnings == [widget._annotation_controller.missing_table_row_message]
     assert warnings[0] in widget.annotation_feedback.text()
 
@@ -2447,20 +2422,21 @@ def test_widget_warns_when_selected_label_is_missing_from_annotation_table(
 def test_widget_cleared_annotation_stays_neutral_while_labels_missing_from_table_stay_hidden(
     qtbot, sdata_blobs: SpatialData
 ) -> None:
-    """Removing a class must not hide the object.
+    """Clearing the class of an object must not hide it.
 
-    The table covers every blobs instance except `5`. After adding and then
-    removing a class on `6`, its row stays with an empty `user_class`, so it
-    returns to the neutral unlabeled color, not the transparent color used for
-    instances without a table row. Instance `5` stays transparent throughout.
+    The table covers every blobs instance except `5`. After giving `6` a class
+    and clearing it again, its row stays, without a class, so it returns to
+    the neutral unlabeled color, not the transparent color used for instances
+    without a table row. Instance `5` stays transparent throughout.
 
-    This checks the resulting colors only; that Remove uses the single-object
-    update is pinned in
-    `test_widget_user_class_annotation_uses_sparse_refresh_for_compact_user_class`.
+    This checks the resulting colors only; that Clear uses the single-object
+    update is pinned in `test_widget_annotation_uses_sparse_refresh`.
     """
     table = sdata_blobs["table"]
     keep_mask = ~((table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5))
     table._inplace_subset_obs(keep_mask.to_numpy())
+    # AnnData drops the classes no object has when it takes a subset.
+    _annotate(table, {})
     neutral_rgba = np.asarray(to_rgba(DEFAULT_NEUTRAL_COLOR), dtype=np.float32)
 
     layer = make_blobs_labels_layer(sdata_blobs)
@@ -2470,20 +2446,19 @@ def test_widget_cleared_annotation_stays_neutral_while_labels_missing_from_table
     select_segmentation(widget)
 
     layer.selected_label = 6
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert layer.colormap.map(6)[3] > 0
     assert not np.allclose(layer.colormap.map(6), neutral_rgba)
 
     widget.clear_class_button.click()
 
-    assert pd.isna(layer.features.set_index("index").loc[6, USER_CLASS_COLUMN])
+    assert pd.isna(layer.features.set_index("index").loc[6, COLUMN])
     np.testing.assert_allclose(layer.colormap.map(6), neutral_rgba)
     np.testing.assert_allclose(layer.colormap.map(5), np.zeros(4, dtype=np.float32))
 
 
-def test_widget_recolors_layer_from_user_class_annotations(qtbot, sdata_blobs: SpatialData) -> None:
+def test_widget_recolors_layer_from_annotations(qtbot, sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2492,8 +2467,7 @@ def test_widget_recolors_layer_from_user_class_annotations(qtbot, sdata_blobs: S
     select_segmentation(widget)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert np.allclose(layer.colormap.map(0), np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float32))
@@ -2502,12 +2476,12 @@ def test_widget_recolors_layer_from_user_class_annotations(qtbot, sdata_blobs: S
     assert layer.colormap.map(6)[3] > 0
     assert not np.allclose(layer.colormap.map(5), layer.colormap.map(6))
     assert "instance_id" in layer.features.columns
-    assert USER_CLASS_COLUMN in layer.features.columns
+    assert COLUMN in layer.features.columns
     assert layer.features.set_index("index").loc[5, "instance_id"] == 5
-    assert layer.features.set_index("index").loc[5, USER_CLASS_COLUMN] == 4
+    assert layer.features.set_index("index").loc[5, COLUMN] == "other"
 
 
-def test_widget_user_class_annotation_uses_sparse_refresh_for_compact_user_class(
+def test_widget_annotation_uses_sparse_refresh(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -2532,10 +2506,9 @@ def test_widget_user_class_annotation_uses_sparse_refresh_for_compact_user_class
     monkeypatch.setattr(widget._viewer_styling_controller, "refresh", record_full_refresh)
     monkeypatch.setattr(layer, "refresh", record_layer_refresh)
 
-    # Add (A): assigning a class updates one colormap entry, no full refresh.
+    # Assign (A): giving a class updates one colormap entry, no full refresh.
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert full_refresh_calls == []
     assert layer_refresh_calls == [{"extent": False}]
@@ -2543,9 +2516,9 @@ def test_widget_user_class_annotation_uses_sparse_refresh_for_compact_user_class
     assert layer.colormap is original_colormap
     assert len(layer.colormap.color_dict) <= 3
     assert layer.colormap.map(5)[3] > 0
-    assert layer.features.set_index("index").loc[5, USER_CLASS_COLUMN] == 4
+    assert layer.features.set_index("index").loc[5, COLUMN] == "other"
 
-    # Remove (R): clearing the class also stays on the single-object update.
+    # Clear (R): clearing the class also stays on the single-object update.
     layer_refresh_calls.clear()
     widget.clear_class_button.click()
 
@@ -2553,10 +2526,10 @@ def test_widget_user_class_annotation_uses_sparse_refresh_for_compact_user_class
     assert layer_refresh_calls == [{"extent": False}]
     assert layer.colormap is original_colormap
     np.testing.assert_allclose(layer.colormap.map(5), np.asarray(to_rgba(DEFAULT_NEUTRAL_COLOR), dtype=np.float32))
-    assert pd.isna(layer.features.set_index("index").loc[5, USER_CLASS_COLUMN])
+    assert pd.isna(layer.features.set_index("index").loc[5, COLUMN])
 
 
-def test_widget_user_class_annotation_falls_back_to_full_refresh_when_row_scoped_refresh_fails(
+def test_widget_annotation_falls_back_to_full_refresh_when_row_scoped_refresh_fails(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -2578,31 +2551,27 @@ def test_widget_user_class_annotation_falls_back_to_full_refresh_when_row_scoped
 
     monkeypatch.setattr(
         widget._viewer_styling_controller,
-        "refresh_user_class_colormap_and_feature",
+        "refresh_annotated_object",
         record_row_scoped_refresh,
     )
     monkeypatch.setattr(widget._viewer_styling_controller, "refresh", record_full_refresh)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert len(row_scoped_calls) == 1
     assert row_scoped_calls[0].instance_id == 5
-    assert row_scoped_calls[0].class_id == 4
+    assert row_scoped_calls[0].class_name == "other"
     assert full_refresh_calls == ["refresh"]
 
 
-def test_widget_user_class_annotation_updates_feature_only_in_prediction_color_modes(
+def test_widget_annotation_updates_feature_only_in_prediction_color_modes(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
 ) -> None:
     def run_annotation_in_color_mode(color_by: str) -> None:
-        table = sdata_blobs["table"]
-        if USER_CLASS_COLUMN in table.obs:
-            table.obs.pop(USER_CLASS_COLUMN)
-        table.uns.pop(USER_CLASS_COLORS_KEY, None)
+        _annotate(sdata_blobs["table"], {})
         layer = make_blobs_labels_layer(sdata_blobs)
         viewer = DummyViewer(layers=[layer])
         widget = ObjectClassificationWidget(viewer)
@@ -2626,27 +2595,26 @@ def test_widget_user_class_annotation_updates_feature_only_in_prediction_color_m
 
         monkeypatch.setattr(
             widget._viewer_styling_controller,
-            "refresh_user_class_colormap_and_feature",
+            "refresh_annotated_object",
             record_color_refresh,
         )
         monkeypatch.setattr(
-            widget._viewer_styling_controller, "refresh_user_class_feature_only", record_feature_refresh
+            widget._viewer_styling_controller, "refresh_annotated_object_features", record_feature_refresh
         )
         monkeypatch.setattr(widget._viewer_styling_controller, "refresh", record_full_refresh)
 
         layer.selected_label = 5
-        widget.class_spinbox.setValue(4)
-        widget.apply_class_button.click()
+        _assign_class(widget, "other")
 
         assert color_refresh_calls == []
-        assert [(call.instance_id, call.class_id) for call in feature_refresh_calls] == [(5, 4)]
+        assert [(call.instance_id, call.class_name) for call in feature_refresh_calls] == [(5, "other")]
         assert full_refresh_calls == []
 
     run_annotation_in_color_mode("predictions")
     run_annotation_in_color_mode("confidence")
 
 
-def test_widget_user_class_annotation_falls_back_to_full_refresh_when_prediction_feature_refresh_fails(
+def test_widget_annotation_falls_back_to_full_refresh_when_prediction_feature_refresh_fails(
     qtbot,
     monkeypatch,
     sdata_blobs: SpatialData,
@@ -2667,16 +2635,15 @@ def test_widget_user_class_annotation_falls_back_to_full_refresh_when_prediction
     def record_full_refresh() -> None:
         full_refresh_calls.append("refresh")
 
-    monkeypatch.setattr(widget._viewer_styling_controller, "refresh_user_class_feature_only", record_feature_refresh)
+    monkeypatch.setattr(widget._viewer_styling_controller, "refresh_annotated_object_features", record_feature_refresh)
     monkeypatch.setattr(widget._viewer_styling_controller, "refresh", record_full_refresh)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert len(feature_refresh_calls) == 1
     assert feature_refresh_calls[0].instance_id == 5
-    assert feature_refresh_calls[0].class_id == 4
+    assert feature_refresh_calls[0].class_name == "other"
     assert full_refresh_calls == ["refresh"]
 
 
@@ -2706,22 +2673,24 @@ def test_widget_auto_train_prediction_color_mode_keeps_immediate_refresh_feature
         return True
 
     monkeypatch.setattr(widget._classifier_controller, "schedule_retrain", record_schedule_retrain)
-    monkeypatch.setattr(widget._viewer_styling_controller, "refresh_user_class_feature_only", record_feature_refresh)
+    monkeypatch.setattr(widget._viewer_styling_controller, "refresh_annotated_object_features", record_feature_refresh)
     monkeypatch.setattr(widget._viewer_styling_controller, "refresh", lambda: full_refresh_calls.append("refresh"))
 
     widget.auto_train_checkbox.setChecked(True)
     layer.selected_label = 5
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert schedule_calls == ["schedule"]
-    assert [(call.instance_id, call.class_id) for call in feature_refresh_calls] == [(5, 4)]
+    assert [(call.instance_id, call.class_name) for call in feature_refresh_calls] == [(5, "other")]
     assert full_refresh_calls == []
 
 
-def test_widget_annotation_defers_classifier_controls_until_selection_status(qtbot, monkeypatch) -> None:
-    widget = ObjectClassificationWidget(DummyViewer())
+def test_widget_annotation_defers_classifier_controls_until_selection_status(
+    qtbot, monkeypatch, sdata_blobs: SpatialData
+) -> None:
+    widget = ObjectClassificationWidget(DummyViewer(layers=[make_blobs_labels_layer(sdata_blobs)]))
     qtbot.addWidget(widget)
+    select_segmentation(widget)
     calls: list[str] = []
 
     def record_selection_status() -> None:
@@ -2736,7 +2705,7 @@ def test_widget_annotation_defers_classifier_controls_until_selection_status(qtb
         )
         return True
 
-    monkeypatch.setattr(widget, "_refresh_after_user_class_annotation", lambda change: calls.append("visual_refresh"))
+    monkeypatch.setattr(widget, "_refresh_annotated_object", lambda change: calls.append("visual_refresh"))
     monkeypatch.setattr(widget, "_update_classifier_feedback", lambda: calls.append("feedback"))
     monkeypatch.setattr(widget, "_update_classifier_controls", lambda: calls.append("controls"))
     monkeypatch.setattr(widget, "_update_selection_status", record_selection_status)
@@ -2744,14 +2713,10 @@ def test_widget_annotation_defers_classifier_controls_until_selection_status(qtb
 
     widget._auto_train_enabled = True
     widget._on_annotation_changed(
-        annotation_module.UserClassAnnotationChange(
+        annotation_module.ObjectAnnotationChange(
             instance_id=5,
-            class_id=4,
-            state_change=UserClassStateChange(
-                user_class_changed=True,
-                palette_changed=False,
-            ),
-            user_class_was_available_as_color_source=True,
+            class_name="other",
+            state_change=AnnotationStateChange(annotation_changed=True, palette_changed=False),
         )
     )
 
@@ -2804,7 +2769,7 @@ def test_widget_auto_train_toggle_controls_annotation_retraining(
     monkeypatch.setattr(widget._classifier_controller, "mark_dirty", record_mark_dirty)
     monkeypatch.setattr(
         widget._viewer_styling_controller,
-        "refresh_user_class_colormap_and_feature",
+        "refresh_annotated_object",
         record_row_scoped_refresh,
     )
     monkeypatch.setattr(widget, "_refresh_layer_styling", lambda: refresh_calls.append("refresh"))
@@ -2820,24 +2785,22 @@ def test_widget_auto_train_toggle_controls_annotation_retraining(
     assert widget.persistence_controls.controller.has_unsynced_table_changes is False
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
 
     assert schedule_calls == []
     assert mark_dirty_reasons == ["the annotations changed"]
-    assert [(call.instance_id, call.class_id) for call in row_scoped_refresh_calls] == [(5, 3)]
+    assert [(call.instance_id, call.class_name) for call in row_scoped_refresh_calls] == [(5, "CD8+")]
     assert call_order == ["row_scoped_refresh", "mark_dirty"]
     assert refresh_calls == []
     assert widget.persistence_controls.controller.has_unsynced_table_changes is True
 
     widget.auto_train_checkbox.setChecked(True)
     layer.selected_label = 6
-    widget.class_spinbox.setValue(4)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     assert schedule_calls == ["schedule"]
     assert mark_dirty_reasons == ["the annotations changed", "the annotations changed"]
-    assert [(call.instance_id, call.class_id) for call in row_scoped_refresh_calls] == [(5, 3), (6, 4)]
+    assert [(call.instance_id, call.class_name) for call in row_scoped_refresh_calls] == [(5, "CD8+"), (6, "other")]
     assert call_order == [
         "row_scoped_refresh",
         "mark_dirty",
@@ -2883,8 +2846,7 @@ def test_widget_marks_persistence_dirty_on_annotation_change_and_clears_it_on_sy
     monkeypatch.setattr(widget._classifier_controller, "schedule_retrain", lambda *args, **kwargs: False)
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
     sync_tooltip = (
         unescape(widget.persistence_controls.write_button.toolTip()).replace("&#8203;", "").replace("\u200b", "")
     )
@@ -2911,7 +2873,7 @@ def test_widget_marks_persistence_dirty_on_annotation_change_and_clears_it_on_sy
     assert "Unsynced local in-memory table changes would be discarded." not in reload_tooltip
 
 
-def test_widget_syncs_user_class_to_backed_zarr(qtbot, backed_sdata_blobs: SpatialData) -> None:
+def test_widget_syncs_annotations_to_backed_zarr(qtbot, backed_sdata_blobs: SpatialData) -> None:
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
 
@@ -2921,8 +2883,7 @@ def test_widget_syncs_user_class_to_backed_zarr(qtbot, backed_sdata_blobs: Spati
     expected_table_path = Path(backed_sdata_blobs.path) / "tables" / "table"
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
     assert widget.persistence_controls.write_button.isEnabled()
     widget.persistence_controls.write_button.click()
 
@@ -2935,10 +2896,10 @@ def test_widget_syncs_user_class_to_backed_zarr(qtbot, backed_sdata_blobs: Spati
         widget,
         f'Wrote "table" annotations, predictions, and classifier metadata to "{expected_table_path}".',
     )
-    assert isinstance(reread["table"].obs[USER_CLASS_COLUMN].dtype, pd.CategoricalDtype)
-    assert list(reread["table"].obs[USER_CLASS_COLUMN].cat.categories) == [3]
-    assert reread["table"].obs.loc[mask, USER_CLASS_COLUMN].tolist() == [3]
-    assert list(reread["table"].uns[USER_CLASS_COLORS_KEY]) == default_categorical_colors(1)
+    assert isinstance(reread["table"].obs[COLUMN].dtype, pd.CategoricalDtype)
+    assert list(reread["table"].obs[COLUMN].cat.categories) == CLASSES
+    assert reread["table"].obs.loc[mask, COLUMN].tolist() == ["CD8+"]
+    assert list(reread["table"].uns[COLORS_KEY]) == default_categorical_colors(2)
 
 
 def test_widget_marks_persistence_dirty_after_classifier_writes_results(qtbot, backed_sdata_blobs: SpatialData) -> None:
@@ -2951,13 +2912,7 @@ def test_widget_marks_persistence_dirty_after_classifier_writes_results(qtbot, b
         ]
     )
     _set_feature_metadata(backed_sdata_blobs)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    _annotate_two_classes(table)
 
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -2999,13 +2954,8 @@ def test_widget_cancels_dirty_reload_when_user_chooses_cancel(
     monkeypatch.setattr(widget._classifier_controller, "schedule_retrain", lambda *args, **kwargs: False)
 
     table = backed_sdata_blobs["table"]
-    disk_obs = table.obs.copy()
-    disk_obs[USER_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=[])
-    _write_disk_table_state(backed_sdata_blobs, obs=disk_obs, obsm=dict(table.obsm), uns=dict(table.uns))
-
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
     monkeypatch.setattr(
         widget.persistence_controls,
         "_prompt_dirty_reload_decision",
@@ -3019,8 +2969,8 @@ def test_widget_cancels_dirty_reload_when_user_chooses_cancel(
     disk_mask = (reread["table"].obs["region"] == "blobs_labels") & (reread["table"].obs["instance_id"] == 5)
 
     assert widget.persistence_controls.controller.has_unsynced_table_changes is True
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [3]
-    assert reread["table"].obs.loc[disk_mask, USER_CLASS_COLUMN].isna().all()
+    assert table.obs.loc[mask, COLUMN].tolist() == ["CD8+"]
+    assert reread["table"].obs.loc[disk_mask, COLUMN].isna().all()
 
 
 def test_widget_dirty_reload_can_write_then_reload(qtbot, monkeypatch, backed_sdata_blobs: SpatialData) -> None:
@@ -3035,8 +2985,7 @@ def test_widget_dirty_reload_can_write_then_reload(qtbot, monkeypatch, backed_sd
     table = backed_sdata_blobs["table"]
 
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
     monkeypatch.setattr(
         widget.persistence_controls,
         "_prompt_dirty_reload_decision",
@@ -3050,8 +2999,8 @@ def test_widget_dirty_reload_can_write_then_reload(qtbot, monkeypatch, backed_sd
     disk_mask = (reread["table"].obs["region"] == "blobs_labels") & (reread["table"].obs["instance_id"] == 5)
 
     assert widget.persistence_controls.controller.has_unsynced_table_changes is False
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [3]
-    assert reread["table"].obs.loc[disk_mask, USER_CLASS_COLUMN].tolist() == [3]
+    assert table.obs.loc[mask, COLUMN].tolist() == ["CD8+"]
+    assert reread["table"].obs.loc[disk_mask, COLUMN].tolist() == ["CD8+"]
     _assert_persistence_success_feedback(
         widget,
         f'Wrote local table state and reloaded "table" table state from "{expected_table_path}".',
@@ -3068,13 +3017,8 @@ def test_widget_dirty_reload_can_discard_local_edits(qtbot, monkeypatch, backed_
 
     expected_table_path = Path(backed_sdata_blobs.path) / "tables" / "table"
     table = backed_sdata_blobs["table"]
-    disk_obs = table.obs.copy()
-    disk_obs[USER_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=[])
-    _write_disk_table_state(backed_sdata_blobs, obs=disk_obs, obsm=dict(table.obsm), uns=dict(table.uns))
-
     layer.selected_label = 5
-    widget.class_spinbox.setValue(3)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
     monkeypatch.setattr(
         widget.persistence_controls,
         "_prompt_dirty_reload_decision",
@@ -3088,8 +3032,8 @@ def test_widget_dirty_reload_can_discard_local_edits(qtbot, monkeypatch, backed_
     disk_mask = (reread["table"].obs["region"] == "blobs_labels") & (reread["table"].obs["instance_id"] == 5)
 
     assert widget.persistence_controls.controller.has_unsynced_table_changes is False
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].isna().all()
-    assert reread["table"].obs.loc[disk_mask, USER_CLASS_COLUMN].isna().all()
+    assert table.obs.loc[mask, COLUMN].isna().all()
+    assert reread["table"].obs.loc[disk_mask, COLUMN].isna().all()
     _assert_persistence_success_feedback(widget, f'Reloaded "table" table state from "{expected_table_path}".')
 
 
@@ -3104,9 +3048,9 @@ def test_widget_reloads_table_state_from_backed_zarr(qtbot, backed_sdata_blobs: 
     table = backed_sdata_blobs["table"]
 
     obs = table.obs.copy()
-    obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [pd.NA] * (table.n_obs - 1) + [7],
-        categories=[7],
+    obs[COLUMN] = pd.Categorical(
+        [pd.NA] * (table.n_obs - 1) + ["NK"],
+        categories=["NK", "other"],
     )
     obsm = dict(table.obsm)
     obsm["disk_features"] = np.arange(table.n_obs, dtype=np.float64).reshape(table.n_obs, 1)
@@ -3121,13 +3065,17 @@ def test_widget_reloads_table_state_from_backed_zarr(qtbot, backed_sdata_blobs: 
     )
 
     _assert_persistence_success_feedback(widget, f'Reloaded "table" table state from "{expected_table_path}".')
-    assert isinstance(table.obs[USER_CLASS_COLUMN].dtype, pd.CategoricalDtype)
-    assert list(table.obs[USER_CLASS_COLUMN].cat.categories) == [7]
-    assert table.obs.loc[mask, USER_CLASS_COLUMN].tolist() == [7]
+    assert isinstance(table.obs[COLUMN].dtype, pd.CategoricalDtype)
+    assert list(table.obs[COLUMN].cat.categories) == ["NK", "other"]
+    assert table.obs.loc[mask, COLUMN].tolist() == ["NK"]
+    # The chosen column stays, with the classes it has on disk.
+    assert widget.selected_annotation_column == COLUMN
+    assert widget.class_list.class_names == ("NK", "other")
+    assert [row.count_label.text() for row in widget.class_list.rows] == ["1", "0"]
     assert "disk_features" in table.obsm
     assert widget.feature_matrix_input.choices() == ("disk_features", "features_1", "features_2")
     assert widget.selected_feature_key == "features_1"
-    assert "Current class: 7." in widget.selection_status.text()
+    assert 'Current class: "NK".' in unescape(widget.selection_status.text())
 
 
 def test_spatial_query_reload_prepares_object_classification_for_shared_table(
@@ -3212,13 +3160,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
         ]
     )
     _set_feature_metadata(backed_sdata_blobs)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    _annotate_two_classes(table)
 
     layer = make_blobs_labels_layer(backed_sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3231,7 +3173,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
         result = classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-13T09:00:00+00:00",
             predicted_positions=job.prediction_scope.table_row_positions,
-            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
+            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, "CD8+", dtype=object),
             predicted_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
             n_training_labels=job.summary.labeled_count,
             class_labels_seen=job.summary.class_labels,
@@ -3250,7 +3192,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
 
     expected_table_path = Path(backed_sdata_blobs.path) / "tables" / "table"
     obs = table.obs.copy()
-    obs[PRED_CLASS_COLUMN] = pd.Categorical(np.full(table.n_obs, 7, dtype=np.int64), categories=[7])
+    obs[PRED_CLASS_COLUMN] = pd.Categorical(["other"] * table.n_obs, categories=CLASSES)
     obs[PRED_CONFIDENCE_COLUMN] = pd.Series(np.full(table.n_obs, 0.77), index=obs.index, dtype="float64")
     obsm = dict(table.obsm)
     uns = dict(table.uns)
@@ -3259,7 +3201,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
             "source": "widget",
             "pred_class_column": PRED_CLASS_COLUMN,
             "pred_confidence_column": PRED_CONFIDENCE_COLUMN,
-            "annotation_column": USER_CLASS_COLUMN,
+            "annotation_column": COLUMN,
             "feature_key": "features_1",
             "prediction_regions": ["blobs_labels"],
             "prediction_timestamp": "2026-04-13T09:00:00+00:00",
@@ -3275,7 +3217,7 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
                 "n_features": 2,
                 "training_timestamp": "2026-04-13T09:00:00+00:00",
                 "n_training_labels": 4,
-                "class_labels_seen": [1, 2],
+                "class_labels_seen": CLASSES,
             },
         }
     }
@@ -3287,14 +3229,14 @@ def test_widget_reload_freezes_classifier_worker_and_ignores_late_results(
     assert widget._classifier_controller.is_training is False
     assert widget._classifier_controller.is_dirty is False
     _assert_persistence_success_feedback(widget, f'Reloaded "table" table state from "{expected_table_path}".')
-    assert table.obs[PRED_CLASS_COLUMN].eq(7).all()
+    assert table.obs[PRED_CLASS_COLUMN].eq("other").all()
     assert table.obs[PRED_CONFIDENCE_COLUMN].eq(0.77).all()
     assert "Loaded predictions for" in widget.classifier_feedback.text()
     assert len(workers) == 1
 
     workers[0].emit_returned()
 
-    assert table.obs[PRED_CLASS_COLUMN].eq(7).all()
+    assert table.obs[PRED_CLASS_COLUMN].eq("other").all()
     assert table.obs[PRED_CONFIDENCE_COLUMN].eq(0.77).all()
     assert "Loaded predictions for" in widget.classifier_feedback.text()
 
@@ -3309,13 +3251,7 @@ def test_widget_retrain_button_recovers_after_worker_finishes(qtbot, monkeypatch
         ]
     )
     _set_feature_metadata(sdata_blobs)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    _annotate_two_classes(table)
 
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3329,7 +3265,7 @@ def test_widget_retrain_button_recovers_after_worker_finishes(qtbot, monkeypatch
         result = classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-04-13T09:00:00+00:00",
             predicted_positions=job.prediction_scope.table_row_positions,
-            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, 1, dtype=np.int64),
+            predicted_classes=np.full(job.prediction_scope.table_row_positions.shape, "CD8+", dtype=object),
             predicted_confidences=np.full(job.prediction_scope.table_row_positions.shape, 0.91, dtype=np.float64),
             n_training_labels=job.summary.labeled_count,
             class_labels_seen=job.summary.class_labels,
@@ -3436,12 +3372,10 @@ def test_widget_retrains_classifier_after_annotation_changes(qtbot, sdata_blobs:
     widget.auto_train_checkbox.setChecked(True)
 
     layer.selected_label = 1
-    widget.class_spinbox.setValue(1)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
 
     layer.selected_label = 24
-    widget.class_spinbox.setValue(2)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     qtbot.waitUntil(
         lambda: PRED_CLASS_COLUMN in table.obs and table.obs[PRED_CLASS_COLUMN].notna().any(),
@@ -3459,10 +3393,10 @@ def test_widget_retrains_classifier_after_annotation_changes(qtbot, sdata_blobs:
 
     pred_class = table.obs.set_index("instance_id")[PRED_CLASS_COLUMN]
     assert isinstance(table.obs[PRED_CLASS_COLUMN].dtype, pd.CategoricalDtype)
-    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == [1, 2]
-    assert table.uns[PRED_CLASS_COLORS_KEY] == default_class_colors([1, 2])
-    assert pred_class.loc[1] == 1
-    assert pred_class.loc[24] == 2
+    assert list(table.obs[PRED_CLASS_COLUMN].cat.categories) == CLASSES
+    assert table.uns[PRED_CLASS_COLORS_KEY] == default_categorical_colors(2)
+    assert pred_class.loc[1] == "CD8+"
+    assert pred_class.loc[24] == "other"
     assert "adata" not in layer.metadata
     assert "model is up to date" in widget.classifier_feedback.text()
     assert table.uns[CLASSIFIER_CONFIG_KEY][PRED_CLASS_COLUMN]["model_provenance"] is not None
@@ -3494,12 +3428,10 @@ def test_widget_colors_predictions_using_pred_class_palette_in_pred_class_mode(q
     widget.auto_train_checkbox.setChecked(True)
 
     layer.selected_label = 1
-    widget.class_spinbox.setValue(1)
-    widget.apply_class_button.click()
+    _assign_class(widget, "CD8+")
 
     layer.selected_label = 24
-    widget.class_spinbox.setValue(2)
-    widget.apply_class_button.click()
+    _assign_class(widget, "other")
 
     qtbot.waitUntil(
         lambda: PRED_CLASS_COLUMN in table.obs and table.obs[PRED_CLASS_COLUMN].notna().any(),
@@ -3514,24 +3446,22 @@ def test_widget_colors_predictions_using_pred_class_palette_in_pred_class_mode(q
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert np.allclose(layer.colormap.map(1), layer.colormap.map(5))
     assert np.allclose(layer.colormap.map(24), layer.colormap.map(26))
-    assert table.uns[PRED_CLASS_COLORS_KEY] == default_class_colors([1, 2])
-    assert np.allclose(layer.colormap.map(1), np.asarray(to_rgba(default_class_colors([1])[0]), dtype=np.float32))
-    assert np.allclose(layer.colormap.map(24), np.asarray(to_rgba(default_class_colors([2])[0]), dtype=np.float32))
+    colors = default_categorical_colors(2)
+    assert table.uns[PRED_CLASS_COLORS_KEY] == colors
+    assert np.allclose(layer.colormap.map(1), np.asarray(to_rgba(colors[0]), dtype=np.float32))
+    assert np.allclose(layer.colormap.map(24), np.asarray(to_rgba(colors[1]), dtype=np.float32))
     assert PRED_CLASS_COLUMN in layer.features.columns
 
 
 def test_widget_colors_confidence_continuously_in_pred_confidence_mode(qtbot, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
-    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(
-        np.ones(table.n_obs, dtype=np.int64),
-        categories=[1],
-    )
+    table.obs[PRED_CLASS_COLUMN] = pd.Categorical(["CD8+"] * table.n_obs, categories=CLASSES)
     table.obs[PRED_CONFIDENCE_COLUMN] = pd.Series(
         np.linspace(0.0, 1.0, table.n_obs),
         index=table.obs.index,
         dtype="float64",
     )
-    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": USER_CLASS_COLUMN}}
+    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": COLUMN}}
 
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3549,12 +3479,11 @@ def test_widget_colors_confidence_continuously_in_pred_confidence_mode(qtbot, sd
 def test_widget_exposes_label_metadata_in_napari_status_bar(qtbot, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
     mask = (table.obs["region"] == "blobs_labels") & (table.obs["instance_id"] == 5)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=[4])
-    table.obs[PRED_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=[2])
-    table.obs.loc[mask, USER_CLASS_COLUMN] = 4
-    table.obs.loc[mask, PRED_CLASS_COLUMN] = 2
+    _annotate(table, {5: "CD8+"})
+    table.obs[PRED_CLASS_COLUMN] = pd.Categorical([pd.NA] * table.n_obs, categories=CLASSES)
+    table.obs.loc[mask, PRED_CLASS_COLUMN] = "other"
     table.obs.loc[mask, PRED_CONFIDENCE_COLUMN] = 0.95
-    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": USER_CLASS_COLUMN}}
+    table.uns[CLASSIFIER_CONFIG_KEY] = {PRED_CLASS_COLUMN: {"annotation_column": COLUMN}}
 
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3566,21 +3495,15 @@ def test_widget_exposes_label_metadata_in_napari_status_bar(qtbot, sdata_blobs: 
     status = layer.get_status(position=coords, view_direction=np.array([1.0, 0.0]), dims_displayed=[0, 1])
 
     assert "instance_id: 5" in status["value"]
-    assert "user_class: 4" in status["value"]
-    assert "user_class_pred: 2" in status["value"]
-    assert "user_class_pred_confidence: 0.95" in status["value"]
+    assert "cell_type: CD8+" in status["value"]
+    assert "cell_type_pred: other" in status["value"]
+    assert "cell_type_pred_confidence: 0.95" in status["value"]
 
 
 def test_widget_retrain_button_triggers_manual_retraining(qtbot, monkeypatch, sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     _set_feature_metadata(sdata_blobs)
     layer = make_blobs_labels_layer(sdata_blobs)
     viewer = DummyViewer(layers=[layer])
@@ -3611,14 +3534,8 @@ def test_widget_exports_classifier_with_mocked_save_dialog(
     sdata_blobs: SpatialData,
 ) -> None:
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     _set_feature_metadata(sdata_blobs)
 
     layer = make_blobs_labels_layer(sdata_blobs)
@@ -3660,14 +3577,8 @@ def test_widget_reports_a_failed_classifier_export(
 ) -> None:
     """Every export failure is shown in the widget, also a failed file write."""
     table = sdata_blobs["table"]
-    instance_ids = table.obs["instance_id"].to_numpy(dtype=np.int64)
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
-            for instance_id in instance_ids
-        ],
-        categories=[1, 2],
-    )
+    table.obs["instance_id"].to_numpy(dtype=np.int64)
+    _annotate_two_classes(table)
     _set_feature_metadata(sdata_blobs)
 
     layer = make_blobs_labels_layer(sdata_blobs)

@@ -2141,7 +2141,9 @@ def test_classifier_controller_bind_is_passive_until_marked_dirty(qtbot, monkeyp
     assert PRED_CONFIDENCE_COLUMN not in table.obs
     assert PRED_CLASS_COLORS_KEY not in table.uns
     assert controller.is_dirty is False
-    assert controller.status_message == "Classifier: model is up to date."
+    assert controller.status_message == (
+        'Classifier: no trained model for "user_class". Click Train classifier to train one.'
+    )
     assert call_log == []
     assert table_state_changes == []
     assert prediction_state_changes == []
@@ -2158,6 +2160,58 @@ def test_classifier_controller_bind_is_passive_until_marked_dirty(qtbot, monkeyp
     assert table_state_changes[0].regions == ("blobs_labels",)
     assert table_state_changes[0].source == "object_classification_inference"
     assert prediction_state_changes == ["changed"]
+
+
+def test_classifier_controller_without_an_annotation_column_has_nothing_to_train_on(sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    controller = ClassifierController(debounce_interval_ms=0)
+
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=None)
+    controller.mark_dirty(reason="the annotations changed")
+
+    assert controller.annotation_column is None
+    assert controller.is_dirty is False
+    assert controller.schedule_retrain(immediate=True) is False
+    assert controller.status_message == "Classifier: choose an annotation column."
+    with pytest.raises(ValueError, match="Choose an annotation column before exporting"):
+        controller._validate_export_ready()
+
+
+def test_classifier_controller_calls_no_model_stale_for_a_newly_bound_column(sdata_blobs: SpatialData) -> None:
+    """Another column has no model yet, but the table can have predictions for it from before."""
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    _set_user_classes(sdata_blobs, {1: 1, 24: 2})
+    table = sdata_blobs["table"]
+    table.obs["cd8"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+", "other"])
+    table.obs["cd8_pred"] = pd.Categorical(["CD8+", "other"] + [None] * (table.n_obs - 2))
+    controller = ClassifierController(debounce_interval_ms=0)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
+    controller.mark_dirty(reason="the annotations changed")
+
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column="cd8")
+
+    assert controller.is_dirty is False
+    assert controller.status_kind == "info"
+    assert controller.status_message == (
+        'Classifier: the table has predictions of "cd8" for 2 objects. Click Train classifier to predict again.'
+    )
+
+
+def test_classifier_controller_keeps_its_status_when_the_same_inputs_are_bound_again(sdata_blobs: SpatialData) -> None:
+    _set_deterministic_features(sdata_blobs)
+    _set_feature_metadata(sdata_blobs)
+    _set_user_classes(sdata_blobs, {1: 1, 24: 2})
+    controller = ClassifierController(debounce_interval_ms=0)
+    controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
+    controller.mark_dirty(reason="the annotations changed")
+
+    changed = controller.bind(sdata_blobs, "blobs_labels", "table", "features_1", annotation_column=USER_CLASS_COLUMN)
+
+    assert changed is False
+    assert controller.is_dirty is True
+    assert controller.status_message == "Classifier: model is stale because the annotations changed"
 
 
 def test_classifier_controller_leaves_the_table_alone_when_training_errors(

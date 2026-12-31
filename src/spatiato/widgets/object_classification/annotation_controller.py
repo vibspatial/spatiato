@@ -2,18 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pandas as pd
 from loguru import logger
 
 from spatiato.core.object_classification.annotation import (
-    USER_CLASS_COLUMN,
-    UserClassStateChange,
-    _to_user_class_values,
-    set_user_class_for_rows,
+    AnnotationStateChange,
+    set_annotation_class_for_rows,
 )
 from spatiato.core.spatialdata import (
     SpatialDataTableMetadata,
@@ -28,28 +24,29 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class UserClassAnnotationChange:
-    """Describe one effective row-scoped user-class annotation edit.
+class ObjectAnnotationChange:
+    """One object that got a class of the annotation column, or lost its class.
 
-    ``state_change`` is the exact mutation result returned by
-    ``set_user_class_for_rows()``. The widget uses its flags to publish only
-    the table-component paths that actually changed.
+    Parameters
+    ----------
+    instance_id
+        The object.
+    class_name
+        Its class now; `None` when its class was cleared.
+    state_change
+        Which parts of the table changed, as `set_annotation_class_for_rows(...)`
+        returned it. The widget publishes only those.
     """
 
     instance_id: int
-    class_id: int | None
-    state_change: UserClassStateChange
-    user_class_was_available_as_color_source: bool = True
+    class_name: str | None
+    state_change: AnnotationStateChange
 
     def __post_init__(self) -> None:
-        if self.class_id is not None and (
-            isinstance(self.class_id, (bool, np.bool_)) or not isinstance(self.class_id, Integral) or self.class_id <= 0
-        ):
-            raise ValueError("Class ids must be positive integers.")
-        if not isinstance(self.state_change, UserClassStateChange):
-            raise TypeError("state_change must be a UserClassStateChange.")
+        if self.class_name is not None and not isinstance(self.class_name, str):
+            raise TypeError("A class name must be a string.")
         if not self.state_change.changed:
-            raise ValueError("UserClassAnnotationChange must describe an effective table mutation.")
+            raise ValueError("ObjectAnnotationChange must describe an edit that changed the table.")
 
 
 @dataclass(frozen=True)
@@ -95,19 +92,19 @@ class _SelectionTableState:
 
         return (
             f"Selected {instance_key_name} {self.instance_id} is not present in annotation table "
-            f'"{self.table_name}" for labels element "{self.labels_name}" and cannot receive a user class. '
+            f'"{self.table_name}" for labels element "{self.labels_name}" and cannot get a class. '
             "It is not shown in the viewer."
         )
 
 
 class AnnotationController:
-    """Manage pick-based object selection for the active segmentation layer."""
+    """Follow the object the user picks in the labels layer, and give it a class of the annotation column."""
 
     def __init__(
         self,
         viewer_adapter: ViewerAdapter,
         on_selected_instance_changed: Callable[[int | None], None] | None = None,
-        on_annotation_changed: Callable[[UserClassAnnotationChange], None] | None = None,
+        on_annotation_changed: Callable[[ObjectAnnotationChange], None] | None = None,
     ) -> None:
         self._viewer_adapter = viewer_adapter
         self._on_selected_instance_changed = on_selected_instance_changed
@@ -118,6 +115,7 @@ class AnnotationController:
         self._selected_coordinate_system: str | None = None
         self._selected_table_name: str | None = None
         self._selected_table_metadata: SpatialDataTableMetadata | None = None
+        self._selected_annotation_column: str | None = None
         self._selected_instance_id: int | None = None
         self._mouse_pick_callback: Callable[[Any, Any], None] = self._on_layer_mouse_pick
 
@@ -132,19 +130,16 @@ class AnnotationController:
         return self._selected_instance_id
 
     @property
-    def current_user_class(self) -> int | None:
-        """Return the stored user class for the currently picked instance, if any."""
+    def current_class(self) -> str | None:
+        """Return the class of the picked object, or `None` without one, or without an annotation column."""
         state = self._get_selection_table_state()
         matching_rows = state.matching_rows
-        if state.table is None or matching_rows is None or not state.has_table_row:
+        annotation_column = self._selected_annotation_column
+        if state.table is None or annotation_column is None or matching_rows is None or not state.has_table_row:
             return None
 
-        if USER_CLASS_COLUMN not in state.table.obs:
-            return None
-
-        values = _to_user_class_values(state.table.obs.loc[matching_rows, USER_CLASS_COLUMN])
-        value = values.iloc[0]
-        return None if pd.isna(value) else int(value)
+        value = state.table.obs.loc[matching_rows, annotation_column].iloc[0]
+        return None if pd.isna(value) else str(value)
 
     @property
     def selected_instance_has_table_row(self) -> bool:
@@ -163,9 +158,11 @@ class AnnotationController:
 
     @property
     def can_annotate(self) -> bool:
-        """Return whether the current selection can be written back to the annotation table."""
+        """Return whether the picked object can get a class: there is an annotation column, and a row for the object."""
+        if self._labels_layer is None or self._selected_annotation_column is None:
+            return False
         state = self._get_selection_table_state()
-        return self._labels_layer is not None and state.has_annotation_binding and state.has_table_row
+        return state.has_annotation_binding and state.has_table_row
 
     def bind(
         self,
@@ -173,12 +170,14 @@ class AnnotationController:
         labels_name: str | None,
         table_name: str | None = None,
         coordinate_system: str | None = None,
+        *,
+        annotation_column: str | None,
     ) -> None:
-        """Bind the controller to the selected labels layer and annotation table.
+        """Bind the controller to the selected labels layer, table and annotation column.
 
-        Binding is read-only. Existing ``user_class`` state was validated by
-        the widget before this controller is bound, and an absent column stays
-        absent until the first effective annotation creates it.
+        Binding does not change the table. The widget has validated the
+        annotation column. Without one, objects can be picked, but cannot get
+        a class.
         """
         next_layer = None
         if sdata is not None and labels_name is not None:
@@ -194,6 +193,7 @@ class AnnotationController:
         self._selected_coordinate_system = coordinate_system
         self._selected_table_name = table_name
         self._selected_table_metadata = next_table_metadata
+        self._selected_annotation_column = annotation_column
 
         if layer_changed:
             self._disconnect_selected_label_events()
@@ -229,12 +229,12 @@ class AnnotationController:
 
         return True
 
-    def apply_class(self, class_id: int) -> str | None:
-        """Assign the given user class to the currently picked instance."""
-        return self._set_current_class(class_id)
+    def apply_class(self, class_name: str) -> str | None:
+        """Give the picked object a class of the annotation column; return a warning when that is not possible."""
+        return self._set_current_class(class_name)
 
     def clear_current_class(self) -> str | None:
-        """Reset the current object's user class back to the unlabeled state."""
+        """Clear the class of the picked object; return a warning when that is not possible."""
         return self._set_current_class(None)
 
     def _disconnect_selected_label_events(self) -> None:
@@ -295,29 +295,28 @@ class AnnotationController:
         if self._on_selected_instance_changed is not None:
             self._on_selected_instance_changed(instance_id)
 
-    def _set_current_class(self, class_id: int | None) -> str | None:
-        """Write the selected user class for the current pick.
+    def _set_current_class(self, class_name: str | None) -> str | None:
+        """Give the picked object a class, or clear its class with `None`.
 
-        The current selection must be fully bound to a segmentation, annotation
-        table, and picked instance id. If the selected label has a matching row
-        in the table, this updates the matching observation and triggers the
-        annotation-changed callback.
+        When the table changed, the annotation-changed callback is called.
 
-        If the picked label is present in the segmentation mask but absent from
-        the annotation table, no table state is changed. Instead, a warning is
-        logged and the user-facing warning message is returned so the widget can
-        display it in the UI.
+        A label that the segmentation mask has but the table does not cannot
+        get a class. The table then stays as it is, a warning is logged, and
+        the warning is returned for the widget to show.
+
+        Raises
+        ------
+        ValueError
+            When no table, annotation column, labels element or object is
+            chosen, or when the annotation column does not have the class
+            (`set_annotation_class_for_rows(...)`).
         """
-        if class_id is not None and (
-            isinstance(class_id, (bool, np.bool_)) or not isinstance(class_id, Integral) or class_id <= 0
-        ):
-            raise ValueError("Class ids must be positive integers.")
-
         state = self._get_selection_table_state()
-        if state.table is None:
+        annotation_column = self._selected_annotation_column
+        if self._selected_spatialdata is None or state.table_name is None or state.metadata is None:
             raise ValueError("Choose an annotation table before annotating.")
-        if state.metadata is None:
-            raise ValueError("Choose an annotation table before annotating.")
+        if annotation_column is None:
+            raise ValueError("Choose an annotation column before annotating.")
         if state.labels_name is None:
             raise ValueError("Choose a labels element before annotating.")
         if state.instance_id is None:
@@ -333,18 +332,22 @@ class AnnotationController:
             logger.warning(message)
             return message
 
-        user_class_was_available_as_color_source = USER_CLASS_COLUMN in state.table.obs
-        state_change = set_user_class_for_rows(state.table, matching_rows, class_id)
+        state_change = set_annotation_class_for_rows(
+            self._selected_spatialdata,
+            state.table_name,
+            annotation_column,
+            matching_rows,
+            class_name,
+        )
         if not state_change.changed:
             return None
 
         if self._on_annotation_changed is not None:
             self._on_annotation_changed(
-                UserClassAnnotationChange(
+                ObjectAnnotationChange(
                     instance_id=int(state.instance_id),
-                    class_id=None if class_id is None else int(class_id),
+                    class_name=class_name,
                     state_change=state_change,
-                    user_class_was_available_as_color_source=user_class_was_available_as_color_source,
                 )
             )
         return None
