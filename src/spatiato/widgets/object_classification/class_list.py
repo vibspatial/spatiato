@@ -74,11 +74,15 @@ class AnnotationClass:
         knows.
     count
         How many objects have the class.
+    count_tooltip
+        What the count includes, shown when the pointer is on it. By default
+        only the number of objects, such as "8 objects".
     """
 
     name: str
     color: str
     count: int
+    count_tooltip: str | None = None
 
 
 class AnnotationClassList(QWidget):
@@ -352,7 +356,7 @@ class AnnotationClassList(QWidget):
                 self._rows_by_name[shown_class.name] = row
             row.set_number(index + 1, length=number_length)
             row.set_color(shown_class.color)
-            row.set_count(shown_class.count)
+            row.set_count(shown_class.count, tooltip=shown_class.count_tooltip)
             if self._rows_layout.indexOf(row) != index:
                 self._rows_layout.removeWidget(row)
                 self._rows_layout.insertWidget(index, row)
@@ -500,11 +504,12 @@ class _ClassRow(QWidget):
         self._color = color
         self.swatch.setStyleSheet(f"background-color: {color}; border-radius: 3px;")
 
-    def set_count(self, count: int) -> None:
-        """Show how many objects have the class."""
+    def set_count(self, count: int, *, tooltip: str | None = None) -> None:
+        """Show how many objects have the class, with `tooltip`, or else the number of objects, as its tooltip."""
         self.count_label.setText(f"{count:,}")
         objects = "1 object" if count == 1 else f"{count:,} objects"
         self.count_label.setAccessibleName(f"{objects} with class {self.class_name}")
+        self.count_label.setToolTip(format_tooltip(objects if tooltip is None else tooltip))
 
     def set_active(self, active: bool) -> None:
         """Highlight the row as the active class, or stop highlighting it."""
