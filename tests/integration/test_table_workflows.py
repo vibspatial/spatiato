@@ -435,11 +435,8 @@ def test_later_object_classification_styling_wins_on_shared_primary_labels_layer
         categories=["region"],
     )
     table.uns["spatial_annotation_colors"] = ["#0000ff"]
-    table.obs[USER_CLASS_COLUMN] = pd.Categorical(
-        [1] * table.n_obs,
-        categories=[1],
-    )
-    table.uns[USER_CLASS_COLORS_KEY] = ["#ff0000"]
+    table.obs["cell_type"] = pd.Categorical(["CD8+"] * table.n_obs, categories=["CD8+"])
+    table.uns["cell_type_colors"] = ["#ff0000"]
 
     viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
@@ -449,6 +446,7 @@ def test_later_object_classification_styling_wins_on_shared_primary_labels_layer
     qtbot.addWidget(object_classification)
     qtbot.addWidget(spatial_query)
     _select_object_classification_labels(object_classification)
+    choose(object_classification.annotation_column_input, "cell_type")
     spatial_query.apply_annotation_context(_annotation_context(backed_sdata_blobs))
     _select_spatial_query_labels(spatial_query)
     spatial_query.column_mode_combo.setCurrentIndex(spatial_query.column_mode_combo.findData("existing"))
@@ -489,13 +487,14 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
         feature_columns=["a", "b", "c", "d"],
     )
     instance_ids = old_table.obs["instance_id"].to_numpy(dtype=np.int64)
-    old_table.obs[USER_CLASS_COLUMN] = pd.Categorical(
+    old_table.obs["cell_type"] = pd.Categorical(
         [
-            1 if int(instance_id) in {1, 2} else 2 if int(instance_id) in {24, 25} else pd.NA
+            "CD8+" if int(instance_id) in {1, 2} else "other" if int(instance_id) in {24, 25} else pd.NA
             for instance_id in instance_ids
         ],
-        categories=[1, 2],
+        categories=["CD8+", "other"],
     )
+    old_table.uns["cell_type_colors"] = ["#e41a1c", "#377eb8"]
 
     viewer = ViewerModel()
     app_state = get_or_create_app_state(viewer)
@@ -511,6 +510,7 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
     spatial_query.apply_annotation_context(_annotation_context(backed_sdata_blobs))
     _select_spatial_query_labels(spatial_query)
     _select_object_classification_labels(object_classification)
+    choose(object_classification.annotation_column_input, "cell_type")
     old_query_result = _canonical_query_result(backed_sdata_blobs)
     spatial_query.new_column_edit.setText("late_annotation")
     spatial_query.annotation_value_edit.setText("late")
@@ -582,9 +582,10 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
         classifier_module.ClassifierTrainingResult(
             training_timestamp="2026-07-28T12:00:00+00:00",
             predicted_positions=classifier_job.prediction_scope.table_row_positions,
-            predicted_classes=np.ones(
+            predicted_classes=np.full(
                 classifier_job.prediction_scope.table_row_positions.shape,
-                dtype=np.int64,
+                "CD8+",
+                dtype=object,
             ),
             predicted_confidences=np.full(
                 classifier_job.prediction_scope.table_row_positions.shape,
@@ -601,6 +602,6 @@ def test_spatialdata_replacement_ignores_late_query_classifier_and_feature_callb
     assert app_state.sdata is replacement
     assert "late_features" not in replacement.tables["table"].obsm
     assert "late_annotation" not in replacement.tables["table"].obs
-    assert "user_class_pred" not in replacement.tables["table"].obs
-    assert "user_class_pred_confidence" not in replacement.tables["table"].obs
+    assert "cell_type_pred" not in replacement.tables["table"].obs
+    assert "cell_type_pred_confidence" not in replacement.tables["table"].obs
     assert "late_features" in read_zarr(backed_sdata_blobs.path).tables["table"].obsm
