@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 
 from matplotlib.colors import to_hex
-from qtpy.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from qtpy.QtGui import QFocusEvent, QKeyEvent, QMouseEvent
 from qtpy.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -77,12 +77,21 @@ class AnnotationClass:
     count_tooltip
         What the count includes, shown when the pointer is on it. By default
         only the number of objects, such as "8 objects".
+    predicted_count
+        For how many objects the classifier predicts the class, or `None` when
+        the column has no predictions. Either every class of the list has one,
+        or none has.
+    predicted_count_tooltip
+        As `count_tooltip`. By default the number of objects, and that the
+        annotated ones are included.
     """
 
     name: str
     color: str
     count: int
     count_tooltip: str | None = None
+    predicted_count: int | None = None
+    predicted_count_tooltip: str | None = None
 
 
 class AnnotationClassList(QWidget):
@@ -95,7 +104,20 @@ class AnnotationClassList(QWidget):
         form.addRow(class_list)
 
     The list has a row per class: its number, its color, its name, how many
-    objects have it, and a ×. It shows at most 8 rows and then scrolls.
+    objects have it, for how many it is predicted, and a ×. It shows at most 8
+    rows and then scrolls::
+
+        3 classes              Annotations   Predictions
+        1  ■ CD8+                      120        58,217   ×
+        2  ■ other                     200       331,402   ×
+        3  ■ unsure                      0             0   ×
+
+        17,505 objects predicted as "debris", not in the list
+
+    Without predictions, the Predictions column is not there: zeros would look
+    like a result. The line under the list shows only when the predictions
+    have a class that the annotations do not have: one that was removed after
+    the training, or one of an exported classifier.
 
     **The list does not change the table.** It asks its owner, which edits the
     table and then calls `set_classes(...)` with the classes the table has::
@@ -144,6 +166,7 @@ class AnnotationClassList(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._has_column = False
+        self._has_predictions = False
         self._class_names: tuple[str, ...] = ()
         self._active_class: str | None = None
         self._rows_by_name: dict[str, _ClassRow] = {}
@@ -167,6 +190,30 @@ class AnnotationClassList(QWidget):
         self.header_label.setIndent(_ELIDED_LABEL_INDENT)
         set_small_text(self.header_label)
 
+        self._count_column = _CountColumn()
+        self.annotations_header = _CountLabel(self._count_column)
+        self.annotations_header.setObjectName("class_list_annotations_header")
+        self.annotations_header.set_text("Annotations")
+        self.annotations_header.setToolTip(format_tooltip("How many objects have the class."))
+        self._predicted_count_column = _CountColumn()
+        self.predictions_header = _CountLabel(self._predicted_count_column)
+        self.predictions_header.setObjectName("class_list_predictions_header")
+        self.predictions_header.set_text("Predictions")
+        self.predictions_header.setToolTip(
+            format_tooltip("For how many objects the classifier predicts the class, annotated objects included.")
+        )
+        for column_header in (self.annotations_header, self.predictions_header):
+            column_header.setStyleSheet(SUBSECTION_LABEL_STYLESHEET)
+            set_small_text(column_header)
+
+        self._header_layout = QHBoxLayout()
+        self._header_layout.setContentsMargins(0, 0, 0, 0)
+        # As in a row, so that the headers are above their counts.
+        self._header_layout.setSpacing(_ROW_SPACING)
+        self._header_layout.addWidget(self.header_label, 1)
+        self._header_layout.addWidget(self.annotations_header)
+        self._header_layout.addWidget(self.predictions_header)
+
         self.list_box = QWidget()
         self.list_box.setObjectName("class_list_box")
         self.list_box.setProperty(LIST_BOX_PROPERTY, True)
@@ -186,9 +233,19 @@ class AnnotationClassList(QWidget):
         self.scroll_area.setObjectName("class_list_scroll_area")
         self.scroll_area.setWidget(rows_widget)
         box_layout.addWidget(self.scroll_area)
+        # The rows get narrower when the scroll bar shows.
+        self.scroll_area.viewport().installEventFilter(self)
 
-        layout.addWidget(self.header_label)
+        self.unlisted_predictions_label = _ElidedLabel("")
+        self.unlisted_predictions_label.setObjectName("class_list_unlisted_predictions")
+        self.unlisted_predictions_label.setIndent(_ELIDED_LABEL_INDENT)
+        self.unlisted_predictions_label.setStyleSheet(_MUTED_STYLESHEET)
+        self.unlisted_predictions_label.hide()
+        set_small_text(self.unlisted_predictions_label)
+
+        layout.addLayout(self._header_layout)
         layout.addWidget(self.list_box)
+        layout.addWidget(self.unlisted_predictions_label)
 
         # A new row gets its place on the next turn, before this timer runs.
         self._scroll_timer = QTimer(self)
@@ -216,8 +273,17 @@ class AnnotationClassList(QWidget):
         """Return the row of a class."""
         return self._rows_by_name[class_name]
 
-    def set_classes(self, classes: Sequence[AnnotationClass] | None, *, new_column: bool = False) -> None:
+    def set_classes(
+        self,
+        classes: Sequence[AnnotationClass] | None,
+        *,
+        unlisted_predictions: Mapping[str, int] | None = None,
+        new_column: bool = False,
+    ) -> None:
         """Show the classes the annotation column has now, or `None` while no column is chosen.
+
+        `unlisted_predictions` has the classes that only the predictions have,
+        each with its number of objects, for the line under the list.
 
         Without a column, the field is disabled. A column without classes,
         also one the user still has to create, has an empty sequence.
@@ -231,6 +297,9 @@ class AnnotationClassList(QWidget):
         names = tuple(shown_class.name for shown_class in shown_classes)
         if len(set(names)) != len(names):
             raise ValueError(f"The classes must be unique; got {list(names)!r}.")
+        have_predictions = {shown_class.predicted_count is not None for shown_class in shown_classes}
+        if len(have_predictions) > 1:
+            raise ValueError("Either every class has a predicted count, or none has.")
 
         if new_column or classes is None:
             # What the user was typing was meant for the other column.
@@ -249,7 +318,9 @@ class AnnotationClassList(QWidget):
             self._scroll_timer.start(0)
         self._has_column = classes is not None
         self._class_names = names
+        self._has_predictions = have_predictions == {True}
         self._reconcile_rows(shown_classes)
+        self._show_unlisted_predictions(unlisted_predictions or {})
         self._refresh()
 
     def activate_number(self, number: int) -> bool:
@@ -346,6 +417,8 @@ class AnnotationClassList(QWidget):
             row = self._rows_by_name.pop(name)
             row.cancel_rename()
             self._rows_layout.removeWidget(row)
+            self._count_column.remove(row.count_label)
+            self._predicted_count_column.remove(row.predicted_count_label)
             row.deleteLater()
 
         number_length = len(str(len(classes)))
@@ -357,6 +430,7 @@ class AnnotationClassList(QWidget):
             row.set_number(index + 1, length=number_length)
             row.set_color(shown_class.color)
             row.set_count(shown_class.count, tooltip=shown_class.count_tooltip)
+            row.set_predicted_count(shown_class.predicted_count, tooltip=shown_class.predicted_count_tooltip)
             if self._rows_layout.indexOf(row) != index:
                 self._rows_layout.removeWidget(row)
                 self._rows_layout.insertWidget(index, row)
@@ -365,7 +439,7 @@ class AnnotationClassList(QWidget):
                 row.show()
 
     def _make_row(self, class_name: str) -> _ClassRow:
-        row = _ClassRow(class_name)
+        row = _ClassRow(class_name, self._count_column, self._predicted_count_column)
         row.clicked.connect(partial(self._on_row_clicked, class_name))
         row.double_clicked.connect(partial(self._on_row_double_clicked, class_name))
         row.remove_button.clicked.connect(lambda _checked=False: self._on_remove_clicked(class_name))
@@ -384,8 +458,36 @@ class AnnotationClassList(QWidget):
         self.list_box.setVisible(bool(self._class_names))
         self.scroll_area.updateGeometry()
 
+    def _show_unlisted_predictions(self, counts: Mapping[str, int]) -> None:
+        """Say under the list how many objects are predicted as a class that has no row."""
+        total = sum(counts.values())
+        if total == 0:
+            self.unlisted_predictions_label.hide()
+            return
+        objects = "1 object" if total == 1 else f"{total:,} objects"
+        class_names = [f'"{class_name}"' for class_name, count in counts.items() if count > 0]
+        names = class_names[0] if len(class_names) == 1 else f"{', '.join(class_names[:-1])} or {class_names[-1]}"
+        self.unlisted_predictions_label.set_full_text(f"{objects} predicted as {names}, not in the list")
+        self.unlisted_predictions_label.show()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Resize and watched is self.scroll_area.viewport():
+            self._align_column_headers()
+        return super().eventFilter(watched, event)
+
+    def _align_column_headers(self) -> None:
+        """End the headers where the counts of the rows end: before the ×, and before the scroll bar if there is one."""
+        viewport = self.scroll_area.viewport()
+        rows_right = viewport.mapTo(self, viewport.rect().topRight()).x() + 1
+        right_margin = self.width() - rows_right + _ROW_MARGINS[2] + _ROW_BUTTON_SIZE.width() + _ROW_SPACING
+        self._header_layout.setContentsMargins(0, 0, right_margin, 0)
+
     def _refresh_header(self) -> None:
         name_in_use = self._typed_name_in_use()
+        # The warning takes the whole line.
+        has_column_headers = bool(self._class_names) and name_in_use is None
+        self.annotations_header.setVisible(has_column_headers)
+        self.predictions_header.setVisible(has_column_headers and self._has_predictions)
         if name_in_use is not None:
             self.header_label.setStyleSheet(_HEADER_WARNING_STYLESHEET)
             self.header_label.set_full_text(f'"{name_in_use}" is already a class')
@@ -410,12 +512,18 @@ class AnnotationClassList(QWidget):
 
 
 class _ClassRow(QWidget):
-    """One class: its number, color, name and count, a ×, and an editor in place of the name while it is renamed."""
+    """One class: its number, color, name and counts, a ×, and an editor in place of the name while it is renamed."""
 
     clicked = Signal()
     double_clicked = Signal()
 
-    def __init__(self, class_name: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        class_name: str,
+        count_column: _CountColumn,
+        predicted_count_column: _CountColumn,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.class_name = class_name
         self._active = False
@@ -452,9 +560,14 @@ class _ClassRow(QWidget):
         self.name_editor.setAccessibleName(f"New name of {class_name}")
         self.name_editor.hide()
 
-        self.count_label = QLabel(self)
+        self.count_label = _CountLabel(count_column, self)
         self.count_label.setObjectName("class_list_row_count")
         self.count_label.setStyleSheet(_MUTED_STYLESHEET)
+
+        self.predicted_count_label = _CountLabel(predicted_count_column, self)
+        self.predicted_count_label.setObjectName("class_list_row_predicted_count")
+        self.predicted_count_label.setStyleSheet(_MUTED_STYLESHEET)
+        self.predicted_count_label.hide()
 
         self.remove_button = QPushButton("×", self)
         self.remove_button.setObjectName("class_list_row_remove_button")
@@ -475,6 +588,7 @@ class _ClassRow(QWidget):
         # open editor has a stretch of its own, and takes that room instead.
         layout.addStretch(0)
         layout.addWidget(self.count_label)
+        layout.addWidget(self.predicted_count_label)
         layout.addWidget(self.remove_button)
 
     @property
@@ -506,10 +620,23 @@ class _ClassRow(QWidget):
 
     def set_count(self, count: int, *, tooltip: str | None = None) -> None:
         """Show how many objects have the class, with `tooltip`, or else the number of objects, as its tooltip."""
-        self.count_label.setText(f"{count:,}")
+        self.count_label.set_text(f"{count:,}")
         objects = "1 object" if count == 1 else f"{count:,} objects"
         self.count_label.setAccessibleName(f"{objects} with class {self.class_name}")
         self.count_label.setToolTip(format_tooltip(objects if tooltip is None else tooltip))
+
+    def set_predicted_count(self, count: int | None, *, tooltip: str | None = None) -> None:
+        """Show for how many objects the class is predicted, or nothing without predictions."""
+        self.predicted_count_label.setVisible(count is not None)
+        if count is None:
+            self.predicted_count_label.set_text("")
+            return
+        self.predicted_count_label.set_text(f"{count:,}")
+        objects = "1 object" if count == 1 else f"{count:,} objects"
+        self.predicted_count_label.setAccessibleName(f"{objects} predicted as {self.class_name}")
+        self.predicted_count_label.setToolTip(
+            format_tooltip(f"{objects}, annotated objects included" if tooltip is None else tooltip)
+        )
 
     def set_active(self, active: bool) -> None:
         """Highlight the row as the active class, or stop highlighting it."""
@@ -587,6 +714,65 @@ class _NumberLabel(QLabel):
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
+
+
+class _CountColumn:
+    """Gives a header and the counts under it one width, that of the widest, so that they line up."""
+
+    def __init__(self) -> None:
+        self._labels: list[_CountLabel] = []
+        self._width: int | None = None
+
+    def add(self, label: _CountLabel) -> None:
+        self._labels.append(label)
+        self.update_width()
+
+    def remove(self, label: _CountLabel) -> None:
+        self._labels.remove(label)
+        self.update_width()
+
+    def update_width(self) -> None:
+        """Measure the texts again at the next layout: a text or the font changed."""
+        self._width = None
+        for label in self._labels:
+            label.updateGeometry()
+
+    def width(self) -> int:
+        if self._width is None:
+            self._width = max(label.text_width() for label in self._labels)
+        return self._width
+
+
+class _CountLabel(QLabel):
+    """A count or the header above it, right-aligned in the width of its column."""
+
+    def __init__(self, column: _CountColumn, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._column = column
+        self.setIndent(_ELIDED_LABEL_INDENT)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        column.add(self)
+
+    def set_text(self, text: str) -> None:
+        if text != self.text():
+            self.setText(text)
+            self._column.update_width()
+
+    def text_width(self) -> int:
+        return super().sizeHint().width()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._column.width(), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        # The font follows napari's font size setting.
+        if event.type() == QEvent.Type.FontChange:
+            self._column.update_width()
 
 
 class _NameEditor(QLineEdit):

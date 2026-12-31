@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QApplication, QFormLayout, QLineEdit, QWidget
@@ -12,6 +14,10 @@ _CLASSES = (
     AnnotationClass("other", "#ff7f0e", 1),
     AnnotationClass("unsure", "#2ca02c", 0),
 )
+
+
+def _with_predictions(classes: tuple[AnnotationClass, ...], *counts: int) -> tuple[AnnotationClass, ...]:
+    return tuple(replace(shown, predicted_count=count) for shown, count in zip(classes, counts, strict=True))
 
 
 class _Page(QWidget):
@@ -146,6 +152,92 @@ def test_class_list_shows_the_given_count_tooltip_or_else_the_number_of_objects(
     # The same row goes back to the number of objects.
     page.class_list.set_classes(_CLASSES)
     assert ">1,234 objects<" in labels[0].toolTip()
+
+
+def test_class_list_shows_predicted_counts_only_with_predictions(qtbot) -> None:
+    page = _page(qtbot)
+    class_list = page.class_list
+    predicted_labels = [row.predicted_count_label for row in class_list.rows]
+
+    assert class_list.annotations_header.isVisible()
+    assert not class_list.predictions_header.isVisible()
+    assert not any(label.isVisible() for label in predicted_labels)
+
+    class_list.set_classes(_with_predictions(_CLASSES, 58217, 1, 0))
+
+    assert class_list.predictions_header.isVisible()
+    assert all(label.isVisible() for label in predicted_labels)
+    assert [label.text() for label in predicted_labels] == ["58,217", "1", "0"]
+    assert [row.count_label.text() for row in class_list.rows] == ["1,234", "1", "0"]
+    assert ">58,217 objects, annotated objects included<" in predicted_labels[0].toolTip()
+    assert ">1 object, annotated objects included<" in predicted_labels[1].toolTip()
+
+    given = AnnotationClass("CD8+", "#1f77b4", 1, predicted_count=2, predicted_count_tooltip="2 objects in all")
+    class_list.set_classes((given,))
+    assert ">2 objects in all<" in predicted_labels[0].toolTip()
+
+    class_list.set_classes(_CLASSES)
+
+    assert not class_list.predictions_header.isVisible()
+    assert not predicted_labels[0].isVisible()
+
+
+def test_class_list_refuses_predicted_counts_of_only_some_classes(qtbot) -> None:
+    page = _page(qtbot)
+
+    with pytest.raises(ValueError, match="Either every class has a predicted count, or none has"):
+        page.class_list.set_classes((*_with_predictions(_CLASSES[:1], 5), _CLASSES[1]))
+
+
+@pytest.mark.parametrize(
+    ("counts", "text"),
+    [
+        ({"debris": 17505}, '17,505 objects predicted as "debris", not in the list'),
+        ({"debris": 1}, '1 object predicted as "debris", not in the list'),
+        ({"debris": 2, "NK": 3}, '5 objects predicted as "debris" or "NK", not in the list'),
+        ({"debris": 2, "B": 0, "NK": 3, "T": 1}, '6 objects predicted as "debris", "NK" or "T", not in the list'),
+    ],
+)
+def test_class_list_says_which_predicted_classes_have_no_row(qtbot, counts: dict[str, int], text: str) -> None:
+    page = _page(qtbot)
+    label = page.class_list.unlisted_predictions_label
+    assert not label.isVisible()
+
+    page.class_list.set_classes(_CLASSES, unlisted_predictions=counts)
+
+    assert label.isVisible()
+    assert label.full_text() == text
+
+    page.class_list.set_classes(_CLASSES, unlisted_predictions={"debris": 0})
+    assert not label.isVisible()
+
+
+@pytest.mark.parametrize("n_classes", [2, 12], ids=["all rows show", "with the scroll bar"])
+def test_class_list_puts_the_headers_above_their_counts(qtbot, n_classes: int) -> None:
+    """The counts end at one x in every row, below the end of their header, also when a count gets longer."""
+    classes = tuple(AnnotationClass(f"class {number}", "#1f77b4", number) for number in range(n_classes))
+    page = _page(qtbot, _with_predictions(classes, *range(n_classes)))
+    class_list = page.class_list
+    page.resize(430, 600)
+
+    def right_edges(labels: list[QWidget]) -> set[int]:
+        return {label.mapTo(class_list, label.rect().topRight()).x() for label in labels}
+
+    def is_aligned() -> bool:
+        annotated = right_edges([class_list.annotations_header, *(row.count_label for row in class_list.rows)])
+        predicted = right_edges(
+            [class_list.predictions_header, *(row.predicted_count_label for row in class_list.rows)]
+        )
+        return len(annotated) == 1 and len(predicted) == 1 and annotated != predicted
+
+    qtbot.waitUntil(is_aligned)
+    assert (class_list.scroll_area.verticalScrollBar().maximum() > 0) == (n_classes == 12)
+
+    # Wider than the header.
+    class_list.set_classes(_with_predictions(classes, *[123456789012] * n_classes))
+    label = class_list.rows[0].predicted_count_label
+    qtbot.waitUntil(lambda: is_aligned() and label.width() >= label.text_width())
+    assert class_list.predictions_header.width() == label.width()
 
 
 def test_class_list_without_a_column_or_without_classes_says_so(qtbot) -> None:
@@ -439,10 +531,13 @@ def test_class_list_warns_about_a_name_in_use_and_keeps_the_editor_open(qtbot) -
 
     assert header.full_text() == '"CD8+" is already a class'
     assert page.class_list.row_for("other").is_renaming
+    # The warning takes the whole line.
+    assert not page.class_list.annotations_header.isVisible()
 
     editor.setText("CD8+ dim")
 
     assert header.full_text() == "3 classes"
+    assert page.class_list.annotations_header.isVisible()
 
     editor.setText("CD8+")
     page.other_field.setFocus()

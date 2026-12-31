@@ -43,6 +43,7 @@ from spatiato.core.object_classification.annotation import (
     RemoveClass,
     RenameClass,
     count_annotation_classes,
+    count_predicted_classes,
     create_annotation_column,
     edit_annotation_classes,
     get_annotation_column_names,
@@ -1346,12 +1347,17 @@ class ObjectClassificationWidget(QWidget):
         is_creating = self._is_creating_annotation_column and self._usable_table_name is not None
         listed_choice = _CREATE_COLUMN_CHOICE if is_creating else column_name
         classes: list[AnnotationClass] | None = None
+        unlisted_predictions: dict[str, int] = {}
         if is_creating:
             classes = []
         elif column_name is not None:
-            classes = self._read_listed_classes(column_name)
+            classes, unlisted_predictions = self._read_listed_classes(column_name)
 
-        self.class_list.set_classes(classes, new_column=listed_choice != self._listed_annotation_choice)
+        self.class_list.set_classes(
+            classes,
+            unlisted_predictions=unlisted_predictions,
+            new_column=listed_choice != self._listed_annotation_choice,
+        )
         self._listed_annotation_choice = listed_choice
         # Without its rows and its header, the list would still take a space of the form.
         self.class_list.setVisible(classes is not None)
@@ -1362,29 +1368,81 @@ class ObjectClassificationWidget(QWidget):
         else:
             self.number_keys.disable()
 
-    def _read_listed_classes(self, column_name: str) -> list[AnnotationClass]:
+    def _read_listed_classes(self, column_name: str) -> tuple[list[AnnotationClass], dict[str, int]]:
+        """Return the classes to list with their counts, and the predictions of classes that are not in the list.
+
+        The list has a row for each class of the annotations. The predictions keep
+        the classes of the last training, so the two can differ. For example,
+        after a training with CD8+, other and debris, the user removes "debris"
+        and adds "unsure"::
+
+            class     annotated     predicted     what the list shows
+            CD8+      120           58,217        120 and 58,217
+            other     200           331,402       200 and 331,402
+            unsure    0             not a class   0 and 0
+            debris    not a class   17,505        no row, but the line under the list
+
+        "unsure" shows 0 predictions, and not an empty place: no object is
+        predicted as it. That stays so until the classifier is trained with
+        objects that have the class.
+
+        When no object has a prediction at all, the predicted counts are `None`
+        and the list has no Predictions column: zeros would look like a result.
+        """
         sdata = self.selected_spatialdata
         table_name = self._usable_table_name
         assert sdata is not None and table_name is not None
         # Whole-table counts, since removing a class clears it in the whole table.
-        # When the table has more regions, the tooltip also counts the selected one.
+        # When the table has more regions, the tooltips also count the selected one.
         counts = count_annotation_classes(sdata, table_name, column_name)
+        predicted_counts = count_predicted_classes(sdata, table_name, column_name)
+        # A prediction column can also be empty: its predictions were cleared.
+        has_predictions = any(predicted_counts.values())
+
         labels_name = self.selected_segmentation_name
-        tooltips: dict[str, str] = {}
-        if labels_name is not None and len(self._table_regions()) > 1:
+        has_more_regions = labels_name is not None and len(self._table_regions()) > 1
+        region_counts: dict[str, int] = {}
+        region_predicted_counts: dict[str, int] = {}
+        if has_more_regions:
             region_counts = count_annotation_classes(sdata, table_name, column_name, region=labels_name)
-            for class_name, count in counts.items():
-                objects = "1 object" if count == 1 else f"{count:,} objects"
-                tooltips[class_name] = f"{objects} in the whole table, {region_counts[class_name]:,} in {labels_name}"
+            region_predicted_counts = count_predicted_classes(sdata, table_name, column_name, region=labels_name)
+
+        def tooltip(count: int, region_count: int) -> str:
+            objects = "1 object" if count == 1 else f"{count:,} objects"
+            return f"{objects} in the whole table, {region_count:,} in {labels_name}"
+
         _, colors = resolve_table_categorical_palette(
             table=get_table(sdata, table_name),
             column_name=column_name,
             categories=list(counts),
         )
-        return [
-            AnnotationClass(name=class_name, color=color, count=count, count_tooltip=tooltips.get(class_name))
-            for (class_name, count), color in zip(counts.items(), colors, strict=True)
-        ]
+        classes: list[AnnotationClass] = []
+        for (class_name, count), color in zip(counts.items(), colors, strict=True):
+            # 0 for a class that the predictions do not have, such as "unsure" in the docstring.
+            predicted_count = predicted_counts.get(class_name, 0) if has_predictions else None
+            count_tooltip = None
+            predicted_count_tooltip = None
+            if has_more_regions:
+                count_tooltip = tooltip(count, region_counts[class_name])
+            if has_more_regions and predicted_count is not None:
+                region_text = tooltip(predicted_count, region_predicted_counts.get(class_name, 0))
+                predicted_count_tooltip = f"{region_text}, annotated objects included"
+            classes.append(
+                AnnotationClass(
+                    name=class_name,
+                    color=color,
+                    count=count,
+                    count_tooltip=count_tooltip,
+                    predicted_count=predicted_count,
+                    predicted_count_tooltip=predicted_count_tooltip,
+                )
+            )
+
+        unlisted_predictions: dict[str, int] = {}
+        for class_name, count in predicted_counts.items():
+            if class_name not in counts and count > 0:
+                unlisted_predictions[class_name] = count
+        return classes, unlisted_predictions
 
     def _update_annotation_controls(self) -> None:
         self.annotation_column_input.setEnabled(self._usable_table_name is not None)
@@ -1842,7 +1900,8 @@ class ObjectClassificationWidget(QWidget):
 
     def _on_classifier_prediction_state_changed(self) -> None:
         # Prediction changes are the classifier-owned table changes that affect
-        # labels-layer coloring/features.
+        # labels-layer coloring/features, and the predicted counts of the classes.
+        self._refresh_class_list()
         self._refresh_layer_styling()
 
     def _on_classifier_state_changed(self) -> None:

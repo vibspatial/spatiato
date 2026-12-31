@@ -86,6 +86,16 @@ def _counts(widget: ObjectClassificationWidget) -> dict[str, str]:
     return {name: widget.class_list.row_for(name).count_label.text() for name in widget.class_list.class_names}
 
 
+def _predicted_counts(widget: ObjectClassificationWidget) -> dict[str, str]:
+    """Return the predicted count shown for each class in the list; empty when the list shows none."""
+    counts: dict[str, str] = {}
+    for name in widget.class_list.class_names:
+        label = widget.class_list.row_for(name).predicted_count_label
+        if not label.isHidden():
+            counts[name] = label.text()
+    return counts
+
+
 def _record_events(widget: ObjectClassificationWidget) -> list[TableStateChangedEvent]:
     events: list[TableStateChangedEvent] = []
     widget.app_state.table_state_changed.connect(events.append)
@@ -434,6 +444,50 @@ def test_the_count_tooltip_names_no_region_when_the_table_has_one(qtbot: QtBot, 
     assert "whole table" not in tooltip
 
 
+def test_predicted_counts_are_those_of_the_whole_table_and_say_so(
+    qtbot: QtBot, sdata_blobs_multi_region: SpatialData
+) -> None:
+    """The other region still has "debris", a class that the annotations do not have."""
+    sdata = sdata_blobs_multi_region
+    _annotate(sdata, "cd8", {5: "CD8+"}, table_name="table_multi")
+    table = sdata["table_multi"]
+    in_region = (table.obs["region"] == LABELS_NAME).to_numpy()
+    n_here, n_elsewhere = int(in_region.sum()), int((~in_region).sum())
+    predictions = np.where(in_region, "CD8+", "debris").astype(object)
+    predictions[np.flatnonzero(~in_region)[0]] = "CD8+"
+    table.obs["cd8_pred"] = pd.Categorical(predictions, categories=["CD8+", "debris"])
+    table.obs["cd8_pred_confidence"] = 0.5
+    table.uns["cd8_pred_colors"] = list(default_categorical_colors(2))
+    table.uns["classifier_config"] = {"cd8_pred": {"annotation_column": "cd8"}}
+    widget = _open_widget(qtbot, sdata)
+    choose(widget.table_input, "table_multi")
+
+    choose(widget.annotation_column_input, "cd8")
+
+    assert _counts(widget) == {"CD8+": "1", "other": "0"}
+    assert _predicted_counts(widget) == {"CD8+": str(n_here + 1), "other": "0"}
+    tooltip = widget.class_list.row_for("CD8+").predicted_count_label.toolTip().replace("&#8203;", "")
+    assert f"{n_here + 1} objects in the whole table, {n_here} in blobs_labels, annotated objects included" in tooltip
+    unlisted_label = widget.class_list.unlisted_predictions_label
+    assert unlisted_label.full_text() == f'{n_elsewhere - 1} objects predicted as "debris", not in the list'
+
+
+def test_cleared_predictions_show_no_counts(qtbot: QtBot, sdata_blobs: SpatialData) -> None:
+    """The prediction column is there, but no object has a prediction: zeros would look like a result."""
+    _annotate(sdata_blobs, "cd8", {5: "CD8+"})
+    table = sdata_blobs["table"]
+    table.obs["cd8_pred"] = pd.Categorical([None] * table.n_obs, categories=["CD8+", "other"])
+    table.obs["cd8_pred_confidence"] = np.nan
+    table.uns["cd8_pred_colors"] = list(default_categorical_colors(2))
+    table.uns["classifier_config"] = {"cd8_pred": {"annotation_column": "cd8"}}
+    widget = _open_widget(qtbot, sdata_blobs)
+
+    choose(widget.annotation_column_input, "cd8")
+
+    assert _counts(widget) == {"CD8+": "1", "other": "0"}
+    assert _predicted_counts(widget) == {}
+
+
 def test_removing_the_last_class_asks_for_classes_again(qtbot: QtBot, sdata_blobs: SpatialData) -> None:
     create_annotation_column(sdata_blobs, "table", "cd8", "CD8+")
     widget = _open_widget(qtbot, sdata_blobs)
@@ -580,6 +634,13 @@ def _check_widget_shows_the_table(widget: ObjectClassificationWidget, sdata: Spa
     annotated = list(_object_classes(sdata, "cd8").values())
     assert widget.class_list.class_names == tuple(colors)
     assert _counts(widget) == {name: str(annotated.count(name)) for name in colors}
+    predicted = list(_object_classes(sdata, "cd8_pred").values()) if "cd8_pred" in sdata["table"].obs else []
+    assert _predicted_counts(widget) == ({name: str(predicted.count(name)) for name in colors} if predicted else {})
+    unlisted = [name for name in predicted if name not in colors]
+    unlisted_label = widget.class_list.unlisted_predictions_label
+    assert unlisted_label.isHidden() == (not unlisted)
+    if unlisted:
+        assert unlisted_label.full_text().startswith(f"{len(unlisted)} objects predicted as")
     for name, color in colors.items():
         assert to_rgba(widget.class_list.row_for(name).color) == to_rgba(color)
 

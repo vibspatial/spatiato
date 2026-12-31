@@ -570,6 +570,24 @@ class _RandomActions:
             self._check(to_rgba(row.color) == to_rgba(color), f"{name} has another color in the list")
             self._check(row.count_label.text() == str(column.rows.count(name)), f"the count of {name} is wrong")
 
+        predicted = [name for name in column.predictions if name is not None]
+        self._check(
+            class_list.predictions_header.isHidden() == (not predicted or not column.colors),
+            "the Predictions header does not follow the predictions",
+        )
+        for name in column.colors:
+            label = class_list.row_for(name).predicted_count_label
+            self._check(label.isHidden() == (not predicted), f"the predicted count of {name} is there or not")
+            if predicted:
+                self._check(label.text() == str(predicted.count(name)), f"the predicted count of {name} is wrong")
+        n_unlisted = sum(name not in column.colors for name in predicted)
+        unlisted_label = class_list.unlisted_predictions_label
+        self._check(unlisted_label.isHidden() == (n_unlisted == 0), "the unlisted predictions are named or not")
+        if n_unlisted > 0:
+            objects = "1 object" if n_unlisted == 1 else f"{n_unlisted} objects"
+            text = unlisted_label.full_text()
+            self._check(text.startswith(f"{objects} predicted as"), f"{n_unlisted} predictions are not listed: {text}")
+
     def _check_model(self) -> None:
         """Check the classifier card, and whether the model can be trained and exported."""
         widget = self.widget
@@ -680,6 +698,13 @@ class _RandomActions:
                 (row.class_name, row.color, row.count_label.text(), row.count_label.toolTip())
                 for row in widget.class_list.rows
             ],
+            "predictions": [
+                (row.predicted_count_label.text(), row.predicted_count_label.toolTip())
+                for row in widget.class_list.rows
+                if not row.predicted_count_label.isHidden()
+            ],
+            "unlisted predictions": widget.class_list.unlisted_predictions_label.isHidden()
+            or widget.class_list.unlisted_predictions_label.full_text(),
             "colors": layer.colormap.map(label_ids).round(5).tolist(),
             "enabled": [
                 control.isEnabled()

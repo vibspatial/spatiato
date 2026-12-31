@@ -20,6 +20,7 @@ from spatiato.core.object_classification.annotation import (
     UserClassStateChange,
     add_annotation_class,
     count_annotation_classes,
+    count_predicted_classes,
     create_annotation_column,
     edit_annotation_classes,
     get_annotation_column_names,
@@ -325,6 +326,37 @@ def test_count_annotation_classes_of_one_region(sdata_blobs_multi_region: Spatia
     counts = count_annotation_classes(sdata_blobs_multi_region, "table_multi", "cd8", region="blobs_labels")
 
     assert counts == {"other": 0, "CD8+": int(in_region.sum()), "unsure": 0}
+
+
+def test_count_predicted_classes_has_the_classes_of_the_predictions(sdata_blobs: SpatialData) -> None:
+    """ "other" was removed from the annotations after the training, and "unsure" was added."""
+    _put_column(sdata_blobs, "cd8", ["CD8+", "unsure"], values_at={0: "CD8+"})
+    assert count_predicted_classes(sdata_blobs, TABLE_NAME, "cd8") == {}
+
+    predictions = {0: "CD8+", 1: "CD8+", 4: "other"}
+    _put_predictions(sdata_blobs, ["CD8+", "other", "NK"], values_at=predictions, colors=default_categorical_colors(3))
+
+    assert count_predicted_classes(sdata_blobs, TABLE_NAME, "cd8") == {"CD8+": 2, "other": 1, "NK": 0}
+
+
+def test_count_predicted_classes_leaves_out_a_column_of_the_user(sdata_blobs: SpatialData) -> None:
+    _put_column(sdata_blobs, "cd8", ["CD8+"], values_at={0: "CD8+"})
+    _put_predictions(
+        sdata_blobs, ["CD8+"], values_at={0: "CD8+"}, colors=["#1f77b4"], entry_annotation_column="another_column"
+    )
+
+    assert count_predicted_classes(sdata_blobs, TABLE_NAME, "cd8") == {}
+
+
+def test_count_predicted_classes_of_one_region(sdata_blobs_multi_region: SpatialData) -> None:
+    table = sdata_blobs_multi_region["table_multi"]
+    in_region = (table.obs["region"] == "blobs_labels").to_numpy()
+    table.obs["cd8_pred"] = pd.Categorical(np.where(in_region, "CD8+", "other"))
+    table.uns[CLASSIFIER_CONFIG_KEY] = {"cd8_pred": {"annotation_column": "cd8"}}
+
+    counts = count_predicted_classes(sdata_blobs_multi_region, "table_multi", "cd8", region="blobs_labels")
+
+    assert counts == {"CD8+": int(in_region.sum()), "other": 0}
 
 
 def test_create_annotation_column_writes_one_class_and_no_annotation(sdata_blobs: SpatialData) -> None:

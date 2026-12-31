@@ -356,6 +356,34 @@ def count_annotation_classes(
     return {class_name: int(counts[class_name]) for class_name in classes}
 
 
+def count_predicted_classes(
+    sdata: SpatialData, table_name: str, column_name: str, *, region: str | None = None
+) -> dict[str, int]:
+    """Return for how many rows the annotation column's predictions have each class.
+
+    Counts the rows of the whole table, or with `region` only the rows of that
+    element. Annotated rows are predicted too, so they are included.
+
+    The classes are those of the prediction column, which can differ from
+    those of the annotation column. For example, after "other" is removed
+    from the annotations and "unsure" is added::
+
+        count_annotation_classes(...)    {"CD8+": 120, "unsure": 0}
+        count_predicted_classes(...)     {"CD8+": 58217, "other": 331402}
+
+    Empty when the annotation column has no predictions. A column with the
+    name of its prediction column that is the user's own is not counted.
+    """
+    table = get_table(sdata, table_name)
+    values = _own_prediction_values(table, column_name)
+    if values is None:
+        return {}
+    if region is not None:
+        values = values[table.obs[get_table_metadata(sdata, table_name).region_key] == region]
+    counts = values.value_counts(sort=False, dropna=True)
+    return {class_name: int(counts[class_name]) for class_name in values.cat.categories}
+
+
 def create_annotation_column(
     sdata: SpatialData,
     table_name: str,
