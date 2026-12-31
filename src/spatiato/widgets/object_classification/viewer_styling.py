@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from napari.layers import Labels
     from spatialdata import SpatialData
 
-    from spatiato.widgets.object_classification.annotation_controller import UserClassAnnotationChange
+    from spatiato.widgets.object_classification.annotation_controller import ObjectAnnotationChange
 
 # What the labels layer is colored by. The column each stands for follows from
 # the annotation column, see `color_by_column(...)`.
@@ -81,7 +81,7 @@ class ViewerStylingController:
         self._selected_coordinate_system: str | None = None
         self._selected_table_name: str | None = None
         self._selected_table_metadata: SpatialDataTableMetadata | None = None
-        # `None` only before the first `bind(...)`, when there is no layer either.
+        # `None` while no annotation column is chosen: the labels are then neutral.
         self._selected_annotation_column: str | None = None
         self._color_by: ColorBy = COLOR_BY_ANNOTATIONS
 
@@ -102,12 +102,14 @@ class ViewerStylingController:
         table_name: str | None,
         coordinate_system: str | None = None,
         *,
-        annotation_column: str,
+        annotation_column: str | None,
     ) -> None:
         """Bind styling to the selected labels layer, and to an annotation column of the selected table.
 
         The classes of the column are names or positive integers. The table
-        does not need to have the column, or its predictions, yet.
+        does not need to have the column, or its predictions, yet. Without an
+        annotation column, a label with a table row is neutral, and one
+        without is transparent, as it is with a column.
         """
         next_layer = None
         if sdata is not None and labels_name is not None:
@@ -160,6 +162,24 @@ class ViewerStylingController:
             feature_rows = self._get_region_feature_rows()
 
         default_color = self._get_not_in_table_color()
+        if self._selected_annotation_column is None:
+            # There are no classes to color by, so only show which labels have a
+            # table row. Every object gets a missing value and is drawn neutral; a
+            # label without a row is not in the series and gets `default_color`.
+            missing_values = pd.Series(
+                pd.Categorical([pd.NA] * len(feature_rows), categories=[]),
+                index=feature_rows.index,
+            )
+            self._labels_layer.colormap = compact_categorical_label_colormap_from_values(
+                missing_values,
+                categories=[],
+                palette=[],
+                default_color=default_color,
+                missing_color=DEFAULT_NEUTRAL_COLOR,
+                background_value=0,
+            )
+            return
+
         color_column = self._column(self._color_by)
         if self._color_by == COLOR_BY_CONFIDENCE:
             self._labels_layer.colormap = compact_continuous_label_colormap_from_values(
@@ -214,8 +234,8 @@ class ViewerStylingController:
             instance_key=instance_key,
         )
 
-    def refresh_user_class_colormap_and_feature(self, change: UserClassAnnotationChange) -> bool:
-        """Refresh one user-class annotation in labels colors and features.
+    def refresh_annotated_object(self, change: ObjectAnnotationChange) -> bool:
+        """Refresh the color and the features of one object whose class changed.
 
         Returns ``True`` when the row-scoped update was fully applied. Returns
         ``False`` when the caller should fall back to a normal full refresh.
@@ -223,43 +243,43 @@ class ViewerStylingController:
         if self._labels_layer is None or self._color_by != COLOR_BY_ANNOTATIONS:
             return False
 
-        feature_rows = self._build_user_class_annotation_features(change)
+        feature_rows = self._build_annotated_object_features(change)
         if feature_rows is None:
             return False
 
-        self._refresh_compact_user_class_colormap_and_feature(change, feature_rows)
+        self._refresh_compact_annotated_object(change, feature_rows)
         return True
 
-    def _refresh_compact_user_class_colormap_and_feature(
+    def _refresh_compact_annotated_object(
         self,
-        change: UserClassAnnotationChange,
+        change: ObjectAnnotationChange,
         feature_rows: pd.DataFrame,
     ) -> bool:
         colormap = getattr(self._labels_layer, "colormap", None)
         if not isinstance(colormap, CompactLabelColormap):
             raise RuntimeError(
-                "Cannot update user-class annotation colors row-scoped: "
-                "the labels layer is not using CompactLabelColormap."
+                "Cannot update the color of one annotated object: the labels layer is not using CompactLabelColormap."
             )
 
         refresh = self._labels_layer.refresh
 
         instance_id = int(change.instance_id)
-        class_id = change.class_id
-        if class_id is None:
+        class_name = change.class_name
+        if class_name is None:
             # Clearing the class does not remove the object from the table: its row
             # stays, without a class. Color it as unlabeled (neutral), not
             # as an object without a table row (transparent).
             result = colormap.set_label_missing(instance_id)
         else:
-            class_id = int(class_id)
-            class_color_lookup = self._get_valid_user_class_color_lookup()
+            class_color_lookup = self._get_valid_annotation_color_lookup()
             if class_color_lookup is None:
-                raise RuntimeError("Cannot update compact user-class coloring without valid user-class colors.")
-            class_color = class_color_lookup.get(class_id)
+                raise RuntimeError("Cannot update the color of one annotated object without the annotation column.")
+            class_color = class_color_lookup.get(class_name)
             if class_color is None:
-                raise RuntimeError(f"Cannot update compact user-class coloring: class `{class_id}` has no color.")
-            result = colormap.set_label_value(instance_id, class_id, value_color=class_color)
+                raise RuntimeError(
+                    f"Cannot update the color of one annotated object: class `{class_name}` has no color."
+                )
+            result = colormap.set_label_value(instance_id, class_name, value_color=class_color)
 
         self._labels_layer.features = feature_rows
         if result.texture_table_changed or _colors_labels_by_label_id_on_gpu(self._labels_layer):
@@ -276,8 +296,8 @@ class ViewerStylingController:
         refresh(extent=False)
         return True
 
-    def refresh_user_class_feature_only(self, change: UserClassAnnotationChange) -> bool:
-        """Refresh one user-class feature value without repainting label colors.
+    def refresh_annotated_object_features(self, change: ObjectAnnotationChange) -> bool:
+        """Refresh the features of one object whose class changed, without repainting label colors.
 
         This is the direct-annotation fast path for coloring by predictions or
         confidence: annotation changes the annotation column, while those
@@ -286,17 +306,14 @@ class ViewerStylingController:
         if self._labels_layer is None:
             return False
 
-        feature_rows = self._build_user_class_annotation_features(change)
+        feature_rows = self._build_annotated_object_features(change)
         if feature_rows is None:
             return False
 
         self._labels_layer.features = feature_rows
         return True
 
-    def _build_user_class_annotation_features(
-        self,
-        change: UserClassAnnotationChange,
-    ) -> pd.DataFrame | None:
+    def _build_annotated_object_features(self, change: ObjectAnnotationChange) -> pd.DataFrame | None:
         features = getattr(self._labels_layer, "features", None)
         if not isinstance(features, pd.DataFrame) or features.empty:
             return None
@@ -311,11 +328,11 @@ class ViewerStylingController:
 
         updated_features = features.copy()
         updated_features.loc[matching_rows, annotation_column] = (
-            pd.NA if change.class_id is None else int(change.class_id)
+            pd.NA if change.class_name is None else change.class_name
         )
         return updated_features
 
-    def _get_valid_user_class_color_lookup(self) -> dict[str | int, np.ndarray] | None:
+    def _get_valid_annotation_color_lookup(self) -> dict[str | int, np.ndarray] | None:
         table = self._get_bound_table()
         annotation_column = self._column(COLOR_BY_ANNOTATIONS)
         if table is None or annotation_column not in table.obs:
@@ -360,13 +377,15 @@ class ViewerStylingController:
 
         The returned rows are indexed by label/instance id and include the
         annotation column, its prediction column and its confidence column,
-        also those the table does not have yet, without values. This is scoped
-        to the currently selected labels element, not necessarily the complete
-        table.
+        also those the table does not have yet, without values. Without an
+        annotation column, the rows have no columns. This is scoped to the
+        currently selected labels element, not necessarily the complete table.
         """
         region_rows = self._get_region_rows_by_instance()
         feature_rows = pd.DataFrame(index=region_rows.index.astype("int64", copy=False))
         feature_rows.index.name = "index"
+        if self._selected_annotation_column is None:
+            return feature_rows
 
         for class_column in (self._column(COLOR_BY_ANNOTATIONS), self._column(COLOR_BY_PREDICTIONS)):
             if class_column in region_rows:

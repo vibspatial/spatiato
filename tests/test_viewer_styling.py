@@ -14,15 +14,10 @@ import spatiato.widgets.object_classification.viewer_styling as viewer_styling_m
 from spatiato.core.class_palette import (
     DEFAULT_NEUTRAL_COLOR,
     default_categorical_colors,
-    default_class_colors,
 )
-from spatiato.core.object_classification.annotation import (
-    USER_CLASS_COLORS_KEY,
-    USER_CLASS_COLUMN,
-    UserClassStateChange,
-)
+from spatiato.core.object_classification.annotation import AnnotationStateChange
 from spatiato.viewer.labels_colormap import CompactLabelColormap
-from spatiato.widgets.object_classification.annotation_controller import UserClassAnnotationChange
+from spatiato.widgets.object_classification.annotation_controller import ObjectAnnotationChange
 from spatiato.widgets.object_classification.viewer_styling import (
     COLOR_BY_ANNOTATIONS,
     COLOR_BY_CONFIDENCE,
@@ -32,23 +27,22 @@ from spatiato.widgets.object_classification.viewer_styling import (
     color_by_column,
 )
 
-# The prediction columns of `user_class`.
-PRED_CLASS_COLUMN = "user_class_pred"
-PRED_CONFIDENCE_COLUMN = "user_class_pred_confidence"
-PRED_CLASS_COLORS_KEY = "user_class_pred_colors"
+# The annotation column of these tests, and what is derived from its name.
+COLUMN = "cell_type"
+COLORS_KEY = "cell_type_colors"
+PRED_CLASS_COLUMN = "cell_type_pred"
+PRED_CONFIDENCE_COLUMN = "cell_type_pred_confidence"
+PRED_CLASS_COLORS_KEY = "cell_type_pred_colors"
+
+# The colors the classes are stored with, unless a test gives others.
+CLASS_COLORS = {"CD8+": "#e41a1c", "other": "#377eb8", "NK": "#4daf4a"}
 
 
-def _user_class_annotation_change(
-    instance_id: int,
-    class_id: int | None,
-) -> UserClassAnnotationChange:
-    return UserClassAnnotationChange(
+def _annotation_change(instance_id: int, class_name: str | None) -> ObjectAnnotationChange:
+    return ObjectAnnotationChange(
         instance_id=instance_id,
-        class_id=class_id,
-        state_change=UserClassStateChange(
-            user_class_changed=True,
-            palette_changed=False,
-        ),
+        class_name=class_name,
+        state_change=AnnotationStateChange(annotation_changed=True, palette_changed=False),
     )
 
 
@@ -91,7 +85,7 @@ class _FakeViewerAdapter:
 def _make_controller(
     sdata: SpatialData,
     layer: _FakeLabelsLayer,
-    annotation_column: str = USER_CLASS_COLUMN,
+    annotation_column: str | None = COLUMN,
 ) -> ViewerStylingController:
     controller = ViewerStylingController(_FakeViewerAdapter(layer))
     controller.bind(sdata, "blobs_labels", "table", annotation_column=annotation_column)
@@ -99,26 +93,26 @@ def _make_controller(
 
 
 def _feature_rows(
-    user_class_by_instance: dict[int, int | None],
+    class_by_instance: dict[int, str | None],
     *,
-    pred_class_by_instance: dict[int, int | None] | None = None,
+    pred_class_by_instance: dict[int, str | None] | None = None,
     pred_confidence_by_instance: dict[int, float] | None = None,
 ) -> pd.DataFrame:
-    instance_ids = sorted(user_class_by_instance)
+    instance_ids = sorted(class_by_instance)
     pred_class_by_instance = pred_class_by_instance or {}
     pred_confidence_by_instance = pred_confidence_by_instance or {}
     index = pd.Index(instance_ids, name="index", dtype="int64")
     return pd.DataFrame(
         {
-            USER_CLASS_COLUMN: pd.Series(
-                [user_class_by_instance[instance_id] for instance_id in instance_ids],
+            COLUMN: pd.Series(
+                [class_by_instance[instance_id] for instance_id in instance_ids],
                 index=index,
-                dtype="Int64",
+                dtype="string",
             ),
             PRED_CLASS_COLUMN: pd.Series(
                 [pred_class_by_instance.get(instance_id, pd.NA) for instance_id in instance_ids],
                 index=index,
-                dtype="Int64",
+                dtype="string",
             ),
             PRED_CONFIDENCE_COLUMN: pd.Series(
                 [pred_confidence_by_instance.get(instance_id, np.nan) for instance_id in instance_ids],
@@ -130,11 +124,11 @@ def _feature_rows(
     )
 
 
-def _set_user_classes(
+def _set_classes(
     sdata: SpatialData,
-    class_by_instance: dict[int, int],
+    class_by_instance: dict[int, str],
     *,
-    categories: list[int],
+    categories: list[str],
     colors: list[str] | None = None,
 ) -> None:
     table = sdata["table"]
@@ -142,19 +136,19 @@ def _set_user_classes(
         class_by_instance.get(int(instance_id), pd.NA) if str(region) == "blobs_labels" else pd.NA
         for region, instance_id in zip(table.obs["region"], table.obs["instance_id"], strict=True)
     ]
-    table.obs[USER_CLASS_COLUMN] = pd.Series(
+    table.obs[COLUMN] = pd.Series(
         pd.Categorical(values, categories=categories),
         index=table.obs.index,
-        name=USER_CLASS_COLUMN,
+        name=COLUMN,
     )
-    table.uns[USER_CLASS_COLORS_KEY] = colors or default_class_colors(categories)
+    table.uns[COLORS_KEY] = colors or [CLASS_COLORS[name] for name in categories]
 
 
 def _set_pred_classes(
     sdata: SpatialData,
-    class_by_instance: dict[int, int],
+    class_by_instance: dict[int, str],
     *,
-    categories: list[int],
+    categories: list[str],
     colors: list[str] | None = None,
 ) -> None:
     table = sdata["table"]
@@ -167,27 +161,22 @@ def _set_pred_classes(
         index=table.obs.index,
         name=PRED_CLASS_COLUMN,
     )
-    table.uns[PRED_CLASS_COLORS_KEY] = colors or default_class_colors(categories)
+    table.uns[PRED_CLASS_COLORS_KEY] = colors or [CLASS_COLORS[name] for name in categories]
 
 
 def _expected_rgba(color: str) -> np.ndarray:
     return np.asarray(to_rgba(color), dtype=np.float32)
 
 
-def _expected_class_rgba(class_id: int) -> np.ndarray:
-    return _expected_rgba(default_class_colors([class_id])[0])
-
-
-def test_user_class_annotation_change_rejects_negative_class_id() -> None:
-    with pytest.raises(ValueError, match="positive"):
-        _user_class_annotation_change(instance_id=5, class_id=-1)
+def _expected_class_rgba(class_name: str) -> np.ndarray:
+    return _expected_rgba(CLASS_COLORS[class_name])
 
 
 def test_refresh_reuses_one_region_feature_snapshot(monkeypatch: pytest.MonkeyPatch, sdata_blobs: SpatialData) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4, 6: None})
+    feature_rows = _feature_rows({1: None, 5: "CD8+", 6: None})
     calls = 0
 
     def fake_feature_rows() -> pd.DataFrame:
@@ -203,21 +192,21 @@ def test_refresh_reuses_one_region_feature_snapshot(monkeypatch: pytest.MonkeyPa
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert len(layer.colormap.color_dict) <= 3
     np.testing.assert_allclose(layer.colormap.map(0), np.zeros(4, dtype=np.float32))
-    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba(4))
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba("CD8+"))
     np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
     np.testing.assert_allclose(layer.colormap.map(99), np.zeros(4, dtype=np.float32))
     assert layer.refresh_count == 0
-    assert USER_CLASS_COLUMN in layer.features.columns
+    assert COLUMN in layer.features.columns
 
 
-def test_user_class_color_lookup_does_not_read_the_values_of_all_rows(
+def test_annotation_color_lookup_does_not_read_the_values_of_all_rows(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4, 6: None})
+    feature_rows = _feature_rows({1: None, 5: "CD8+", 6: None})
 
     def fail_reading_values(*args: Any, **kwargs: Any) -> pd.Series:
         del args, kwargs
@@ -228,27 +217,27 @@ def test_user_class_color_lookup_does_not_read_the_values_of_all_rows(
     controller.refresh_layer_colors(feature_rows=feature_rows)
 
     assert isinstance(layer.colormap, CompactLabelColormap)
-    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba(4))
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba("CD8+"))
     np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
 
 
-def test_user_class_coloring_uses_missing_palette_fallback_without_table_mutation(
+def test_annotation_coloring_uses_missing_palette_fallback_without_table_mutation(
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4, 7])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+", "other"])
     table = sdata_blobs["table"]
-    table.uns.pop(USER_CLASS_COLORS_KEY)
+    table.uns.pop(COLORS_KEY)
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
 
-    controller.refresh_layer_colors(feature_rows=_feature_rows({5: 4}))
+    controller.refresh_layer_colors(feature_rows=_feature_rows({5: "CD8+"}))
 
-    assert USER_CLASS_COLORS_KEY not in table.uns
+    assert COLORS_KEY not in table.uns
     np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba(default_categorical_colors(2)[0]))
 
 
-def test_all_unlabeled_user_class_coloring_draws_labels_neutral(sdata_blobs: SpatialData) -> None:
-    _set_user_classes(sdata_blobs, {}, categories=[])
+def test_coloring_without_annotated_objects_draws_labels_neutral(sdata_blobs: SpatialData) -> None:
+    _set_classes(sdata_blobs, {}, categories=[])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
     feature_rows = _feature_rows({1: None, 5: None, 6: None})
@@ -271,7 +260,7 @@ def test_absent_class_and_prediction_sources_remain_read_only_and_neutral(
     controller.set_color_by(COLOR_BY_PREDICTIONS)
     controller.set_color_by(COLOR_BY_CONFIDENCE)
 
-    assert USER_CLASS_COLUMN not in table.obs
+    assert COLUMN not in table.obs
     assert PRED_CLASS_COLUMN not in table.obs
     assert PRED_CONFIDENCE_COLUMN not in table.obs
     assert PRED_CLASS_COLORS_KEY not in table.uns
@@ -282,13 +271,13 @@ def test_pred_class_color_lookup_does_not_read_the_values_of_all_rows(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
+    _set_pred_classes(sdata_blobs, {5: "other", 6: "other"}, categories=["other"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
     controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
         {1: None, 5: None, 6: None},
-        pred_class_by_instance={1: None, 5: 2, 6: 2},
+        pred_class_by_instance={1: None, 5: "other", 6: "other"},
     )
 
     def fail_reading_values(*args: Any, **kwargs: Any) -> pd.Series:
@@ -301,18 +290,18 @@ def test_pred_class_color_lookup_does_not_read_the_values_of_all_rows(
 
     assert isinstance(layer.colormap, CompactLabelColormap)
     np.testing.assert_allclose(layer.colormap.map(1), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
-    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba(2))
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba("other"))
 
 
 def test_pred_class_coloring_uses_the_stored_prediction_colors(
     sdata_blobs: SpatialData,
 ) -> None:
-    """The predictions show the colors of `user_class_pred_colors`, also where the annotations have another color."""
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4], colors=["#123456"])
+    """The predictions show the colors of `cell_type_pred_colors`, also where the annotations have another color."""
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"], colors=["#123456"])
     _set_pred_classes(
         sdata_blobs,
-        {5: 4, 6: 7},
-        categories=[4, 7],
+        {5: "CD8+", 6: "other"},
+        categories=["CD8+", "other"],
         colors=["#aa0000", "#00bb00"],
     )
     table = sdata_blobs["table"]
@@ -323,8 +312,8 @@ def test_pred_class_coloring_uses_the_stored_prediction_colors(
 
     controller.refresh_layer_colors(
         feature_rows=_feature_rows(
-            {5: 4, 6: None},
-            pred_class_by_instance={5: 4, 6: 7},
+            {5: "CD8+", 6: None},
+            pred_class_by_instance={5: "CD8+", 6: "other"},
         )
     )
 
@@ -377,7 +366,7 @@ def test_coloring_by_class_names_uses_the_stored_colors(sdata_blobs: SpatialData
 
     features = layer.features.set_index("index")
     assert {"cd8", "cd8_pred", "cd8_pred_confidence"} <= set(features.columns)
-    assert USER_CLASS_COLUMN not in features
+    assert COLUMN not in features
     assert features.loc[5, "cd8"] == "CD8+"
     assert pd.isna(features.loc[6, "cd8"])
     assert features.loc[6, "cd8_pred"] == "other"
@@ -412,13 +401,13 @@ def test_styling_before_bind_fails(sdata_blobs: SpatialData) -> None:
         controller._column(COLOR_BY_ANNOTATIONS)
 
 
-def test_user_class_color_lookup_rejects_invalid_table_state(sdata_blobs: SpatialData) -> None:
+def test_annotation_color_lookup_rejects_invalid_table_state(sdata_blobs: SpatialData) -> None:
     table = sdata_blobs["table"]
-    table.obs[USER_CLASS_COLUMN] = pd.Series(1, index=table.obs.index, name=USER_CLASS_COLUMN, dtype="int64")
-    table.uns[USER_CLASS_COLORS_KEY] = default_class_colors([1])
+    table.obs[COLUMN] = pd.Series(1, index=table.obs.index, name=COLUMN, dtype="int64")
+    table.uns[COLORS_KEY] = ["#e41a1c"]
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4})
+    feature_rows = _feature_rows({1: None, 5: "CD8+"})
 
     with pytest.raises(viewer_styling_module.ClassStateError, match="categorical dtype"):
         controller.refresh_layer_colors(feature_rows=feature_rows)
@@ -430,10 +419,10 @@ def test_refresh_layer_methods_still_work_without_precomputed_feature_rows(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4})
+    feature_rows = _feature_rows({1: None, 5: "CD8+"})
     calls = 0
 
     def fake_feature_rows() -> pd.DataFrame:
@@ -448,18 +437,18 @@ def test_refresh_layer_methods_still_work_without_precomputed_feature_rows(
 
     assert calls == 2
     assert isinstance(layer.colormap, CompactLabelColormap)
-    assert USER_CLASS_COLUMN in layer.features.columns
+    assert COLUMN in layer.features.columns
 
 
 def test_pred_class_coloring_uses_neutral_fallback_for_missing_predictions(sdata_blobs: SpatialData) -> None:
-    _set_user_classes(sdata_blobs, {}, categories=[])
-    _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
+    _set_classes(sdata_blobs, {}, categories=[])
+    _set_pred_classes(sdata_blobs, {5: "other", 6: "other"}, categories=["other"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
     controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
         {1: None, 5: None, 6: None},
-        pred_class_by_instance={1: None, 5: 2, 6: 2},
+        pred_class_by_instance={1: None, 5: "other", 6: "other"},
     )
 
     controller.refresh_layer_colors(feature_rows=feature_rows)
@@ -477,7 +466,7 @@ def test_pred_class_coloring_uses_neutral_fallback_for_missing_predictions(sdata
 def test_pred_confidence_coloring_uses_compact_continuous_colormap_without_explicit_refresh(
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {}, categories=[])
+    _set_classes(sdata_blobs, {}, categories=[])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
     controller.set_color_by(COLOR_BY_CONFIDENCE)
@@ -505,7 +494,7 @@ def test_pred_confidence_coloring_uses_compact_continuous_colormap_without_expli
 def test_coloring_without_bound_table_keeps_all_labels_neutral(sdata_blobs: SpatialData, color_by: str) -> None:
     layer = _FakeLabelsLayer()
     controller = ViewerStylingController(_FakeViewerAdapter(layer))
-    controller.bind(sdata_blobs, "blobs_labels", None, annotation_column=USER_CLASS_COLUMN)
+    controller.bind(sdata_blobs, "blobs_labels", None, annotation_column=COLUMN)
     controller.set_color_by(color_by)
 
     controller.refresh()
@@ -516,14 +505,35 @@ def test_coloring_without_bound_table_keeps_all_labels_neutral(sdata_blobs: Spat
     np.testing.assert_allclose(layer.colormap.map(99), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
 
 
-def test_row_scoped_user_class_annotation_inserts_compact_label_and_refreshes_layer(
+@pytest.mark.parametrize("color_by", COLOR_BY_OPTIONS)
+def test_coloring_without_annotation_column_shows_which_labels_have_a_table_row(
+    sdata_blobs: SpatialData, color_by: str
+) -> None:
+    """Before a column is chosen, a label with a table row is neutral and one without is transparent."""
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
+    layer = _FakeLabelsLayer()
+    controller = _make_controller(sdata_blobs, layer, annotation_column=None)
+    controller.set_color_by(color_by)
+
+    controller.refresh()
+
+    assert isinstance(layer.colormap, CompactLabelColormap)
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
+    np.testing.assert_allclose(layer.colormap.map(99), np.zeros(4, dtype=np.float32))
+    obs = sdata_blobs["table"].obs
+    assert set(layer.features["index"]) == set(obs.loc[obs["region"] == "blobs_labels", "instance_id"])
+    assert COLUMN not in layer.features
+
+
+def test_row_scoped_annotation_inserts_compact_label_and_refreshes_layer(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4, 6: None})
+    feature_rows = _feature_rows({1: None, 5: "CD8+", 6: None})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     original_colormap = layer.colormap
@@ -533,31 +543,29 @@ def test_row_scoped_user_class_annotation_inserts_compact_label_and_refreshes_la
 
     monkeypatch.setattr(controller, "_get_region_feature_rows", fail_full_feature_rows)
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=6, class_id=4)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=6, class_name="CD8+"))
 
     assert handled is True
     assert layer.colormap is original_colormap
     assert layer.refresh_count == 1
     assert layer.refresh_kwargs == [{"extent": False}]
     assert layer.events.colormap.call_count == 0
-    assert layer.features.set_index("index").loc[6, USER_CLASS_COLUMN] == 4
+    assert layer.features.set_index("index").loc[6, COLUMN] == "CD8+"
     assert isinstance(layer.colormap, CompactLabelColormap)
-    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba(4))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba("CD8+"))
     mapping = layer.colormap._compact_mapping
     assert 6 in mapping.label_ids
     assert bool(np.all(mapping.label_ids[1:] > mapping.label_ids[:-1]))
 
 
-def test_row_scoped_user_class_annotation_clear_uses_missing_color_and_refreshes_layer(
+def test_row_scoped_annotation_clear_uses_missing_color_and_refreshes_layer(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4, 6: None})
+    feature_rows = _feature_rows({1: None, 5: "CD8+", 6: None})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     original_colormap = layer.colormap
@@ -567,16 +575,14 @@ def test_row_scoped_user_class_annotation_clear_uses_missing_color_and_refreshes
 
     monkeypatch.setattr(controller, "_get_region_feature_rows", fail_full_feature_rows)
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=5, class_id=None)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=5, class_name=None))
 
     assert handled is True
     assert layer.colormap is original_colormap
     assert layer.refresh_count == 1
     assert layer.refresh_kwargs == [{"extent": False}]
     assert layer.events.colormap.call_count == 0
-    assert pd.isna(layer.features.set_index("index").loc[5, USER_CLASS_COLUMN])
+    assert pd.isna(layer.features.set_index("index").loc[5, COLUMN])
     assert isinstance(layer.colormap, CompactLabelColormap)
     mapping = layer.colormap._compact_mapping
     position = int(np.searchsorted(mapping.label_ids, 5))
@@ -586,13 +592,13 @@ def test_row_scoped_user_class_annotation_clear_uses_missing_color_and_refreshes
     np.testing.assert_allclose(layer.colormap.map(99), np.zeros(4, dtype=np.float32))
 
 
-def test_row_scoped_user_class_annotation_clear_uses_reserved_missing_color_when_all_rows_were_labeled(
+def test_row_scoped_annotation_clear_uses_reserved_missing_color_when_all_rows_were_labeled(
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4, 6: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+", 6: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({5: 4, 6: 4})
+    feature_rows = _feature_rows({5: "CD8+", 6: "CD8+"})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     original_colormap = layer.colormap
@@ -600,9 +606,7 @@ def test_row_scoped_user_class_annotation_clear_uses_reserved_missing_color_when
     original_texture_count = len(original_colormap._compact_mapping.texture_rgba)
     assert original_colormap._compact_mapping.missing_texture_code is not None
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=5, class_id=None)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=5, class_name=None))
 
     assert handled is True
     assert layer.colormap is original_colormap
@@ -610,26 +614,23 @@ def test_row_scoped_user_class_annotation_clear_uses_reserved_missing_color_when
     assert layer.refresh_kwargs == [{"extent": False}]
     assert len(layer.colormap._compact_mapping.texture_rgba) == original_texture_count
     np.testing.assert_allclose(layer.colormap.map(5), _expected_rgba(DEFAULT_NEUTRAL_COLOR))
-    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba(4))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba("CD8+"))
     np.testing.assert_allclose(layer.colormap.map(99), np.zeros(4, dtype=np.float32))
 
 
-def test_row_scoped_user_class_annotation_updates_existing_compact_label(
+def test_row_scoped_annotation_updates_existing_compact_label(
     sdata_blobs: SpatialData,
 ) -> None:
-    colors = default_class_colors([4, 7])
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4, 7], colors=colors)
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+", "other"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({5: 4})
+    feature_rows = _feature_rows({5: "CD8+"})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     original_colormap = layer.colormap
-    _set_user_classes(sdata_blobs, {5: 7}, categories=[4, 7], colors=colors)
+    _set_classes(sdata_blobs, {5: "other"}, categories=["CD8+", "other"])
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=5, class_id=7)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=5, class_name="other"))
 
     assert handled is True
     assert layer.colormap is original_colormap
@@ -637,7 +638,7 @@ def test_row_scoped_user_class_annotation_updates_existing_compact_label(
     assert layer.events.colormap.call_count == 0
     assert isinstance(layer.colormap, CompactLabelColormap)
     assert 5 in layer.colormap._compact_mapping.label_ids
-    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba(7))
+    np.testing.assert_allclose(layer.colormap.map(5), _expected_class_rgba("other"))
 
 
 @pytest.mark.parametrize(
@@ -652,29 +653,26 @@ def test_row_scoped_user_class_annotation_updates_existing_compact_label(
         (np.int64, 0),
     ],
 )
-@pytest.mark.parametrize("class_id", [7, None], ids=["existing_class", "clear"])
-def test_row_scoped_user_class_annotation_notifies_colormap_for_label_id_textures(
+@pytest.mark.parametrize("class_name", ["other", None], ids=["existing_class", "clear"])
+def test_row_scoped_annotation_notifies_colormap_for_label_id_textures(
     sdata_blobs: SpatialData,
     dtype: type[np.integer],
     expected_colormap_events: int,
-    class_id: int | None,
+    class_name: str | None,
 ) -> None:
     # 8/16-bit labels are colored by label id in a vispy lookup texture that is
     # only rebuilt on a colormap event, so even edits that reuse an existing
     # texture row must emit one. Larger dtypes are recoded by the refresh.
-    colors = default_class_colors([4, 7])
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4, 7], colors=colors)
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+", "other"])
     layer = _FakeLabelsLayer(dtype)
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({5: 4})
+    feature_rows = _feature_rows({5: "CD8+"})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     assert isinstance(layer.colormap, CompactLabelColormap)
     original_texture_count = len(layer.colormap._compact_mapping.texture_rgba)
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=5, class_id=class_id)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=5, class_name=class_name))
 
     assert handled is True
     assert len(layer.colormap._compact_mapping.texture_rgba) == original_texture_count
@@ -682,24 +680,20 @@ def test_row_scoped_user_class_annotation_notifies_colormap_for_label_id_texture
     assert layer.refresh_kwargs == [{"extent": False}]
 
 
-def test_row_scoped_user_class_annotation_appends_new_class_texture(
+def test_row_scoped_annotation_appends_new_class_texture(
     sdata_blobs: SpatialData,
 ) -> None:
-    initial_colors = default_class_colors([4])
-    updated_colors = default_class_colors([4, 9])
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4], colors=initial_colors)
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({5: 4, 6: None})
+    feature_rows = _feature_rows({5: "CD8+", 6: None})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     assert isinstance(layer.colormap, CompactLabelColormap)
     original_texture_count = len(layer.colormap._compact_mapping.texture_rgba)
-    _set_user_classes(sdata_blobs, {5: 4, 6: 9}, categories=[4, 9], colors=updated_colors)
+    _set_classes(sdata_blobs, {5: "CD8+", 6: "NK"}, categories=["CD8+", "NK"])
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=6, class_id=9)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=6, class_name="NK"))
 
     assert handled is True
     assert layer.refresh_kwargs == [{"extent": False}]
@@ -708,18 +702,18 @@ def test_row_scoped_user_class_annotation_appends_new_class_texture(
     mapping = layer.colormap._compact_mapping
     assert len(mapping.texture_rgba) == original_texture_count + 1
     assert mapping.value_texture_codes is not None
-    assert mapping.value_texture_codes[9] == len(mapping.texture_rgba) - 1
+    assert mapping.value_texture_codes["NK"] == len(mapping.texture_rgba) - 1
     assert 6 in mapping.label_ids
-    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba(9))
+    np.testing.assert_allclose(layer.colormap.map(6), _expected_class_rgba("NK"))
 
 
-def test_row_scoped_user_class_annotation_requires_compact_colormap(
+def test_row_scoped_annotation_requires_compact_colormap(
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({5: 4})
+    feature_rows = _feature_rows({5: "CD8+"})
     controller.refresh_layer_features(feature_rows=feature_rows)
     layer.colormap = DirectLabelColormap(
         color_dict={
@@ -731,25 +725,25 @@ def test_row_scoped_user_class_annotation_requires_compact_colormap(
     )
 
     with pytest.raises(RuntimeError, match="CompactLabelColormap"):
-        controller.refresh_user_class_colormap_and_feature(_user_class_annotation_change(instance_id=5, class_id=4))
+        controller.refresh_annotated_object(_annotation_change(instance_id=5, class_name="CD8+"))
 
     assert layer.refresh_count == 0
     assert layer.events.colormap.call_count == 0
     assert isinstance(layer.colormap, DirectLabelColormap)
 
 
-def test_row_scoped_user_class_feature_only_refresh_keeps_prediction_colormap(
+def test_row_scoped_feature_only_refresh_keeps_prediction_colormap(
     monkeypatch: pytest.MonkeyPatch,
     sdata_blobs: SpatialData,
 ) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
-    _set_pred_classes(sdata_blobs, {5: 2, 6: 2}, categories=[2])
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
+    _set_pred_classes(sdata_blobs, {5: "other", 6: "other"}, categories=["other"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
     controller.set_color_by(COLOR_BY_PREDICTIONS)
     feature_rows = _feature_rows(
-        {1: None, 5: 4, 6: None},
-        pred_class_by_instance={1: None, 5: 2, 6: 2},
+        {1: None, 5: "CD8+", 6: None},
+        pred_class_by_instance={1: None, 5: "other", 6: "other"},
     )
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
@@ -761,28 +755,26 @@ def test_row_scoped_user_class_feature_only_refresh_keeps_prediction_colormap(
 
     monkeypatch.setattr(controller, "_get_region_feature_rows", fail_full_feature_rows)
 
-    handled = controller.refresh_user_class_feature_only(_user_class_annotation_change(instance_id=6, class_id=4))
+    handled = controller.refresh_annotated_object_features(_annotation_change(instance_id=6, class_name="CD8+"))
 
     assert handled is True
     assert layer.colormap is original_colormap
     assert layer.refresh_count == original_refresh_count
-    assert layer.features.set_index("index").loc[6, USER_CLASS_COLUMN] == 4
-    assert pd.isna(layer.features.set_index("index").loc[1, USER_CLASS_COLUMN])
+    assert layer.features.set_index("index").loc[6, COLUMN] == "CD8+"
+    assert pd.isna(layer.features.set_index("index").loc[1, COLUMN])
 
 
-def test_row_scoped_user_class_annotation_returns_false_for_missing_feature_row(sdata_blobs: SpatialData) -> None:
-    _set_user_classes(sdata_blobs, {5: 4}, categories=[4])
+def test_row_scoped_annotation_returns_false_for_missing_feature_row(sdata_blobs: SpatialData) -> None:
+    _set_classes(sdata_blobs, {5: "CD8+"}, categories=["CD8+"])
     layer = _FakeLabelsLayer()
     controller = _make_controller(sdata_blobs, layer)
-    feature_rows = _feature_rows({1: None, 5: 4, 6: None})
+    feature_rows = _feature_rows({1: None, 5: "CD8+", 6: None})
     controller.refresh_layer_colors(feature_rows=feature_rows)
     controller.refresh_layer_features(feature_rows=feature_rows)
     original_color_keys = set(layer.colormap.color_dict)
     original_features = layer.features.copy()
 
-    handled = controller.refresh_user_class_colormap_and_feature(
-        _user_class_annotation_change(instance_id=99, class_id=4)
-    )
+    handled = controller.refresh_annotated_object(_annotation_change(instance_id=99, class_name="CD8+"))
 
     assert handled is False
     assert set(layer.colormap.color_dict) == original_color_keys
