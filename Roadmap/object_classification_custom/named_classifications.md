@@ -4,7 +4,7 @@ Status: data model and widget agreed, with renaming and removing a class. The
 widget's layout was agreed from the Object Classification mockups, step 3 of
 [`ui/ui_cleanup.md`](../ui/ui_cleanup.md). Steps 1 to 5 of the
 [order of the work](#order-of-the-work) are done; step 6, the widget, is
-agreed in seven parts.
+agreed in seven parts, of which parts 1 and 2 are done.
 
 ## Goal
 
@@ -350,9 +350,10 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
    | 6. Status card | One card in place of five | The agreed card states |
    | 7. Replaced colours | The core reports why colours changed | A message when stored colours were replaced |
 
-   1. **Training and colouring.** The classifier controller and the viewer
+   1. **Training and colouring.** Done. The classifier controller and the viewer
       styling get the annotation column when they bind. The widget still
-      passes `user_class`, with integers.
+      passes `user_class`, with integers. Recolouring one object after a click
+      still takes an integer class; names come there with part 3.
       - The predictions go to the derived columns, `user_class_pred` and
         `user_class_pred_confidence`, as headless already writes them. Nothing
         writes `pred_class` any more. As in headless, prediction columns of
@@ -366,8 +367,10 @@ of the layout. The annotation parts sit in the "Annotate objects" section:
         controller, with its worker and its export, instead of a model that
         the test fits itself. It comes with this part, so that it protects the
         switch.
-   2. **Class list.** The list of "The Widget", with its own tests: adding a
-      class, the active class, counts, renaming in place and the ×.
+   2. **Class list.** Done. The list of "The Widget", with its own tests: adding
+      a class, the active class, counts, renaming in place and the ×. The list
+      only asks for a change. Changing the table, and the question before a
+      class that objects have is removed, come with part 3.
    3. **The switch.** The Annotations field with "Create column…", the class
       list, Color by, the Picked object row, "Assign (A)" and "Clear (R)".
       - The widget moves to the new annotation functions, and calls
