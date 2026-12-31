@@ -144,7 +144,7 @@ class ViewerWidget(QWidget):
         self._last_points_load_result: PointsLoadResult | None = None
         self._labels_cards: list[_LabelsCardWidget] = []
         # The styled labels and shapes layers that annotation clicks in Object
-        # Classification changed, in practice layers colored by `user_class`.
+        # Classification changed, in practice layers colored by an annotation column.
         # They are restyled when the timer fires. Each is keyed by the element
         # name and the color source spec, which together identify one styled
         # layer: SpatialData requires element names to be unique across element
@@ -415,13 +415,13 @@ class ViewerWidget(QWidget):
         if event.sdata is not self._app_state.sdata:
             return
         self._restyle_styled_layers_for_table_event(event)
-        # Existing `user_class` edits change row values and palette entries,
-        # but they do not change which table color sources the Viewer can
-        # discover. The object-classification widget refreshes the active
-        # labels layer directly, so rebuilding every linked-table control here
-        # only delays that row-scoped visual update. Keep refreshing for the
-        # initial `created` event, when `user_class` first becomes available as
-        # a Viewer color source.
+        # Edits of an existing annotation column change row values, classes and
+        # palette entries, but they do not change which table color sources the
+        # Viewer can discover. The object-classification widget refreshes the
+        # active labels layer directly, so rebuilding every linked-table control
+        # here only delays that row-scoped visual update. Keep refreshing for
+        # the `created` event of a new annotation column, when it first becomes
+        # available as a Viewer color source.
         if event.source == OBJECT_CLASSIFICATION_ANNOTATION_SOURCE and event.change_kind == "updated":
             return
 
@@ -2498,14 +2498,15 @@ def _table_event_changes_styled_layer(
     changed. Only the spec and the event are compared; no data is read.
 
     For example, a table annotates labels `blobs` and shapes `cells`, and both
-    have a layer styled by `user_class`. In Object Classification, a click that
-    assigns an existing class to a label of `blobs` changes `obs/user_class`
-    with regions `("blobs",)`: only the `blobs` layer is restyled, since no row
-    of `cells` changed. A click that assigns a new class also adds its color to
-    `uns["user_class_colors"]`, so the `cells` layer is restyled too, although
-    its colors stay the same: existing classes keep their colors, and only rows
-    of `blobs` have the new class. Telling these apart needs the data, which
-    this rule does not read, so it accepts the extra restyle.
+    have a layer styled by the annotation column `cell_type`. In Object
+    Classification, assigning a class to a label of `blobs` changes
+    `obs/cell_type` with regions `("blobs",)`: only the `blobs` layer is
+    restyled, since no row of `cells` changed. Adding, renaming or removing a
+    class is about the whole table, with regions `("blobs", "cells")` and the
+    colors in `uns["cell_type_colors"]`, so both layers are restyled. For a
+    class no object has yet, their colors stay the same. Telling these apart
+    needs the data, which this rule does not read, so it accepts the extra
+    restyle.
     """
     paths_read = _paths_read_by(style_spec)
     # A source that reads no table path is never changed by a table event: a

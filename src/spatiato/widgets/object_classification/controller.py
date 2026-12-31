@@ -606,7 +606,7 @@ class ClassifierController:
         self._selected_spatialdata: SpatialData | None = None
         self._selected_labels_name: str | None = None
         self._selected_table_name: str | None = None
-        # `None` only before the first `bind(...)`.
+        # `None` while no annotation column is chosen: there is then nothing to train on.
         self._selected_annotation_column: str | None = None
         self._selected_feature_key: str | None = None
         self._selected_training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE
@@ -641,6 +641,11 @@ class ClassifierController:
     def status_kind(self) -> str:
         """Return the latest status level: info, warning, success, or error."""
         return self._status_kind
+
+    @property
+    def annotation_column(self) -> str | None:
+        """Return the annotation column the classifier learns from, or `None` while none is chosen."""
+        return self._selected_annotation_column
 
     @property
     def is_training(self) -> bool:
@@ -688,15 +693,19 @@ class ClassifierController:
         training_scope: ClassifierScopeMode = DEFAULT_TRAINING_SCOPE,
         prediction_scope: ClassifierScopeMode = DEFAULT_PREDICTION_SCOPE,
         *,
-        annotation_column: str,
+        annotation_column: str | None,
     ) -> bool:
-        """Bind the controller to the currently selected SpatialData inputs.
+        """Bind the controller to the currently selected SpatialData inputs; return whether any of them changed.
 
         The classifier learns from `annotation_column`, a categorical column
         whose classes are names or positive integers; the table does not need
         to have it yet. Its predictions go to the columns derived from that
-        name (`prediction_column(...)`). Binding another column drops the
-        model, as binding another table does.
+        name (`prediction_column(...)`). Without an annotation column there
+        is nothing to train on, as without a table.
+
+        Binding another column drops the model, as binding another table
+        does. The new column has no model yet, so none is stale, also when the
+        previous one was.
 
         Binding is read-only with respect to prediction state. Existing
         prediction columns are validated by the widget's table-state boundary,
@@ -712,11 +721,12 @@ class ClassifierController:
 
         normalized_training_scope = _normalize_scope_mode(training_scope)
         normalized_prediction_scope = _normalize_scope_mode(prediction_scope)
+        annotation_column_changed = annotation_column != self._selected_annotation_column
         context_changed = (
             sdata is not self._selected_spatialdata
             or labels_name != self._selected_labels_name
             or table_name != self._selected_table_name
-            or annotation_column != self._selected_annotation_column
+            or annotation_column_changed
             or feature_key != self._selected_feature_key
             or normalized_training_scope != self._selected_training_scope
             or normalized_prediction_scope != self._selected_prediction_scope
@@ -738,10 +748,15 @@ class ClassifierController:
         table = self._get_bound_table()
         if table is None:
             self._is_dirty = False
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return context_changed
 
-        self._update_idle_status()
+        # Binding the same inputs again changes nothing, so the status still holds.
+        if annotation_column_changed:
+            self._is_dirty = False
+            self._update_status_for_new_annotation_column(table)
+        elif context_changed:
+            self._update_idle_status()
         return context_changed
 
     def mark_dirty(self, reason: str | None = None) -> None:
@@ -767,7 +782,7 @@ class ClassifierController:
         if self._get_bound_table() is None:
             self._is_dirty = False
             self._clear_model_snapshot()
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return
 
         self._is_dirty = True
@@ -784,7 +799,7 @@ class ClassifierController:
             return False
 
         if self._get_bound_table() is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return False
         if self._selected_feature_key is None:
             self._set_status("Classifier: choose a feature matrix before training.", kind="info")
@@ -792,7 +807,7 @@ class ClassifierController:
 
         summary = self._prepare_classifier_summary()
         if summary is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return False
         if summary.training_blocker_kind == "metadata":
             self._set_status(f"Classifier: {summary.training_blocker_reason}", kind="warning")
@@ -872,7 +887,7 @@ class ClassifierController:
         table = self._get_bound_table()
         if table is None:
             self._is_dirty = False
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return
 
         self._is_dirty = False
@@ -1089,12 +1104,12 @@ class ClassifierController:
             or self._selected_labels_name is None
             or self._selected_table_name is None
         ):
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return None
 
         summary = self._prepare_classifier_summary()
         if summary is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return None
 
         feature_key = "" if self._selected_feature_key is None else self._selected_feature_key
@@ -1313,7 +1328,8 @@ class ClassifierController:
     def _validate_export_ready(self) -> None:
         table = self._get_bound_table()
         if table is None:
-            raise ValueError("Choose an annotation table before exporting a classifier.")
+            choice = "column" if self._is_missing_only_annotation_column() else "table"
+            raise ValueError(f"Choose an annotation {choice} before exporting a classifier.")
         if self._selected_feature_key is None:
             raise ValueError("Choose a feature matrix before exporting a classifier.")
         if self.is_training:
@@ -1349,10 +1365,29 @@ class ClassifierController:
         )
 
     def _get_bound_table(self) -> AnnData | None:
-        if self._selected_spatialdata is None or self._selected_table_name is None:
+        """Return the table to train on, or `None` while no table or no annotation column is chosen."""
+        if (
+            self._selected_spatialdata is None
+            or self._selected_table_name is None
+            or self._selected_annotation_column is None
+        ):
             return None
 
         return get_table(self._selected_spatialdata, self._selected_table_name)
+
+    def _is_missing_only_annotation_column(self) -> bool:
+        """Return whether a table is chosen, but no annotation column."""
+        return (
+            self._selected_spatialdata is not None
+            and self._selected_table_name is not None
+            and self._selected_annotation_column is None
+        )
+
+    def _unbound_message(self) -> str:
+        """Return the status while there is no table, or no annotation column, to train on."""
+        if self._is_missing_only_annotation_column():
+            return "Classifier: choose an annotation column."
+        return "Classifier: choose an annotation table and feature matrix."
 
     def _clear_predictions_of_job(self, table: AnnData, job: ClassifierJob) -> PredictionStateChange:
         """Clear the predictions of the job's prediction scope, in the prediction columns it would have written."""
@@ -1439,7 +1474,7 @@ class ClassifierController:
 
     def _update_idle_status(self, *, reason: str | None = None) -> None:
         if self._get_bound_table() is None:
-            self._set_status("Classifier: choose an annotation table and feature matrix.", kind="info")
+            self._set_status(self._unbound_message(), kind="info")
             return
 
         if self._selected_feature_key is None:
@@ -1460,6 +1495,29 @@ class ClassifierController:
             return
 
         self._set_status("Classifier: model is up to date.", kind="success")
+
+    def _update_status_for_new_annotation_column(self, table: AnnData) -> None:
+        """Say that there is no model for the annotation column yet, and which predictions of it the table has."""
+        annotation_column = self._selected_annotation_column
+        assert annotation_column is not None
+        if self._selected_feature_key is None:
+            self._set_status("Classifier: choose a feature matrix to enable training.", kind="info")
+            return
+
+        pred_class_column = prediction_column(annotation_column)
+        predicted_count = int(table.obs[pred_class_column].notna().sum()) if pred_class_column in table.obs else 0
+        if predicted_count == 0:
+            self._set_status(
+                f'Classifier: no trained model for "{annotation_column}". Click Train classifier to train one.',
+                kind="info",
+            )
+            return
+        objects = "1 object" if predicted_count == 1 else f"{predicted_count:,} objects"
+        self._set_status(
+            f'Classifier: the table has predictions of "{annotation_column}" for {objects}. '
+            "Click Train classifier to predict again.",
+            kind="info",
+        )
 
     def _update_status_from_reloaded_table(self, table: AnnData) -> None:
         if self._selected_feature_key is None or self._selected_annotation_column is None:
